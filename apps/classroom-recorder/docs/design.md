@@ -65,6 +65,11 @@ UI / UX 唯一依据：`docs/MVP.html`（老师端，含「随时录制」三步
 | `GET /admin/prompts` | 最近 30 个版本，第一个是线上 |
 | `POST /admin/prompts` | `{ prompts, base }`，`base` 不是当前线上版本号时 409 |
 | `POST /admin/preview` | `{ prompts, lessonId }` 或 `{ prompts, transcript }` → `{ parentSummary, reportData }`，不写库 |
+| `GET /admin/styles` | 老师的总结风格：超级管理员拿全部，老师只拿自己的；`base` / `baseVersion` = 线上通用版的家长总结和版本号 |
+| `PUT /admin/styles/:openId` | `{ parent, base, baseVersion, teacherName }` 保存风格，`base` = 起草时风格的 `updatedAt`（没有是 0），从通用版起草的还要带起草时的通用版本号 `baseVersion`；新建靠主键冲突、更新带 `updatedAt=eq.base` 条件，撞上返回 409 `STALE` / `STALE_BASE`；老师只能改自己的 |
+| `DELETE /admin/styles/:openId?base=` | 恢复通用版，同样带 `base` 条件 |
+| `POST /admin/styles/preview` | `{ parent, lessonId, openId }` → `{ parentSummary, sent }`：课必须是 `openId` 这位老师的；用存好的课堂档案只重写家长总结（约 10–15 秒），不写库；`sent` = 这节课当时的总结。按存下去以后真正会怎么跑：这位老师还没有风格且草稿和线上通用版一字不差 = 通用版，否则套底线 |
+| `GET /admin/lessons?tryable=1&teacherOpenId=` | 试写可选的课：有课堂档案的课程 / 随时录制（`teacherOpenId` 只给超级管理员用） |
 | `POST /admin/uploads/:uid/:n`、`POST /admin/uploads/:uid/finish`、`GET /admin/asr/:taskId` | 测试音频分块上传（每块 ≤ 2 MB）→ 拼回 → 腾讯云识别 → 轮询转写 |
 
 学情报告预览复用 `report.html`：后台把 `reportData` 写进同域 localStorage（`classroom-preview:draft|live`），用 `report.html#preview=draft` 打开。

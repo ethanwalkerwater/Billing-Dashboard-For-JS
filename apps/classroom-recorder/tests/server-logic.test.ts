@@ -649,3 +649,122 @@ test("课后提醒支持明确约定、空报告、旧报告及老师主动清�
   assert.equal(lessonReminder({ homework: "课上没有明确布置作业", next: "下次讲二次不等式" }), "");
   assert.equal(lessonReminder({ homework: "具体检查第三题", next: "下节课带上试卷" }), "具体检查第三题\n下节课带上试卷");
 });
+
+// ---------- 老师自己的总结风格 ----------
+
+const letter = (text: string) => JSON.stringify({ ...validJson(), parentSummary: text });
+
+test("总结风格：只换家长总结一段，底线要求接在后面；没有风格原样返回", () => {
+  const styled = L.withStyle(L.DEFAULT_PROMPTS, { parent: "  写成一封信，开头「{学生}爸爸妈妈好」  " });
+  assert.equal(styled.rules, L.DEFAULT_PROMPTS.rules);
+  assert.equal(styled.report, L.DEFAULT_PROMPTS.report);
+  assert.ok(styled.parent.startsWith("parentSummary 写作要求（这位老师自己的写法）：\n写成一封信，开头「{学生}爸爸妈妈好」\n\n共同要求："));
+  assert.ok(styled.parent.endsWith(L.STYLE_GUARD));
+  assert.equal(L.withStyle(L.DEFAULT_PROMPTS, null), L.DEFAULT_PROMPTS);
+  assert.equal(L.withStyle(L.DEFAULT_PROMPTS, { parent: " \n " }), L.DEFAULT_PROMPTS);
+  // 底线里不能出现 1️⃣ 段名或【】，否则会把老师自己的版式拉回标准版式 / 变成必填标题
+  assert.equal(L.usesEmojiHeadings(L.withStyle(L.DEFAULT_PROMPTS, { parent: "写成一封信" })), false);
+  assert.deepEqual(L.promptHeadings(L.withStyle(L.DEFAULT_PROMPTS, { parent: "写成一封信" })), []);
+});
+
+test("总结风格：老师自己的版式保留称呼和结尾，不套标准抬头；A7 照样拦，重试后按句剥", () => {
+  const free = "小宇爸爸妈妈好，和您同步今天的课堂情况~\n\n今天练了复述。\n\n有任何问题您随时发我消息[太阳]";
+  assert.equal(L.parseSummary(letter(free), []).parentSummary, free);
+  const grade = "小宇爸爸妈妈好~\n\n今天专注度很高。复述练了 5 遍。\n\n有任何问题您随时发我消息";
+  assert.throws(() => L.parseSummary(letter(grade), []), /等级或专注度/);
+  assert.equal(L.parseSummary(letter(grade), [], undefined, { strict: false }).parentSummary, "小宇爸爸妈妈好~\n\n复述练了 5 遍。\n\n有任何问题您随时发我消息");
+  assert.throws(() => L.parseSummary(letter("  "), []), /parentSummary/);
+});
+
+test("总结风格：分数、等级在老师自己的版式里也不写；重试后按句剥掉，代码块围栏清掉", () => {
+  const score = "完成一套 P1 真题，得分26/40，等级A。";
+  assert.throws(() => L.parseSummary(letter(score), []), /分数/);
+  const messy = "```\n今天做了一套 P1 真题。得分26/40。\n\n复述练了 5 遍。```";
+  assert.equal(L.parseSummary(letter(messy), [], undefined, { strict: false }).parentSummary, "今天做了一套 P1 真题。\n\n复述练了 5 遍。");
+  assert.equal(L.parseSummary(letter("把 3/4 化成小数，练了 20 分钟。答案：3/4。"), []).parentSummary, "把 3/4 化成小数，练了 20 分钟。答案：3/4。");
+  // 成绩栏、单独的等级、全角百分号也拦
+  for (const bad of ["听力：39/40。", "本次测验等级为 A。", "本次测验 85％。"]) assert.throws(() => L.parseSummary(letter(bad), []), /分数/, bad);
+});
+
+test("A7：成绩栏的分数写法、「成绩是 B」也拦；「得分点」放行；程序补的作业是老师原话，不剥", () => {
+  for (const bad of ["听力：8.0 分，阅读：7.5 分。", "本次测验成绩为 B。", "成绩：B。", "听力：8.0，阅读：7.5。"]) assert.throws(() => L.parseSummary(letter(bad), []), /分数/, bad);
+  assert.equal(L.parseSummary(letter("听力：20 分钟。"), []).parentSummary, "听力：20 分钟。");
+  assert.equal(L.parseSummary(letter("这道题的得分点是把 3/4 化成小数。"), []).parentSummary, "这道题的得分点是把 3/4 化成小数。");
+  assert.throws(() => L.parseSummary(letter("听力：8.0（上次 7.5）。"), []), /分数/);
+  assert.throws(() => L.parseSummary(letter("听力：8.0 （上次 7.5）。"), []), /分数/);
+  assert.equal(L.parseSummary(letter("先圈出本题的得分点，再写得分要点。"), []).parentSummary, "先圈出本题的得分点，再写得分要点。");
+  const archive = L.parseArchive(JSON.stringify({ ...archiveJson(), facts: [{ time: "100:00", type: "作业", text: "订正上次考试得分 85 分的试卷" }] }));
+  const meta = { student: "浩然", course: "IG数学", teacher: "王", monthDay: "10月15日", fullDate: "2026年10月15日" };
+  const ctx = L.summaryContext(meta, archive);
+  const body = letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件");
+  assert.match(L.parseSummary(body, L.promptHeadings(L.DEFAULT_PROMPTS), ctx).parentSummary, /4️⃣ 课后任务\n订正上次考试得分 85 分的试卷$/);
+  // 模型写了 4️⃣ 和那句作业、两次都被 A7 拦：兜底剥掉后按档案原句补回，不交空标题
+  const twice = letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件\n\n4️⃣ 课后任务\n订正上次考试得分 85 分的试卷");
+  assert.match(L.parseSummary(twice, L.promptHeadings(L.DEFAULT_PROMPTS), ctx, { strict: false }).parentSummary, /4️⃣ 课后任务\n订正上次考试得分 85 分的试卷$/);
+  // 两条作业只剥掉一条：兜底按档案原句、用配置的段名整段重建；模型写的段名（可能带分数、带「- 」）不用
+  const two = { ...L.summaryContext(meta, L.parseArchive(JSON.stringify({ ...archiveJson(), facts: [{ time: "100:00", type: "作业", text: "订正上次考试得分 85 分的试卷" }, { time: "100:30", type: "作业", text: "明天带上错题本" }] }))), homeworkHeading: "4️⃣ 本周练习" };
+  for (const head of ["4️⃣ 本周练习", "- 4️⃣ 本周练习（本次测验得分 98 分）"]) {
+    const both = letter(`1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件\n\n${head}\n订正上次考试得分 85 分的试卷。明天带上错题本。`);
+    const fixed = L.parseSummary(both, [], two, { strict: false }).parentSummary;
+    assert.match(fixed, /4️⃣ 本周练习\n订正上次考试得分 85 分的试卷；明天带上错题本$/, head);
+    assert.doesNotMatch(fixed, /98/);
+  }
+  // 首次通过的路径：段名前有空格、段名后加了档案里没有的话，都换成配置段名；没作业时整段删
+  const noHw = { ...two, homework: [] };
+  assert.doesNotMatch(L.parseSummary(letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件\n\n  4️⃣ 本周练习\n明天抄十遍"), [], noHw).parentSummary, /抄十遍/);
+  assert.match(L.parseSummary(letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件\n\n4️⃣ 本周练习（周五必须交）\n订正试卷，带上错题本"), [], two).parentSummary, /\n4️⃣ 本周练习\n订正试卷，带上错题本$/);
+  // 模型漏写 4️⃣：按配置的段名补
+  assert.match(L.parseSummary(letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件"), [], two).parentSummary, /\n4️⃣ 本周练习\n/);
+  // 老师自己的版式里末行以 4️⃣ 开头的正常内容不动
+  assert.equal(L.parseSummary(letter("今天练了复述。\n\n4️⃣ 回家带上练习本。"), [], undefined, { strict: false }).parentSummary, "今天练了复述。\n\n4️⃣ 回家带上练习本。");
+});
+
+test("总结风格：writeSummary 不合格带原因重试一次，标准版式照样规范抬头", async () => {
+  const archive = L.parseArchive(JSON.stringify(archiveJson()));
+  const meta = { student: "浩然", course: "IG数学", teacher: "王", monthDay: "10月15日", fullDate: "2026年10月15日" };
+  const calls: Array<Array<{ role: string; content: string }>> = [];
+  const answers = [letter("浩然家长好\n\n今天专注度很高。"), letter("浩然爸爸妈妈好\n\n今天练了配方法。")];
+  const chat: L.Chat = async (messages) => { calls.push(messages); return answers[calls.length - 1]; };
+  const out = await L.writeSummary(chat, meta, archive, L.withStyle(L.DEFAULT_PROMPTS, { parent: "写成一封信" }));
+  assert.equal(out.parentSummary, "浩然爸爸妈妈好\n\n今天练了配方法。");
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].at(-1)!.content, /专注度/);
+  assert.match(calls[0][1].content, /写成一封信\n\n共同要求：/);
+
+  // 自由版式：风格里提到的【】不是必填标题；通用版的分数规则不因档案有成绩而放松
+  const noHead = await L.writeSummary(async () => letter("浩然爸爸妈妈好\n\n今天练了配方法。"), meta, archive, L.withStyle(L.DEFAULT_PROMPTS, { parent: "写一封信，不要用【课堂表现】这样的标题" }));
+  assert.equal(noHead.parentSummary, "浩然爸爸妈妈好\n\n今天练了配方法。");
+
+  // 风格沿用 1️⃣ 段名：程序照样重写抬头
+  const emoji = L.withStyle(L.DEFAULT_PROMPTS, { parent: "1️⃣ 本节学习内容\n2️⃣ 课堂表现与掌握情况\n3️⃣ 后续建议" });
+  const std = await L.writeSummary(async () => letter("自己写的标题\n\n1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n能够配方\n\n3️⃣ 后续建议\n先圈条件"), meta, archive, emoji);
+  assert.match(std.parentSummary, /^【浩然 · IG数学学习反馈】\n\n📅 日期：2026年10月15日/);
+
+  // 写法范例里有一行以 4️⃣ 开头，不算标准版式：整封信原样交付，不会只剩抬头
+  const free4 = L.withStyle(L.DEFAULT_PROMPTS, { parent: "写成一封信。\n范例：\n小宇爸爸妈妈好\n4️⃣ 回家带上练习本。" });
+  const letter4 = await L.writeSummary(async () => letter("浩然爸爸妈妈好\n\n今天练了配方法。\n\n4️⃣ 回家带上练习本。"), meta, archive, free4);
+  assert.equal(letter4.parentSummary, "浩然爸爸妈妈好\n\n今天练了配方法。\n\n4️⃣ 回家带上练习本。");
+
+  // 通用模板（不是老师风格）仍按老规则：只有 1️⃣ 和 4️⃣ 也算标准版式，没作业时模型硬写的 4️⃣ 照样删
+  const legacy = { ...L.DEFAULT_PROMPTS, parent: "1️⃣ 今日重点\n4️⃣ 课后任务" };
+  const noHomework = L.parseArchive(JSON.stringify({ ...archiveJson(), facts: [] }));
+  const leg = await L.writeSummary(async () => letter("1️⃣ 今日重点\n配方\n\n4️⃣ 课后任务\n抄十遍"), meta, noHomework, legacy);
+  assert.doesNotMatch(leg.parentSummary, /抄十遍/);
+
+  // 模板的作业段名带分数：校验和补作业都用去掉括号后的段名，不会因此生成失败，也不带出分数
+  const hw = L.parseArchive(JSON.stringify({ ...archiveJson(), facts: [{ time: "100:00", type: "作业", text: "带上错题本" }] }));
+  for (const head of ["4️⃣ 本周练习（本次测验得分 98 分）", "4️⃣ 本周练习（98分）"]) {
+    const t = L.withStyle(L.DEFAULT_PROMPTS, { parent: `1️⃣ 本节学习内容\n2️⃣ 课堂表现\n${head}` });
+    const out = await L.writeSummary(async () => letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现\n在提示下能够配方"), meta, hw, t);
+    assert.match(out.parentSummary, /\n4️⃣ 本周练习\n带上错题本$/, head);
+  }
+  // 全角空格缩进的虚构作业（没作业）也删
+  const fw = await L.writeSummary(async () => letter("1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n在提示下能够配方\n\n3️⃣ 后续建议\n先圈条件\n\n\u3000\u30004️⃣ 课后任务\n明天抄十遍"), meta, noHomework, L.DEFAULT_PROMPTS);
+  assert.doesNotMatch(fw.parentSummary, /抄十遍/);
+
+  // 段名里的占位符：按替换后的文本校验
+  const ph = L.withStyle(L.DEFAULT_PROMPTS, { parent: "1️⃣ {课程}学习内容\n2️⃣ 课堂表现" });
+  const phOut = await L.writeSummary(async () => letter("1️⃣ IG数学学习内容\n配方\n\n2️⃣ 课堂表现\n在提示下能够配方"), meta, archive, ph);
+  assert.match(phOut.parentSummary, /1️⃣ IG数学学习内容/);
+  assert.doesNotMatch(std.parentSummary, /自己写的标题/);
+});

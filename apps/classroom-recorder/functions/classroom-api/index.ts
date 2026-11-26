@@ -47,6 +47,7 @@ const SEGMENTS = "classroom_segments";
 const PROMPTS = "classroom_prompts";
 export const ADMIN_SESSIONS = "classroom_admin_sessions";
 const ADMINS = "classroom_admins";
+const STYLES = "classroom_teacher_styles";
 
 /**
  * CloudBase PostgreSQL（PostgREST）。环境没开文档型数据库；表结构见 migrations/。
@@ -659,24 +660,7 @@ async function extractArchive(transcript: string, prompts: L.Prompts) {
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
 async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts) {
-  const messages = L.reportMessages(meta, archive, prompts);
-  const headings = L.promptHeadings(prompts);
-  // 只有生效提示词是新 1️⃣ 格式才做抬头规范化；旧【】自定义模板和历史行为保持原样
-  const ctx = L.usesEmojiHeadings(prompts) ? L.summaryContext(meta, archive) : undefined;
-  const raw = await chat(messages, true);
-  let out: ReturnType<typeof L.parseSummary>;
-  try {
-    out = L.parseSummary(raw, headings, ctx);
-  } catch (error) {
-    const retry = await chat([...messages, { role: "assistant", content: raw }, { role: "user", content: `上面的输出不符合要求：${(error as Error).message}。请重新只输出符合结构的 JSON。` }], true);
-    try {
-      out = L.parseSummary(retry, headings, ctx);
-    } catch (again) {
-      // 重试后仍命中 A7 就按句剥除；A3 只记日志放行。缺段名或剥空正文仍会抛错。
-      console.error("家长总结重试后仍未通过校验，尝试按句清理 A7；空段不放行", again);
-      out = L.parseSummary(retry, headings, ctx, { strict: false });
-    }
-  }
+  const out = await L.writeSummary(chat, meta, archive, prompts);
   const points = out.report.mastery.map((m) => m.name);
   let chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
   const problem = L.chapterProblem(chapters, archive);
@@ -769,6 +753,15 @@ async function livePrompts(): Promise<PromptRow> {
   return row ? withMeeting(row) : { ...L.DEFAULT_PROMPTS, version: 0, createdAt: 0, createdBy: "默认" };
 }
 
+type StyleRow = { teacherOpenId: string; teacherName: string; parent: string; updatedAt: number; updatedBy: string };
+const styleOf = async (openId: string) => (await pg<StyleRow>("GET", STYLES, `teacherOpenId=${eq(openId)}&limit=1`))[0] ?? null;
+
+/** 一节课实际用的提示词 = 线上版本 + 这位老师的总结风格（有的话） */
+async function lessonPrompts(openId: string) {
+  const [live, style] = await Promise.all([livePrompts(), styleOf(openId)]);
+  return { prompts: L.withStyle(live, style), version: live.version, styleAt: style?.updatedAt ?? null };
+}
+
 /** 加「会议纪要」之前保存的版本没有 meeting，用默认补上 */
 function withMeeting(row: PromptRow): PromptRow {
   return { ...row, meeting: row.meeting || L.DEFAULT_PROMPTS.meeting };
@@ -858,16 +851,16 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     return { stage: "done", summary: text, report, reportToken: randomBytes(24).toString("base64url"), promptVersion: prompts.version, error: "" };
   }
   if (step.action === "summarize" && doc.kind === "merged") {
-    const prompts = await livePrompts();
+    const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
     const { parentSummary, report, archive, gapMinutes } = await mergedReport(doc, prompts);
-    return { stage: "done", summary: parentSummary, report, archive, gapMinutes, reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: prompts.version, error: "" };
+    return { stage: "done", summary: parentSummary, report, archive, gapMinutes, reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: version, styleAt, error: "" };
   }
   if (step.action === "summarize") {
-    const prompts = await livePrompts();
+    const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
     const { parentSummary, report, archive } = await generate(metaOf(doc), doc.transcript ?? "", prompts, pausesOf(doc));
     return {
       stage: "done", summary: parentSummary, report: { ...report, gapMinutes: doc.gapMinutes ?? 0 }, archive, reportToken: randomBytes(24).toString("base64url"),
-      promptVersion: prompts.version, error: "",
+      promptVersion: version, styleAt, error: "",
     };
   }
   return null;
@@ -969,7 +962,8 @@ async function expireAudio() {
 async function rebuild(lessonId: string, override?: L.Prompts) {
   const doc = await getLesson(lessonId);
   if (!doc || doc.stage !== "done" || doc.kind === "meeting" || !doc.transcript?.trim()) return { ok: false, error: "不是有转写的已完成课程" };
-  const prompts = override ?? (await livePrompts());
+  // 试跑新提示词（override）也叠上这位老师的风格，和真正下课出报告一致
+  const prompts = L.withStyle(override ?? (await livePrompts()), await styleOf(doc.teacherOpenId));
   const out = await generate(metaOf(doc), doc.transcript, prompts, pausesOf(doc));
   const report = { ...out.report, gapMinutes: doc.gapMinutes ?? 0 };
   return { ok: true, parentSummary: out.parentSummary, archive: out.archive, reportData: L.reportData({ ...doc, report, archive: out.archive }) };
@@ -1201,6 +1195,8 @@ async function adminLessons(query: Record<string, string>, admin: AdminSession) 
   if (query.kind === "lesson") filters.push("kind=in.(lesson,adhoc)");
   if (query.kind === "merged") filters.push("kind=eq.merged");
   if (query.teacher) filters.push(`teacherName=${eq(query.teacher.slice(0, 40))}`);
+  if (admin.role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(query.teacherOpenId ?? "")) filters.push(`teacherOpenId=${eq(query.teacherOpenId)}`);
+  if (query.tryable) filters.push("kind=in.(lesson,adhoc)", "archive=not.is.null"); // 总结风格试写：有课堂档案的课
   if (query.student) filters.push(`student=${eq(query.student.slice(0, 40))}`);
   if (/^\d+$/.test(query.before ?? "")) filters.push(`startAt=lt.${query.before}`);
   // 只留文字和数字：PostgREST 的 or=(…) 里逗号、括号、星号都有含义
@@ -1217,7 +1213,7 @@ async function adminPeople(admin: AdminSession) {
 
 async function adminLesson(id: string, admin: AdminSession) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,stage,attempts,error,finish,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,gapMinutes,audioSec,rawTranscript,archive,sources`);
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,stage,attempts,error,finish,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
   const sourceLessons = doc.sources?.length
@@ -1378,6 +1374,77 @@ async function previewPrompts(event: HttpEvent, admin: AdminSession) {
   }
 }
 
+// ---------- 老师的总结风格：老师改自己的，超级管理员改任何人的 ----------
+
+/** 超级管理员拿全部老师的风格；老师只拿自己的。base / baseVersion = 线上通用版的家长总结和版本号，「从通用版开始改」用 */
+async function listStyles(admin: AdminSession) {
+  const mine = admin.role === "admin" ? "" : `&teacherOpenId=${eq(admin.openId)}`;
+  const [styles, live] = await Promise.all([pg<StyleRow>("GET", STYLES, `select=*&order=teacherName.asc${mine}`), livePrompts()]);
+  return json(200, { styles, base: live.parent, baseVersion: live.version });
+}
+
+/** 风格正文：只收字符串，统一换行、去首尾空白；空的或超长返回 null */
+const styleText = (v: unknown) => {
+  const t = typeof v === "string" ? v.replace(/\r\n?/g, "\n").trim() : "";
+  return t && t.length <= L.STYLE_MAX ? t : null;
+};
+const STALE_STYLE = () => fail(409, "STALE", "这份风格刚被别人改过（你的草稿会保留）");
+
+/**
+ * 保存 / 恢复通用版。base = 打开时看到的风格版本（updatedAt，没有风格是 0），写库时带条件，
+ * 两个人同时改不会互相覆盖：新建靠主键冲突，更新和删除要求 updatedAt 仍是 base。
+ * 从通用版起草的（base = 0）还要带 baseVersion：起草后通用版改过，先让人看过新版再存。
+ */
+async function setStyle(method: string, openId: string, event: HttpEvent, query: Record<string, string>, admin: AdminSession) {
+  if (admin.role !== "admin" && openId !== admin.openId) return fail(403, "FORBIDDEN", "只能改自己的总结风格");
+  const body = method === "PUT" ? jsonBody(event) : {};
+  const base = Number(method === "PUT" ? body.base : query.base);
+  if (!Number.isSafeInteger(base) || base < 0) return fail(400, "BAD_BODY", "缺少 base");
+  const where = `teacherOpenId=${eq(openId)}&updatedAt=eq.${base}`;
+  if (method === "DELETE") {
+    if (!base) return json(200, { ok: true }); // 本来就是通用版
+    const gone = await pg("DELETE", STYLES, where);
+    return gone.length ? json(200, { ok: true }) : STALE_STYLE();
+  }
+  const parent = styleText(body.parent);
+  if (!parent) return fail(400, "BAD_BODY", `总结风格不能为空，且不超过 ${L.STYLE_MAX} 字`);
+  const teacherName = (typeof body.teacherName === "string" ? body.teacherName.trim().slice(0, 40) : "") || (openId === admin.openId ? admin.name : "");
+  const row: StyleRow = { teacherOpenId: openId, teacherName, parent, updatedAt: Math.max(Date.now(), base + 1), updatedBy: admin.name };
+  if (!base) {
+    if (Number(body.baseVersion) !== (await livePrompts()).version) return fail(409, "STALE_BASE", "通用版刚更新过（你的草稿会保留）");
+    try {
+      await pg("POST", STYLES, "", [row], "return=minimal");
+    } catch (error) {
+      if (/失败：409 .*"code"\s*:\s*"23505"/.test((error as Error).message)) return STALE_STYLE(); // 主键冲突（PostgREST 原文里的 code 23505）：别人先建了
+      throw error;
+    }
+    return json(200, { style: row });
+  }
+  const [saved] = await pg<StyleRow>("PATCH", STYLES, where, { parent, updatedAt: row.updatedAt, updatedBy: row.updatedBy, ...(teacherName ? { teacherName } : {}) });
+  return saved ? json(200, { style: saved }) : STALE_STYLE();
+}
+
+/**
+ * 试写：用这节课存好的课堂档案，按草稿只重写家长总结（第二步 A，约 10–15 秒），不写库。
+ * 课必须是目标老师自己的课。按「存下去以后真正会怎么跑」试：这位老师还没有风格、草稿又和线上通用版一字不差 = 通用版（不套底线），
+ * 否则 = 个人风格（套底线），和 lessonPrompts 一致。
+ */
+async function previewStyle(event: HttpEvent, admin: AdminSession) {
+  const body = jsonBody(event);
+  const parent = styleText(body.parent);
+  if (!parent) return fail(400, "BAD_BODY", `总结风格不能为空，且不超过 ${L.STYLE_MAX} 字`);
+  const doc = typeof body.lessonId === "string" ? await getRow<LessonDoc>(LESSONS, body.lessonId) : undefined;
+  if (!doc || !canSee(admin, doc) || doc.teacherOpenId !== body.openId) return fail(404, "LESSON_NOT_FOUND", "没有找到这位老师的这节课");
+  if (doc.stage !== "done" || !doc.archive || doc.kind === "meeting" || doc.kind === "merged") return fail(400, "NO_ARCHIVE", "这节课没有课堂档案，换一节试试");
+  const [live, style] = await Promise.all([livePrompts(), styleOf(doc.teacherOpenId)]);
+  try {
+    const out = await L.writeSummary(chat, metaOf(doc), doc.archive, !style && parent === live.parent.trim() ? live : L.withStyle(live, { parent }));
+    return json(200, { parentSummary: out.parentSummary, sent: doc.editedSummary || doc.summary || "" });
+  } catch (error) {
+    return fail(422, "GENERATE_FAILED", `生成失败：${(error as Error).message}`);
+  }
+}
+
 /** 测试音频分块上传（每块 ≤ 2 MB，HTTP 访问层 body 有大小限制），finish 时按序拼回原文件再提交腾讯云识别 */
 async function uploadPart(event: HttpEvent, uid: string, n: number) {
   const bytes = Buffer.from(event.body ?? "", event.isBase64Encoded ? "base64" : "latin1");
@@ -1409,7 +1476,7 @@ async function asrStatus(taskId: number) {
 }
 
 async function adminRoute(method: string, path: string, event: HttpEvent, query: Record<string, string>, admin: AdminSession) {
-  if (method === "GET" && path === "/admin/me") return json(200, { name: admin.name, role: admin.role });
+  if (method === "GET" && path === "/admin/me") return json(200, { name: admin.name, role: admin.role, openId: admin.openId });
   if (method === "GET" && path === "/admin/lessons") return adminLessons(query, admin);
   if (method === "GET" && path === "/admin/people") return adminPeople(admin);
   if (method === "GET" && path === "/admin/report") return getReportForEdit(query.t ?? "", admin);
@@ -1425,6 +1492,10 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
     await processLesson(m[1], Date.now() + 40_000); // 从失败的那一步立刻重跑；没跑完的交给回调 / 定时器
     return json(200, { ok: true });
   }
+  if (path === "/admin/styles" && method === "GET") return listStyles(admin);
+  if (path === "/admin/styles/preview" && method === "POST") return previewStyle(event, admin);
+  m = path.match(/^\/admin\/styles\/(ou_[A-Za-z0-9_-]{8,64})$/);
+  if (m && (method === "PUT" || method === "DELETE")) return setStyle(method, m[1], event, query, admin);
   // 以下只给超级管理员：提示词、试生成、管理员名单
   if (admin.role !== "admin") return fail(403, "FORBIDDEN", "只有超级管理员可以操作");
   if (method === "GET" && path === "/admin/admins") return adminList();
