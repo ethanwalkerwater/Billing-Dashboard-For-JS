@@ -21,6 +21,12 @@ export interface Lesson {
   uploadFailed?: boolean;
   /** 录制中和没传完的课：云端已收到 / 本机一共录了多少秒（上课时每 5 分钟传一块） */
   cloudSec?: number; audioSec?: number;
+  /** 云端整理到哪一步（0.1.16 起）：report = 总结已出、学情在做；report-failed = 学情没成、总结可用；little = 识别到的内容太少 */
+  phase?: 'transcribing' | 'report' | 'report-failed' | 'little';
+  /** 本机可回听的秒数（0 / 没有 = 这台电脑上没有这节课的录音，或不是当前老师录的） */
+  localSec?: number;
+  /** 本机录音不完整：tail = 最后一段没写成；gap = 中间有中断 */
+  localNote?: '' | 'tail' | 'gap' | 'bad';
 }
 /** 还差几分钟没传到云端（向上取整） */
 export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) - (l?.cloudSec ?? 0)) / 60);

@@ -214,7 +214,7 @@ const LEASE_MS = 6 * 60_000; // > 函数超时 300 s，进程被杀后 6 分钟�
 
 export interface HttpEvent {
   httpMethod?: string; path?: string; headers?: Record<string, string>; queryStringParameters?: Record<string, string>;
-  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; lessonId?: string; lessonIds?: unknown; prompts?: L.Prompts;
+  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
 }
 
 
@@ -355,10 +355,13 @@ async function authPoll(state: string, signed: boolean) {
   const token = randomBytes(32).toString("base64url");
   const session = { _id: sha256(token), openId: auth.openId, name: auth.name, scheduleName: auth.scheduleName };
   await pg("POST", SESSIONS, "", [{ ...session, createdAt: Date.now() }], "return=minimal");
-  return json(200, { token: signed ? issueSession(session, signedSessionKey()) : token, teacher: { name: auth.name } });
+  return json(200, { token: signed ? issueSession(session, signedSessionKey()) : token, teacher: { name: auth.name, id: teacherIdOf(auth.openId) } });
 }
 
 // ---------- 课程 ----------
+
+/** App 用来分辨本机录音是谁录的（0.1.16 起）：openId 的散列，同名老师也分得开，不暴露原 openId */
+const teacherIdOf = (openId: string) => createHash("sha256").update(`classroom-teacher/${openId}`).digest("hex").slice(0, 16);
 
 async function listLessons(session: Session, scheduleOnly: boolean) {
   const { from, to } = L.lessonWindow(Date.now());
@@ -372,11 +375,11 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
   if (scheduleOnly) return json(200, { lessons: lessons.map((lesson) => L.toLesson(lesson, undefined, base)) });
   const ids = lessons.map((lesson) => lesson.id);
   const docs = ids.length
-    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&teacherOpenId=${eq(session.openId)}&select=_id,stage,attempts,copied,summary,editedSummary,reportToken,report`)
+    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&teacherOpenId=${eq(session.openId)}&select=_id,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
     : [];
   const byId = new Map(docs.map((doc) => [doc._id, doc]));
   const adhoc = await pg<LessonDoc>("GET", LESSONS,
-    `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken`);
+    `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec`);
   const merged = await pg<LessonDoc>("GET", LESSONS,
     `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`);
   return json(200, { lessons: [
@@ -604,8 +607,11 @@ async function ownedPatch(id: string, session: Session, patch: Record<string, un
 async function getReport(token: string) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(token)) return fail(404, "NOT_FOUND", "未找到这份课堂报告");
   // 有报告就给：合并反馈「重新选课程」重出期间（或重出失败），家长手里的链接仍是上一版
-  const [doc] = await pg<LessonDoc>("GET", LESSONS, `reportToken=${eq(token)}&report=not.is.null&limit=1&select=student,course,kind,teacherName,startAt,endAt,finish,report,archive,gapMinutes,audioSec`);
-  return doc ? json(200, L.reportData(doc)) : fail(404, "NOT_FOUND", "未找到这份课堂报告"); // reportData 只带出算好的数字，档案本身（含闲聊）不出后台
+  const [doc] = await pg<LessonDoc>("GET", LESSONS, `reportToken=${eq(token)}&report=not.is.null&limit=1&select=student,course,kind,teacherName,startAt,endAt,finish,report,archive,gapMinutes,audioSec,stage,attempts`);
+  if (!doc) return fail(404, "NOT_FOUND", "未找到这份课堂报告");
+  // 总结先出（0.1.16）：私信里的链接可能比报告早十几秒，只有草稿时告诉页面「生成中」或「没能生成」，草稿本身不出去
+  const state = L.reportState(doc);
+  return state === "ready" ? json(200, L.reportData(doc)) : json(200, { [state]: true }); // reportData 只带出算好的数字，档案本身（含闲聊）不出后台
 }
 
 // ---------- 处理流水线 ----------
@@ -661,11 +667,16 @@ async function extractArchive(transcript: string, prompts: L.Prompts) {
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
 async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts) {
   const out = await L.writeSummary(chat, meta, archive, prompts);
-  const points = out.report.mastery.map((m) => m.name);
+  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive) };
+}
+
+/** 第三步：用报告草稿的知识点把学习环节归成章节，拼成完整报告。总结先出时（正式流水线）这一步在总结写库之后单独做 */
+async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive) {
+  const points = draft.mastery.map((m) => m.name);
   let chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
   const problem = L.chapterProblem(chapters, archive);
   if (problem) chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points, `${problem}请重新归组。`) }], true);
-  return { parentSummary: out.parentSummary, report: L.assembleReport(out.report, archive, chapters) }; // 重试后还不合格，由程序修正
+  return L.assembleReport(draft, archive, chapters); // 重试后还不合格，由程序修正
 }
 
 /** 录音开始的时刻：App 上报的 startedAt，没有就用课表时间 */
@@ -856,12 +867,24 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     return { stage: "done", summary: parentSummary, report, archive, gapMinutes, reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: version, styleAt, error: "" };
   }
   if (step.action === "summarize") {
-    const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
-    const { parentSummary, report, archive } = await generate(metaOf(doc), doc.transcript ?? "", prompts, pausesOf(doc));
-    return {
-      stage: "done", summary: parentSummary, report: { ...report, gapMinutes: doc.gapMinutes ?? 0 }, archive, reportToken: randomBytes(24).toString("base64url"),
-      promptVersion: version, styleAt, error: "",
-    };
+    // 总结先于学情（0.1.16）：档案 + 总结 + 报告草稿通过校验就先写库、发私信，再归章节出完整报告。
+    // 重试时已有草稿就从归章节继续：不重写总结（老师可能已经复制给家长），不换报告链接
+    let { archive, report } = doc;
+    if (!(report?.draft && archive && doc.summary)) {
+      const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
+      archive = L.applyPauses(await extractArchive(doc.transcript ?? "", prompts), pausesOf(doc));
+      const out = await L.writeSummary(chat, metaOf(doc), archive, prompts);
+      const early: Partial<LessonDoc> = {
+        summary: out.parentSummary, archive, report: { ...(out.report as L.ClassReport), draft: true }, reportToken: doc.reportToken || randomBytes(24).toString("base64url"),
+        promptVersion: version, styleAt, error: "",
+      };
+      await updateLesson(doc._id, early);
+      Object.assign(doc, early);
+      report = early.report;
+    }
+    await sendNotice(doc);
+    const { draft: _draft, ...draft } = report as L.ClassReport & { draft?: true };
+    return { stage: "done", report: { ...(await finishReport(draft, archive!)), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
   }
   return null;
 }
@@ -872,6 +895,51 @@ async function notifyTeacher(doc: LessonDoc, text: string) {
   } catch (error) {
     console.error("飞书通知失败", doc._id, error);
   }
+}
+
+/**
+ * 总结私信（每节一条）：第一次发送前把正文和 uuid 写库，之后的重发都用这一份（飞书同 uuid 1 小时内只出一条）。
+ * 没确认送达的只在第一次发送后 50 分钟内重发，之后转管理员核对（见 L.noticeAction）。发不出去不影响出报告；没送达的由兜底（pendingNotices）补。
+ */
+async function sendNotice(doc: LessonDoc) {
+  const action = L.noticeAction(doc, Date.now());
+  if (action === "none" || !(doc.editedSummary || doc.summary)) return;
+  if (action === "give-up") {
+    // 转人工：管理员这条确认发出去了才算结束；没发出去留空，下一次兜底接着发（管理员可能收到两次，不会漏）
+    const told = await notifyAdmins(`${doc.teacherName} 的「${[doc.course, doc.student].filter(Boolean).join(" · ")}」（${L.shMonthDay(doc.startAt)}）总结私信发了没能确认送达，请确认老师是否收到。课程编号 ${doc._id}`);
+    if (told) {
+      doc.notifiedAt = Date.now();
+      await updateLesson(doc._id, { notifiedAt: doc.notifiedAt, notify: { ...doc.notify!, review: doc.notifiedAt } });
+    }
+    return;
+  }
+  if (!doc.notify) {
+    // 条件写入：两个兜底同时首发时只有一个写成，另一个读出已落库的那份，两边同一个 uuid 和正文
+    const mine = { uuid: `cls-${doc._id}-${randomBytes(4).toString("hex")}`, text: L.noticeText(doc, requireEnv("REPORT_BASE_URL")), firstAt: Date.now() };
+    const won = await pg("PATCH", LESSONS, `_id=${eq(doc._id)}&notify=is.null`, { notify: mine, updatedAt: Date.now() });
+    const row = won.length ? undefined : (await pg<LessonDoc>("GET", LESSONS, `_id=${eq(doc._id)}&select=notify,notifiedAt`))[0];
+    if (row?.notifiedAt) return;
+    doc.notify = row?.notify ?? mine;
+  }
+  try {
+    await feishu().sendMessage({ receiveIdType: "open_id", receiveId: doc.teacherOpenId, msgType: "text", content: { text: doc.notify.text }, uuid: doc.notify.uuid });
+    doc.notifiedAt = Date.now();
+    await updateLesson(doc._id, { notifiedAt: doc.notifiedAt });
+  } catch (error) {
+    console.error("总结私信没能确认送达", doc._id, error instanceof Error ? error.message : error);
+  }
+}
+
+/** 有总结、私信还没送达的课（done 和学情终局失败）：兜底补发，只看 24 小时内的，一次最多 5 节 */
+function pendingNotices(now: number) {
+  const terminal = `and(stage.eq.failed,attempts.gte.${L.MAX_ATTEMPTS})`;
+  return pg<LessonDoc>("GET", LESSONS,
+    `notifiedAt=is.null&summary=not.is.null&kind=in.(lesson,adhoc,meeting)&or=(stage.eq.done,${terminal})&updatedAt=gte.${now - L.DAY}&lockedUntil=lt.${now}` +
+      `&select=_id,teacherOpenId,teacherName,student,course,kind,startAt,stage,attempts,summary,editedSummary,reportToken,notify,notifiedAt&order=updatedAt.asc&limit=5`);
+}
+
+async function sendPendingNotices() {
+  for (const doc of await pendingNotices(Date.now())) await sendNotice(doc);
 }
 
 async function processLesson(id: string, deadline: number) {
@@ -895,9 +963,8 @@ async function processLesson(id: string, deadline: number) {
       doc = { ...doc, ...patch };
       if ((step.action === "direct" || step.action === "parts") && doc.stage === "transcribing") break; // 回调到达时再查转写结果
       if (doc.stage === "done") {
-        if (doc.kind === "merged") break; // 老师自己在 App 里点的合并，App 里直接看到，不再私信
-        const title = doc.kind === "meeting" ? `${doc.course}的会议纪要好了` : doc.student ? `${doc.student}今天的课堂总结好了` : `${doc.course}的课堂总结好了`;
-        await notifyTeacher(doc, `${title}\n\n${doc.summary}${doc.reportToken ? `\n\n完整报告：${requireEnv("REPORT_BASE_URL")}?t=${doc.reportToken}` : ""}`);
+        // 老师自己在 App 里点的合并，App 里直接看到，不再私信；课和随时录制的总结私信在出总结时已发，这里只补没送达的（会议在这里发）
+        if (doc.kind !== "merged") await sendNotice(doc);
         break;
       }
     }
@@ -908,7 +975,9 @@ async function processLesson(id: string, deadline: number) {
     if (attempts >= L.MAX_ATTEMPTS) {
       const name = `${[doc.course, doc.student].filter(Boolean).join(" · ")}（${L.shMonthDay(doc.startAt)}）`;
       // 老师只需要知道结果；技术原因发给管理员，在后台重试
-      await notifyTeacher(doc, doc.kind === "merged"
+      // 总结已经出了（学情报告没成）：老师只收那一条总结私信，没送达的由 sendNotice 补；链接页会写「没能生成」
+      if (doc.summary && doc.kind !== "merged" && doc.kind !== "meeting") await sendNotice({ ...doc, stage: "failed", attempts });
+      else await notifyTeacher(doc, doc.kind === "merged"
         ? `${doc.student}的合并反馈没能生成，可以在菁仕课堂里点「重新选课程」再试。`
         : `${name}没能生成总结，录音还在，已经通知管理员处理。`);
       if (doc.kind !== "merged") await notifyAdmins(`${doc.teacherName} 的 ${name}自动重试 ${attempts} 次仍失败：${(error as Error).message}\n课程编号 ${id}，可在后台重试。`);
@@ -1024,14 +1093,14 @@ async function piggyback(exclude: string) {
     return;
   }
   try {
-    const rows = await pendingLessons(now, PIGGYBACK_BATCH, exclude);
-    if (!rows.length) return;
+    const [rows, notices] = await Promise.all([pendingLessons(now, PIGGYBACK_BATCH, exclude), pendingNotices(now)]);
+    if (!rows.length && !notices.length) return;
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", {
       region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } },
     });
     const result = await client.request("Invoke", {
       FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event",
-      ClientContext: JSON.stringify({ action: "ride", lessonIds: rows.map(({ _id }) => _id) }),
+      ClientContext: JSON.stringify({ action: "ride", lessonIds: rows.map(({ _id }) => _id), notices: notices.length > 0 }),
     });
     console.info("课堂兜底已投递", result.RequestId, rows.length);
   } catch (error) {
@@ -1052,6 +1121,7 @@ async function runPipeline(lessonId?: string) {
   await expireAudio().catch((error) => console.error("清理过期录音失败", error));
   const rows = await pendingLessons(Date.now(), 50);
   await processPending(rows.map(({ _id }) => _id));
+  await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
 }
 
 // ---------- 后台（/classroom/admin/）----------
@@ -1066,13 +1136,16 @@ export const isAdmin = async (openId: string) =>
   adminOpenIds().includes(openId) || (await pg("GET", ADMINS, `openId=${eq(openId)}&select=openId`)).length > 0;
 const canSee = (admin: AdminSession, doc: { teacherOpenId: string }) => admin.role === "admin" || doc.teacherOpenId === admin.openId;
 
-/** 私信后台管理员；发不出去只记日志，不影响主流程 */
+/** 私信后台管理员；发不出去只记日志，不影响主流程。返回有没有至少一位管理员收到 */
 async function notifyAdmins(text: string) {
+  let told = false;
   for (const receiveId of adminOpenIds()) {
     await feishu()
       .sendMessage({ receiveIdType: "open_id", receiveId, msgType: "text", content: { text } })
+      .then(() => (told = true))
       .catch((error: unknown) => console.error("[classroom-api] 通知管理员失败", error instanceof Error ? error.message : error));
   }
+  return told;
 }
 const redirect = (location: string) => ({ statusCode: 302, headers: { location, "cache-control": "no-store" }, body: "", isBase64Encoded: false });
 
@@ -1535,6 +1608,7 @@ export async function main(event: HttpEvent) {
       const ids = event.lessonIds.filter((id): id is string =>
         typeof id === "string" && (RECORDING_ID.test(id) || L.isMergedId(id)));
       await processPending([...new Set(ids)].slice(0, PIGGYBACK_BATCH));
+      if (event.notices) await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
       return { ok: true };
     }
     if (event.Type === "Timer" || event.TriggerName || event.action === "tick") {
@@ -1581,7 +1655,7 @@ export async function main(event: HttpEvent) {
 }
 
 async function desktopRoute(method: string, path: string, event: HttpEvent, query: Record<string, string>, session: Session) {
-  if (method === "GET" && path === "/me") return json(200, { teacher: { name: session.name } });
+  if (method === "GET" && path === "/me") return json(200, { teacher: { name: session.name, id: teacherIdOf(session.openId) } });
   if (method === "GET" && (path === "/lessons" || path === "/schedule")) return await listLessons(session, path === "/schedule");
 
   const merge = path.match(/^\/merges\/(merged-[0-9a-f]{16})$/);

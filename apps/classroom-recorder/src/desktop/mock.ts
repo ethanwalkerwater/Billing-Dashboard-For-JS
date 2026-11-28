@@ -63,15 +63,36 @@ const later = (fn: () => void, ms: number) => timers.push(window.setTimeout(fn, 
 function startRec(lessonId: string, sec = 0, mode: AppState['rec']['mode'] = 'recording') {
   patch({ lessons: setLesson(lessonId, { status: 'recording' }), rec: { ...rec(mode, sec), lessonId }, selectedLessonId: lessonId, toast: null });
 }
+// 0.1.16：结束后本机马上能听；总结先出（学情还在做），再出学情。?slow 把节奏放慢 10 倍，方便看中间态
+const pace = new URLSearchParams(location.search).has('slow') ? 10 : 1;
 function endRec() {
   const id = s.rec.lessonId!;
-  patch({ rec: { ...rec('processing'), uploading: true }, lessons: setLesson(id, { status: 'processing', pendingUpload: true, audioSec: 3600, cloudSec: 3420 }) });
-  later(() => patch({ rec: { ...s.rec, uploading: false }, lessons: setLesson(id, { pendingUpload: false }) }), 1400);
-  later(() => patch({ rec: { ...s.rec, mode: 'gone' } }), 3200);
-  later(() => {
-    const summary = s.lessons.find(l => l.id === id)?.summary ?? '';
-    patch({ lessons: setLesson(id, { status: 'done', copied: false }), toast: { lessonId: id, title: '小雨今天的课堂总结好了', body: summary.replace(/\n+/g, ' ') } });
-  }, 3600);
+  const sec = Math.max(60, s.rec.sec);
+  const summary = s.lessons.find(l => l.id === id)?.summary ?? summaryOf('xiaoyu');
+  patch({ rec: { ...rec('processing'), uploading: true }, lessons: setLesson(id, { status: 'processing', pendingUpload: true, audioSec: sec, cloudSec: sec - 180, localSec: sec, summary: undefined, reportUrl: undefined }) });
+  later(() => patch({ rec: { ...s.rec, uploading: false }, lessons: setLesson(id, { pendingUpload: false, phase: 'transcribing' }) }), 1400 * pace);
+  later(() => patch({ rec: { ...s.rec, mode: 'gone' } }), 8000);
+  later(() => patch({ lessons: setLesson(id, { phase: 'report', summary, copied: false }), toast: { lessonId: id, title: '小雨今天的课堂总结好了', body: summary.replace(/\n+/g, ' ') } }), 3600 * pace);
+  later(() => patch({ lessons: setLesson(id, { status: 'done', phase: undefined, reportUrl: `https://app.jsjy.asia/classroom/report.html?t=demo-${id}` }) }), 5200 * pace);
+}
+
+/** 假录音：8 kHz 8 位单声道 WAV，像讲课一样一阵一阵的声音；quiet 那段几乎没声音 */
+function fakeWav(sec: number, quiet?: [number, number]) {
+  const rate = 8000, n = sec * rate, buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const str = (o: number, t: string) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + n, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, 'data'); v.setUint32(40, n, true);
+  const out = new Uint8Array(buf, 44);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate, sx = Math.floor(t);
+    const amp = quiet && sx >= quiet[0] && sx < quiet[1] ? 0.004 : (0.25 + 0.2 * Math.sin(sx * 0.7)) * (Math.sin(t * 3.1) > -0.3 ? 1 : 0.15);
+    out[i] = 128 + Math.round(127 * amp * Math.sin(2 * Math.PI * (180 + 40 * Math.sin(t * 5)) * t));
+  }
+  return buf;
+}
+const quietOf = (id: string): [number, number] | undefined => (scene === 'quiet' && id === 'xiaoyu' ? [18 * 60 + 2, 25 * 60 + 40] : undefined);
+function fakeLevels(sec: number, quiet?: [number, number]) {
+  return Array.from({ length: sec }, (_, t) => (quiet && t >= quiet[0] && t < quiet[1] ? 8 : Math.round(55 + 25 * Math.sin(t * 0.7) * Math.sin(t * 0.13) + (t % 7 === 0 ? -30 : 0))));
 }
 
 function startAdhoc(sec = 0) {
@@ -121,6 +142,20 @@ function setScene() {
   const old = new URLSearchParams(location.search).has('old');
   if (scene === 'failed') { s.selectedLessonId = 'haoran2'; s.lessons = setLesson('haoran2', { status: old ? 'processing' : 'failed', summary: undefined, reportUrl: undefined }); }
   if (scene === 'empty') { s.selectedLessonId = 'zihan'; s.lessons = setLesson('zihan', { status: old ? 'processing' : 'empty', summary: undefined, reportUrl: undefined }); }
+  // 0.1.16 录完先能听：listen = 刚结束（录音条在最上面）；early = 总结先出、学情在做；quiet / tail = 录音条第二行的两种提醒；
+  // reportfail = 学情没成、总结可用；away = 换了电脑（本机没有录音）；little = 识别到的内容太少
+  const today = shanghaiToday();
+  const dated = (t?: string) => t?.replace(/\d+月\d+日/, `${+today.slice(5, 7)}月${+today.slice(8)}日`);
+  const done = (id: string, p: Partial<Lesson>) => { s.selectedLessonId = id; s.lessons = setLesson(id, 'summary' in p ? { ...p, summary: dated(p.summary) } : p); };
+  if (scene === 'listen') done('xiaoyu', { status: 'processing', phase: 'transcribing', localSec: 52 * 60 + 10, summary: undefined, reportUrl: undefined });
+  if (scene === 'early') done('xiaoyu', { status: 'processing', phase: 'report', localSec: 52 * 60 + 10, summary: summaryOf('xiaoyu'), reportUrl: undefined, copied: false });
+  if (scene === 'quiet') done('xiaoyu', { status: 'processing', phase: 'transcribing', localSec: 52 * 60 + 10, summary: undefined, reportUrl: undefined });
+  if (scene === 'tail') done('xiaoyu', { status: 'processing', phase: 'transcribing', localSec: 51 * 60 + 40, localNote: 'tail', summary: undefined, reportUrl: undefined });
+  if (scene === 'reportfail') done('xiaoyu', { status: 'failed', phase: 'report-failed', localSec: 52 * 60 + 10, summary: summaryOf('xiaoyu'), reportUrl: undefined, copied: false });
+  if (scene === 'donelisten') done('haoran', { localSec: 58 * 60 + 3, summary: summaryOf('haoran') });
+  if (scene === 'away') done('haoran', { localSec: 0 });
+  if (scene === 'little') done('zihan', { status: 'empty', phase: 'little', localSec: 4 * 60 + 12, summary: undefined, reportUrl: undefined });
+  if (scene === 'two') { done('haoran', { localSec: 58 * 60 + 3 }); done('xiaoyu', { status: 'processing', phase: 'transcribing', localSec: 52 * 60 + 10, summary: undefined, reportUrl: undefined }); }
 }
 setScene();
 
@@ -154,6 +189,13 @@ const commands: Record<string, (a: Record<string, string & boolean>) => unknown>
   install_update: () => new Promise(r => setTimeout(r, 1500)),
   refresh_lessons: () => new Promise(r => setTimeout(r, 800)),
   delete_lesson: a => patch({ lessons: s.lessons.filter(l => l.id !== a.lessonId) }),
+  peek_status: () => {},
+  local_info: a => {
+    const l = s.lessons.find(x => x.id === a.lessonId);
+    const sec = l?.localSec ?? 0;
+    return new Promise(r => setTimeout(() => r({ sec, levels: fakeLevels(sec, quietOf(a.lessonId)), bad: [], note: l?.localNote ?? '', pauses: [] }), 120));
+  },
+  local_audio: a => new Promise(r => setTimeout(() => r(fakeWav(s.lessons.find(x => x.id === a.lessonId)?.localSec ?? 60, quietOf(a.lessonId))), 300)),
 };
 
 // 声波电平约 8 Hz；麦克风异常时几乎为 0。

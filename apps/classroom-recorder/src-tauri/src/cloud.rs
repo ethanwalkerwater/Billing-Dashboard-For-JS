@@ -13,6 +13,11 @@ use tauri_plugin_opener::OpenerExt;
 
 const KEEP_LOCAL: i64 = 7 * 24 * 60 * MIN;
 
+tokio::task_local! {
+    /// 上传一节课时的登录代数：途中退出 / 换了账号，后面的请求一律不发（不能用新账号的 token 认领上一位老师的录音）
+    static UPLOAD_GEN: u32;
+}
+
 pub enum ApiError {
     Net,
     Auth,
@@ -43,6 +48,9 @@ impl Core {
     pub async fn call(self: &Arc<Self>, method: Method, path: &str, f: impl FnOnce(RequestBuilder) -> RequestBuilder) -> Result<Response, ApiError> {
         let (token, device) = {
             let g = self.lock();
+            if UPLOAD_GEN.try_with(|gen| *gen != g.login_gen).unwrap_or(false) {
+                return Err(ApiError::Auth);
+            }
             (g.cfg.token.clone().ok_or(ApiError::Auth)?, g.cfg.device.clone())
         };
         let res = f(self.http.request(method, format!("{}{path}", self.api)).bearer_auth(&token).header("x-device", device).header("x-classroom-signed-session", "1")).send().await;
@@ -114,9 +122,11 @@ async fn poll_login(core: Arc<Core>, state: String, gen: u32) {
                     g.lessons.clear();
                     g.cfg.token = Some(token.into());
                     g.cfg.teacher = Some(v["teacher"].clone());
+                    g.cfg.session_nonce = crate::engine::nonce();
                     g.logging_in = false;
                     core.save_cfg(&g.cfg);
                 }
+                core.take_back_held();
                 core.request_status();
                 core.shared.kick_upload.notify_one();
                 core.publish();
@@ -156,6 +166,39 @@ async fn fetch_lessons(core: &Arc<Core>, with_status: bool) -> Result<(), String
     Ok(())
 }
 
+/// 0.1.16 起登录结果带稳定账号标识；之前登录的老师启动时补一次
+pub async fn fetch_teacher_id(core: Arc<Core>) {
+    {
+        let g = core.lock();
+        if g.cfg.token.is_none() || !g.teacher_id().is_empty() {
+            drop(g);
+            core.take_back_held(); // 已经知道是谁：启动时把这位老师被挪开的录音放回来
+            return;
+        }
+    }
+    let gen = core.lock().login_gen;
+    for wait in [0u64, 30, 120, 600] {
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        let Ok(res) = core.call(Method::GET, "/me", |rb| rb).await else { continue };
+        let Ok(v) = res.json::<Value>().await else { continue };
+        if v["teacher"]["id"].as_str().is_none_or(str::is_empty) {
+            return; // 云端还是旧版本
+        }
+        {
+            let mut g = core.lock();
+            if g.login_gen != gen {
+                return;
+            }
+            g.cfg.teacher = Some(v["teacher"].clone());
+            core.save_cfg(&g.cfg);
+        }
+        core.claim_session();
+        core.take_back_held();
+        core.publish();
+        return;
+    }
+}
+
 /// 后台启动、每天早上和错过刷新后的唤醒只拉课表；状态由老师打开主窗口时请求。
 pub async fn fetch_loop(core: Arc<Core>) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -182,12 +225,18 @@ pub async fn fetch_loop(core: Arc<Core>) {
 
 /// 通知云端放弃老师在 App 里删掉的课（不再转写、不出总结）；断网没发出去的，下次拉课表时再发。
 pub async fn discard_pending(core: &Arc<Core>) {
-    let ids = core.lock().cfg.discard.clone();
+    // 只发当前老师自己删的（旧版本记下的没有归属，照旧发）
+    let ids: Vec<String> = {
+        let g = core.lock();
+        let (me, now) = (g.teacher_id(), g.owner_now());
+        g.cfg.discard.iter().filter(|id| g.cfg.discard_owner.get(*id).is_none_or(|o| o.is_empty() || *o == me || *o == now)).cloned().collect()
+    };
     for id in ids {
         match core.call(Method::POST, &format!("/lessons/{id}/discard"), |rb| rb).await {
             Ok(_) | Err(ApiError::Status(400..=499, _)) => {
                 let mut g = core.lock();
                 g.cfg.discard.retain(|d| *d != id);
+                g.cfg.discard_owner.remove(&id);
                 core.save_cfg(&g.cfg);
             }
             Err(e) => eprintln!("[discard] {id}: {}", String::from(e)),
@@ -211,7 +260,8 @@ pub async fn upload_loop(core: Arc<Core>) {
                 if backoff.get(&id).is_some_and(|b| now < b.0) {
                     continue;
                 }
-                let res = upload_lesson(&core, &dir, &id).await;
+                let gen = core.lock().login_gen;
+                let res = UPLOAD_GEN.scope(gen, upload_lesson(&core, &dir, &id)).await;
                 if let Ok(lf) = recorder::read(&dir) {
                     core.set_progress(&id, recorder::cloud_bytes(&lf));
                 }
@@ -265,9 +315,17 @@ async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), Api
     if lf.finished || lf.failed.is_some() {
         if lf.finished_at.or(lf.ended_at).is_some_and(|t| now_ms() - t > KEEP_LOCAL) {
             std::fs::remove_dir_all(dir).map_err(local)?;
-            core.lock().adhoc.remove(id);
+            let mut g = core.lock();
+            g.adhoc.remove(id);
+            g.local.remove(id);
         }
         return Ok(());
+    }
+    {
+        // 别的老师在这台电脑上录的：等他登录再传；升级前录的见 Inner::may_upload
+        if !core.lock().may_upload(id, &lf.owner) {
+            return Ok(());
+        }
     }
     // 升级到 0.1.12 前已经按分段传过一部分的课：照旧按分段传完，云端合并
     let legacy = lf.segments.iter().any(|s| s.uploaded);
@@ -532,7 +590,7 @@ mod tests {
         for seq in 1..=23u32 {
             let bytes = format!("seg{seq};").into_bytes();
             std::fs::write(recorder::seg_path(&dir, seq), &bytes).unwrap();
-            lf.segments.push(Segment { seq, sha256: recorder::sha256_hex(&bytes), bytes: bytes.len() as u64, uploaded: false });
+            lf.segments.push(Segment { seq, sha256: recorder::sha256_hex(&bytes), bytes: bytes.len() as u64, uploaded: false, lv: vec![] });
         }
         // 还在录：只有满 10 段的块能传，第 3 块（21–23 段）还在长
         assert_eq!(recorder::ready_parts(&lf), [0, 1]);
@@ -548,7 +606,7 @@ mod tests {
         assert_eq!(total - up, recorder::part_bytes(&lf, 1));
         let extra = b"seg24;".to_vec();
         std::fs::write(recorder::seg_path(&dir, 24), &extra).unwrap();
-        lf.segments.push(Segment { seq: 24, sha256: recorder::sha256_hex(&extra), bytes: 6, uploaded: false });
+        lf.segments.push(Segment { seq: 24, sha256: recorder::sha256_hex(&extra), bytes: 6, uploaded: false, lv: vec![] });
         assert_eq!(recorder::pending_parts(&lf), [1, 2]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -559,7 +617,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(recorder::seg_path(&dir, 2), b"bb").unwrap();
         std::fs::write(recorder::seg_path(&dir, 1), b"a").unwrap();
-        let seg = |seq, bytes: &[u8]| Segment { seq, sha256: recorder::sha256_hex(bytes), bytes: bytes.len() as u64, uploaded: false };
+        let seg = |seq, bytes: &[u8]| Segment { seq, sha256: recorder::sha256_hex(bytes), bytes: bytes.len() as u64, uploaded: false, lv: vec![] };
         let lf = LessonFile { segments: vec![seg(2, b"bb"), seg(1, b"a")], ..Default::default() };
         assert_eq!(recorder::concat(&dir, &lf).unwrap(), b"abb");
         std::fs::write(recorder::seg_path(&dir, 2), b"bc").unwrap();

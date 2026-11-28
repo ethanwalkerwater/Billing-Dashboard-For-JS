@@ -134,6 +134,7 @@ interface AppState {
   toast: { lessonId: string; title: string; body: string; kind?: "pause" } | null; // pause = 暂停满 10 分钟的提醒
   selectedLessonId: string | null;         // 托盘/通知「查看」时让主窗口选中
 }
+// Lesson（0.1.16 起多的字段）：phase（云端整理到哪一步）、recorded（云端有当前老师的录课记录）、localSec / localNote（本机能回听多少秒、哪里不完整）
 ```
 
 Commands（`invoke(name, args)`）：
@@ -141,7 +142,7 @@ Commands（`invoke(name, args)`）：
 `pause_recording`、`still_chatting`（暂停提醒里点「还在聊」）、`merge_lessons { mergeId, lessonIds }`（合并反馈，完了重拉课表）、
 `end_recording`、`keep_recording`（问「是否结束」时继续录）、`switch_mic { name }`、`save_summary { lessonId, text }`、
 `copy_summary { lessonId, text }`（写剪贴板 + 保存 + 标记已复制）、`open_report { lessonId }`（系统浏览器）、
-`open_main { lessonId? }`、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
+`open_main { lessonId? }`、`local_audio { lessonId }`（本机整节 MP3，二进制）、`local_info { lessonId }`（可播秒数、每秒电平、坏段、不完整类型、暂停时段）、`peek_status`（点开整理中的课：30 秒节流地拉一次）、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
 
 ## 录制规则（来自产品方案）
 

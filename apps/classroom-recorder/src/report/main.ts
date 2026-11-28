@@ -292,14 +292,31 @@ async function load() {
   const params = new URLSearchParams(location.search);
   const token = params.get('t');
   if (!token) return message('未找到这份课堂报告', '请从菁仕课堂中选择已完成的课程，再打开完整报告。');
-  try {
-    const response = await fetch(`/classroom-api/report?t=${encodeURIComponent(token)}`);
-    if (response.status === 404) return message('未找到这份课堂报告', '请从菁仕课堂中选择已完成的课程，再打开完整报告。');
-    if (!response.ok) throw new Error(String(response.status));
-    data = await response.json() as ReportData;
-    render(data);
-  } catch {
-    return message('暂时无法打开报告', '网络或服务暂时不可用，请稍后刷新重试。');
+  // 总结先出（0.1.16）：私信里的链接可能比学情报告早到十几秒。生成中每 10 秒自己再查，3 分钟后停、给「刷新」
+  for (let tries = 0; ; tries++) {
+    let body: (ReportData & { pending?: true; failed?: true }) | null = null;
+    try {
+      const response = await fetch(`/classroom-api/report?t=${encodeURIComponent(token)}`);
+      if (response.status === 404) return message('未找到这份课堂报告', '请从菁仕课堂中选择已完成的课程，再打开完整报告。');
+      if (!response.ok) throw new Error(String(response.status));
+      body = await response.json();
+    } catch {
+      return message('暂时无法打开报告', '网络或服务暂时不可用，请稍后刷新重试。');
+    }
+    if (body!.failed) return message('学情报告没能生成', '已经通知管理员处理。课堂总结不受影响，老师会照常发给您。');
+    if (!body!.pending) {
+      data = body!;
+      render(data);
+      break;
+    }
+    if (tries >= 18) {
+      message('学情报告还在生成', '比平时慢一些，稍后再来看看。');
+      root.insertAdjacentHTML('beforeend', '<p><button class="refresh" type="button">刷新</button></p>');
+      root.querySelector('.refresh')!.addEventListener('click', () => location.reload());
+      return;
+    }
+    message('学情报告还在生成', '一般一两分钟就好，这一页会自动更新，不用刷新。');
+    await new Promise((r) => setTimeout(r, 10_000));
   }
   if (params.get('edit') === '1') await startEditing(token).catch(() => message('暂时无法编辑', '网络或服务暂时不可用，请稍后刷新重试。'));
 }

@@ -75,6 +75,18 @@ pub struct Lesson {
     pub cloud_sec: i64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub audio_sec: i64,
+    /// 云端整理到哪一步（0.1.16 起）：transcribing / report（总结已出、学情在做）/ report-failed / little（识别到的内容太少）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub phase: String,
+    /// 云端有当前老师这节课的录课记录（0.1.16 起）：升级前录的、没有 owner 的本机录音只凭它放行
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recorded: bool,
+    /// 本机可回听的秒数，0 = 这台电脑上没有（只出现在本机快照里）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub local_sec: i64,
+    /// 本机录音不完整的类型：tail / gap（见 recorder::local_note），空 = 没发现问题
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_note: String,
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -192,6 +204,10 @@ pub struct Config {
     pub hidden: HashMap<String, i64>,
     /// 删掉时云端已有录音、还没通知云端放弃的课（断网时下次拉课表再补发）
     pub discard: Vec<String>,
+    /// discard 里每节是哪位老师删的（0.1.16 起）：换了账号不替别人发「放弃」
+    pub discard_owner: HashMap<String, String>,
+    /// 本次登录的随机数（0.1.16 起）：还不知道账号标识时开录的课 owner 先记 `session:<它>`，退出登录即清掉（见 Core::claim_session）
+    pub session_nonce: String,
 }
 
 pub struct Active {
@@ -240,6 +256,26 @@ impl Nudge {
     }
 }
 
+/// 本机一节录音的概况
+#[derive(Clone, Debug)]
+pub struct LocalRec {
+    pub owner: String,
+    pub sec: i64,
+    pub note: &'static str,
+    /// 开录时的课程信息：断网重启、课表还没拉到时用它把这节放回列表
+    pub lesson: Lesson,
+    /// 云端已经收下（之后 7 天清理）
+    pub finished: bool,
+}
+
+impl LocalRec {
+    pub fn of(lf: &recorder::LessonFile) -> Option<Self> {
+        lf.ended_at?;
+        let sec = (lf.segments.iter().map(|s| s.bytes).sum::<u64>() / 4000) as i64;
+        (sec > 0).then(|| LocalRec { owner: lf.owner.clone(), sec, note: recorder::local_note(lf, &[]), lesson: lf.lesson.clone(), finished: lf.finished })
+    }
+}
+
 #[derive(Default)]
 pub struct Inner {
     pub cfg: Config,
@@ -257,6 +293,10 @@ pub struct Inner {
     pub adhoc: HashMap<String, Lesson>,
     /// 刚结束、等老师填主题的随时录制：(编号, 结束时间)
     pub naming: Option<(String, i64)>,
+    /// 本机录音（已结束的）：启动、停录、删除、清理、登录时更新，快照不扫盘
+    pub local: HashMap<String, LocalRec>,
+    /// 回放时真读过一遍的课：(当时的分段数, 校验不过的段)；local_info 拿它报坏段，不用再读一遍录音
+    pub verified: HashMap<String, (usize, Vec<u32>)>,
     orphans: Vec<(String, i64)>, // 崩溃遗留、还没结束的本机录音：(课程, 最晚停止时间)
     last_id: Option<String>,
     last_sec: i64,
@@ -277,33 +317,120 @@ pub struct Inner {
 }
 
 impl Inner {
+    /// 登录时云端给的稳定账号标识（0.1.16 起；旧登录没有时为空，启动后 /me 补上）
+    pub fn teacher_id(&self) -> String {
+        self.cfg.teacher.as_ref().and_then(|t| t["id"].as_str()).unwrap_or_default().to_string()
+    }
+
+    /// 开录时写进 lesson.json 的归属：账号标识；还不知道时先记本次登录的随机数
+    pub fn owner_now(&self) -> String {
+        let me = self.teacher_id();
+        if me.is_empty() && !self.cfg.session_nonce.is_empty() { format!("session:{}", self.cfg.session_nonce) } else { me }
+    }
+
+    /// 开录前：目录里的录音要不要先挪到 held/——别的老师的；或升级前的、已经传完的（不挪的话新录的会被当成已完成、不再上传）
+    pub fn needs_hold(&self, id: &str, lf: &recorder::LessonFile) -> bool {
+        if lf.started_at == 0 {
+            return false;
+        }
+        if lf.owner.is_empty() { lf.finished } else { !self.owns_local(id, &lf.owner) }
+    }
+
+    /// 手动开录时「这节课已经录完了」只看自己的录音（课改派过来时，上一位老师录完的不算）
+    pub fn finished_by_me(&self, id: &str, lf: &recorder::LessonFile) -> bool {
+        lf.finished && !self.needs_hold(id, lf)
+    }
+
+    /// 崩溃 / 重启后能不能续录这段：要登录着，且录音是当前老师的（升级前没有 owner 的照旧续录，0.1.15 的规则）
+    pub fn may_resume(&self, id: &str, lf: &recorder::LessonFile) -> bool {
+        self.cfg.token.is_some() && (lf.owner.is_empty() || self.owns_local(id, &lf.owner))
+    }
+
+    /// 当前老师会上传的待传录音（退出时的「还没传完」提醒只算这些；别的老师留在这台电脑上的不算，当前账号也不会替他传）
+    pub fn unsent_mine(&self) -> Vec<&String> {
+        self.unsent.iter().filter(|id| self.local.get(*id).is_none_or(|r| self.may_upload(id, &r.owner))).collect()
+    }
+
+    /// 本机这节的录音状态（结束、待上传、上传进度）能不能给当前老师看：没有本机录音记录的（还在录、0 秒）照旧
+    pub fn local_mine(&self, id: &str) -> bool {
+        self.local.get(id).is_none_or(|r| self.owns_local(id, &r.owner))
+    }
+
+    /// 等填主题的随时录制，只给录的那位老师看（上一位老师没填就退出了，下一位老师登录看不到、也提交不了）
+    pub fn naming_mine(&self) -> Option<&String> {
+        let (id, _) = self.naming.as_ref()?;
+        self.local.get(id).is_none_or(|r| self.owns_local(id, &r.owner)).then_some(id)
+    }
+
+    /// 本机录音是不是当前老师的（回放、读信息、列表恢复只认这个）。升级前录的没有 owner：文件里没有任何能证明是谁的声音的东西，一律不算
+    pub fn owns_local(&self, _id: &str, owner: &str) -> bool {
+        let now = self.owner_now();
+        !owner.is_empty() && !now.is_empty() && (owner == now || owner == self.teacher_id())
+    }
+
+    /// 上传：有 owner 看 owner；升级前的维持 0.1.15 的规则、只收窄——课表课照旧（云端按课表认人、一节课只认第一台电脑），
+    /// 随时录制只有云端已经有当前老师的这条录课记录才传（云端会把第一次上传的随时录制建到当前账号名下）
+    pub fn may_upload(&self, id: &str, owner: &str) -> bool {
+        if !owner.is_empty() {
+            return self.owns_local(id, owner);
+        }
+        !is_adhoc(id) || self.lessons.iter().any(|l| l.id == id && l.recorded)
+    }
+
     /// 课表 + 本机状态：正在录的 → recording；本机已录完、云端还没开始处理 → processing。
     pub fn merged(&self) -> Vec<Lesson> {
         let mut v = self.lessons.clone();
+        // 断网重启、课表还没拉到：这位老师本机的课（7 天内的，过了就被清理了）从本机记录放回列表，能回听、能看到上传进度。
+        // 联网且拉到课表后只补还没传完的（课表上删掉了的课不复活）
+        let cloud_known = self.online && !self.lessons.is_empty();
+        for (id, r) in &self.local {
+            let pending = self.unsent.contains(id) || self.upload_failures.contains(id);
+            if self.owns_local(id, &r.owner) && (pending || !cloud_known) && !is_adhoc(id) && !v.iter().any(|l| l.id == *id) {
+                let mut l = r.lesson.clone();
+                l.status = if r.finished && !pending { "done" } else { "processing" }.into();
+                v.push(l);
+            }
+        }
         if let Some(a) = &self.active {
             if !v.iter().any(|l| l.id == a.lesson.id) {
                 v.push(a.lesson.clone());
             }
         }
         for (id, local) in &self.adhoc {
+            // 本机的随时录制只给录的那位老师看；升级前录的（没有 owner）说不清是谁的，不从本机列出（云端已经建档的照常在云端列表里）
+            if self.local.get(id).is_some_and(|r| !self.owns_local(id, &r.owner)) {
+                continue;
+            }
             match v.iter_mut().find(|l| l.id == *id) {
                 // 云端整理完之前，标题和类型以本机老师刚填的为准（finish 之前云端还是「随时录制」）
                 Some(l) if l.status != "done" => (l.title, l.kind) = (local.title.clone(), local.kind.clone()),
                 Some(_) => {}
-                None => v.push(local.clone()),
+                // 云端列表里没有（断网、还没拉到）：已经传完的按完成显示，只给录音条，不说「整理中」
+                None => {
+                    let mut l = local.clone();
+                    if self.local.get(id).is_some_and(|r| r.finished) && !self.unsent.contains(id) && !self.upload_failures.contains(id) {
+                        l.status = "done".into();
+                    }
+                    v.push(l);
+                }
             }
         }
         for l in &mut v {
-            l.needs_name = self.naming.as_ref().is_some_and(|(id, _)| *id == l.id);
-            l.pending_upload = self.unsent.contains(&l.id);
-            l.upload_failed = self.upload_failures.contains(&l.id);
+            l.needs_name = self.naming_mine().is_some_and(|id| *id == l.id);
+            // 课改派给别的老师后，上一位老师留在本机的录音状态不算到这位老师头上
+            let mine = self.local_mine(&l.id);
+            l.pending_upload = mine && self.unsent.contains(&l.id);
+            l.upload_failed = mine && self.upload_failures.contains(&l.id);
             let live = l.pending_upload || self.active.as_ref().is_some_and(|a| a.lesson.id == l.id);
             if let Some(&(up, total)) = self.progress.get(&l.id).filter(|_| live) {
                 (l.cloud_sec, l.audio_sec) = ((up / 4000) as i64, (total / 4000) as i64); // 32 kbps：4000 字节 = 1 秒
             }
+            if let Some(r) = self.local.get(&l.id).filter(|r| self.owns_local(&l.id, &r.owner)) {
+                (l.local_sec, l.local_note) = (r.sec, r.note.into());
+            }
             if self.active.as_ref().is_some_and(|a| a.lesson.id == l.id) {
                 l.status = "recording".into();
-            } else if self.ended.contains(&l.id) && matches!(l.status.as_str(), "upcoming" | "recording") {
+            } else if mine && self.ended.contains(&l.id) && matches!(l.status.as_str(), "upcoming" | "recording") {
                 l.status = "processing".into();
             }
         }
@@ -366,7 +493,37 @@ pub struct Core {
     /// 后台拉课表和前台拉报告状态分别节流。
     pub last_fetch: std::sync::atomic::AtomicI64,
     pub last_status_fetch: std::sync::atomic::AtomicI64,
+    /// 「满 30 秒再拉一次」已经排上了
+    status_deferred: AtomicBool,
     ui: Mutex<TrayUi>,
+}
+
+/// 把别的老师的录音挪到 `held/<编号>-<时间>`（不删）
+pub fn hold(root: &std::path::Path, dir: &std::path::Path, id: &str, now: i64) -> std::io::Result<PathBuf> {
+    let to = root.join("held").join(format!("{id}-{now}"));
+    std::fs::create_dir_all(root.join("held"))?;
+    std::fs::rename(dir, &to)?;
+    Ok(to)
+}
+
+/// held/ 里属于当前老师、原位置空着的录音放回 recordings/<编号>；返回放回的课
+pub fn take_back(root: &std::path::Path, g: &Inner) -> Vec<(String, recorder::LessonFile)> {
+    let mut back = Vec::new();
+    let held: Vec<_> = std::fs::read_dir(root.join("held")).map(|it| it.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    for from in held {
+        let Ok(lf) = recorder::read(&from) else { continue };
+        let id = lf.lesson.id.clone();
+        let to = root.join("recordings").join(&id);
+        if safe_id(&id) && g.owns_local(&id, &lf.owner) && !to.exists() && std::fs::rename(&from, &to).is_ok() {
+            back.push((id, lf));
+        }
+    }
+    back
+}
+
+/// 16 位随机十六进制（本次登录的随机数）
+pub fn nonce() -> String {
+    recorder::sha256_hex(format!("{:?}{}{:?}", std::time::SystemTime::now(), std::process::id(), std::thread::current().id()).as_bytes())[..16].into()
 }
 
 pub fn now_ms() -> i64 {
@@ -403,13 +560,17 @@ impl Core {
         for e in std::fs::read_dir(dir.join("recordings"))?.flatten() {
             let id = e.file_name().to_string_lossy().to_string();
             let Ok(lf) = recorder::read(&e.path()) else { continue };
+            if let Some(r) = LocalRec::of(&lf) {
+                g.local.insert(id.clone(), r);
+            }
             if is_adhoc(&id) && lf.started_at > 0 {
                 let mut l = lf.lesson.clone();
                 if let Some(m) = &lf.meta {
                     (l.title, l.kind) = (m.topic.clone(), Some(m.kind.clone()));
                 }
                 g.adhoc.insert(id.clone(), l);
-                if let (Some(end), None, false) = (lf.ended_at, &lf.meta, lf.finished) {
+                // 升级前录的（没有 owner）不再弹「填主题」：说不清是谁录的
+                if let (Some(end), None, false, false) = (lf.ended_at, &lf.meta, lf.finished, lf.owner.is_empty()) {
                     if g.naming.as_ref().is_none_or(|(_, t)| *t < end) {
                         g.naming = Some((id.clone(), end));
                     }
@@ -430,13 +591,17 @@ impl Core {
         let shared = Arc::new(Shared::default());
         let rec = recorder::spawn(app.clone(), shared.clone(), cfg.mic.clone());
         g.cfg = cfg;
+        // 升级到 0.1.16 时已经登录着：给这次登录补一个随机数（账号标识要等 /me 补上）
+        if g.cfg.token.is_some() && g.cfg.session_nonce.is_empty() {
+            g.cfg.session_nonce = nonce();
+        }
         if g.cfg.device.is_empty() {
             g.cfg.device = recorder::sha256_hex(format!("{:?}{}{}", std::time::SystemTime::now(), std::process::id(), dir.display()).as_bytes())[..16].into();
         }
         let api = std::env::var("CLASSROOM_API").unwrap_or_else(|_| "https://app.jsjy.asia/classroom-api".into());
         let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(90)).build()?;
         let http_direct = reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(90)).build()?;
-        let core = Arc::new(Core { app, dir, api, http, http_direct, inner: Mutex::new(g), rec, shared, kick_fetch: Default::default(), fetch_lock: Default::default(), foreground_fetch: Default::default(), last_fetch: Default::default(), last_status_fetch: Default::default(), ui: Default::default() });
+        let core = Arc::new(Core { app, dir, api, http, http_direct, inner: Mutex::new(g), rec, shared, kick_fetch: Default::default(), fetch_lock: Default::default(), foreground_fetch: Default::default(), last_fetch: Default::default(), last_status_fetch: Default::default(), status_deferred: Default::default(), ui: Default::default() });
         core.save_cfg(&core.lock().cfg);
         Ok(core)
     }
@@ -459,7 +624,16 @@ impl Core {
 
     pub fn start_session(&self, g: &mut Inner, lesson: Lesson, now: i64) -> Result<(), String> {
         let dir = self.lesson_dir(&lesson.id).ok_or("课程编号无效")?;
-        let (seq, started_at) = recorder::begin(&dir, &lesson, now, stop_at_of(&lesson)).map_err(|e| format!("无法保存录音：{e}"))?;
+        // 课改派到这台电脑的另一位老师名下：上一位老师的录音先挪到 held/ 收好（他登录后自动放回接着传），这节从空目录开始录，两份不混
+        if recorder::read(&dir).is_ok_and(|lf| g.needs_hold(&lesson.id, &lf)) {
+            hold(&self.dir, &dir, &lesson.id, now).map_err(|e| format!("无法保存录音：{e}"))?;
+            for set in [&mut g.ended, &mut g.unsent, &mut g.upload_failures] {
+                set.remove(&lesson.id);
+            }
+            g.local.remove(&lesson.id);
+            g.verified.remove(&lesson.id);
+        }
+        let (seq, started_at) = recorder::begin(&dir, &lesson, &g.owner_now(), now, stop_at_of(&lesson)).map_err(|e| format!("无法保存录音：{e}"))?;
         let stop_at = recorder::read(&dir).map(|lf| lf.stop_at).unwrap_or(stop_at_of(&lesson));
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, reply: tx });
@@ -481,6 +655,7 @@ impl Core {
         self.shared.paused.store(false, Ordering::Relaxed);
         g.orphans.retain(|(id, _)| *id != lesson.id);
         g.ended.remove(&lesson.id);
+        g.local.remove(&lesson.id);
         g.processing_until = None;
         // 崩溃后续录：之前的暂停照样不算进「已录」；崩溃时正暂停着的，接着暂停
         let (paused_ms, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses.iter().map(|(a, b)| b - a).sum(), lf.paused_at)).unwrap_or((0, None));
@@ -494,18 +669,25 @@ impl Core {
         self.unpause(g, now); // 暂停着结束：暂停一直算到结束
         let Some(a) = g.active.take() else { return };
         let (tx, rx) = std::sync::mpsc::channel();
-        if self.rec.send(Msg::Stop { reply: tx }).is_ok() {
-            let _ = rx.recv_timeout(Duration::from_secs(10));
-        }
+        // 没回执（超时、录音线程没了）也当作最后一段没写成：宁可提醒老师，也不说完整
+        let saved = self.rec.send(Msg::Stop { reply: tx }).is_ok() && rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false);
         if let Some(dir) = self.lesson_dir(&a.lesson.id) {
-            if let Err(e) = recorder::update(&dir, |lf| lf.ended_at = Some(now)) {
-                eprintln!("[engine] end {}: {e}", a.lesson.id);
+            match recorder::update(&dir, |lf| {
+                lf.ended_at = Some(now);
+                lf.tail_lost = !saved;
+                LocalRec::of(lf)
+            }) {
+                Ok(Some(r)) => {
+                    g.local.insert(a.lesson.id.clone(), r);
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("[engine] end {}: {e}", a.lesson.id),
             }
         }
         g.ended.insert(a.lesson.id.clone());
         g.unsent.insert(a.lesson.id.clone());
         g.last_sec = (now - a.started_at - a.paused_ms) / 1000;
-        g.processing_until = Some(now + 2600);
+        g.processing_until = Some(now + 8000); // 胶囊上的「回听」留够时间点
         if is_adhoc(&a.lesson.id) {
             // 随时录制：胶囊不显示「正在整理」，先请老师填主题；上一段还没填的按默认处理
             self.default_name(g, now, true);
@@ -527,7 +709,7 @@ impl Core {
                 g.upload_failures.insert(id.to_string());
             }
             if g.unsent.remove(id) && g.active.is_none() && g.last_id.as_deref() == Some(id) {
-                g.processing_until = success.then(|| now_ms() + 4000);
+                g.processing_until = success.then(|| now_ms() + 8000);
             }
         }
         self.publish();
@@ -570,7 +752,17 @@ impl Core {
     }
 
     /// 写入老师填的主题和类型，交给上传提交 finish
+    /// 老师填主题：只有录的那位老师能填（共享电脑：上一位老师没填就退出了）
     pub fn set_name(&self, g: &mut Inner, id: &str, topic: &str, kind: &str, now: i64) -> Result<(), String> {
+        let dir = self.lesson_dir(id).filter(|d| is_adhoc(id) && d.join("lesson.json").exists()).ok_or("找不到这段录音")?;
+        if !recorder::read(&dir).is_ok_and(|lf| g.owns_local(id, &lf.owner)) {
+            return Err("找不到这段录音".into());
+        }
+        self.write_name(g, id, topic, kind, now)
+    }
+
+    /// 写主题（不看是谁）：老师自己填，或程序按默认名「课程 · 随时录制 HH:MM」收尾（默认名不涉及谁的内容，上传仍按归属把关）
+    fn write_name(&self, g: &mut Inner, id: &str, topic: &str, kind: &str, now: i64) -> Result<(), String> {
         let dir = self.lesson_dir(id).filter(|d| is_adhoc(id) && d.join("lesson.json").exists()).ok_or("找不到这段录音")?;
         let start = g.adhoc.get(id).map(|l| l.start.clone()).unwrap_or_default();
         let topic: String = topic.trim().chars().take(30).collect();
@@ -597,7 +789,7 @@ impl Core {
     fn default_name(&self, g: &mut Inner, now: i64, force: bool) {
         let Some((id, ended)) = g.naming.clone() else { return };
         if force || now >= ended + NAME_WAIT {
-            if let Err(e) = self.set_name(g, &id, "", "adhoc", now) {
+            if let Err(e) = self.write_name(g, &id, "", "adhoc", now) {
                 eprintln!("[engine] default name {id}: {e}");
                 g.naming = None;
             }
@@ -608,7 +800,7 @@ impl Core {
     pub fn name_if_unnamed(&self, id: &str) {
         let mut g = self.lock();
         if g.naming.as_ref().is_none_or(|(n, _)| n != id) {
-            let _ = self.set_name(&mut g, id, "", "adhoc", now_ms());
+            let _ = self.write_name(&mut g, id, "", "adhoc", now_ms());
         }
     }
 
@@ -635,6 +827,10 @@ impl Core {
                 let Some(dir) = self.lesson_dir(&id) else { continue };
                 let end = std::fs::metadata(dir.join("lesson.json")).and_then(|m| m.modified()).map(|t| chrono::DateTime::<chrono::Utc>::from(t).timestamp_millis()).unwrap_or(now);
                 if recorder::end(&dir, end).is_ok() {
+                    // 记下归属：课改派后，另一位老师的列表不会把这段算成自己的待上传
+                    if let Some(r) = recorder::read(&dir).ok().as_ref().and_then(LocalRec::of) {
+                        g.local.insert(id.clone(), r);
+                    }
                     g.unsent.insert(id.clone());
                     g.ended.insert(id);
                     self.shared.kick_upload.notify_one();
@@ -642,7 +838,8 @@ impl Core {
             }
             // 崩溃 / 重启后续录：按 lesson.json 里的课程和截止时间（含「再录 15 分钟」），不依赖课表是否已拉到
             if g.active.is_none() && now >= g.retry_at {
-                let resume = g.orphans.iter().find(|(_, t)| now < *t).and_then(|(id, _)| self.lesson_dir(id)).and_then(|d| recorder::read(&d).ok());
+                // 只续录当前登录老师的（退出登录、换了老师都不碰上一位老师的录音）
+                let resume = g.orphans.iter().filter(|(_, t)| now < *t).filter_map(|(id, _)| self.lesson_dir(id).and_then(|d| recorder::read(&d).ok())).find(|lf| g.may_resume(&lf.lesson.id, lf));
                 if let Some(lf) = resume {
                     let id = lf.lesson.id.clone();
                     if let Err(e) = self.start_session(&mut g, lf.lesson, now) {
@@ -695,7 +892,9 @@ impl Core {
     // ---------- 快照与界面 ----------
 
     fn rec_view(&self, g: &Inner, now: i64) -> RecView {
-        let uploading = g.last_id.as_ref().is_some_and(|id| g.unsent.contains(id));
+        // 胶囊上的「刚结束 / 正在上传」只给录的那位老师看
+        let last_mine = g.last_id.as_ref().is_some_and(|id| g.local_mine(id));
+        let uploading = last_mine && g.last_id.as_ref().is_some_and(|id| g.unsent.contains(id));
         let mut r = RecView { mode: "idle", uploading, lesson_id: None, sec: 0, paused: false, paused_sec: 0, nudge: "", end_left: 0, auto_stop_at: String::new(), auto_start_at: String::new() };
         if let Some(a) = &g.active {
             let silent = !self.shared.heard.load(Ordering::Relaxed) && now - a.mic_since >= SILENT_WARN;
@@ -719,11 +918,11 @@ impl Core {
             r.nudge = a.nudge.showing;
             r.end_left = ((stop - now).max(0) + 999) / 1000;
             r.auto_stop_at = hhmm(a.stop_at);
-        } else if let Some((id, _)) = &g.naming {
+        } else if let Some(id) = g.naming_mine() {
             r.mode = "naming";
             r.lesson_id = Some(id.clone());
             r.sec = if g.last_id.as_ref() == Some(id) { g.last_sec } else { 0 };
-        } else if g.processing_until.is_some_and(|t| now < t) || (uploading && g.online) {
+        } else if last_mine && (g.processing_until.is_some_and(|t| now < t) || (uploading && g.online)) {
             // 刚结束：传完前胶囊一直在（断网时收起，主窗口里写着恢复后自动上传）
             r.mode = "processing";
             r.lesson_id = g.last_id.clone();
@@ -927,7 +1126,7 @@ impl Core {
                 return if a.lesson.id == id { Ok(()) } else { Err("正在录制另一节课，请先结束".into()) };
             }
             let l = g.lessons.iter().find(|l| l.id == id).cloned().ok_or("课表里没有这节课")?;
-            if matches!(l.status.as_str(), "done" | "processing" | "failed" | "empty") || self.lesson_dir(id).and_then(|d| recorder::read(&d).ok()).is_some_and(|lf| lf.finished) {
+            if matches!(l.status.as_str(), "done" | "processing" | "failed" | "empty") || self.lesson_dir(id).and_then(|d| recorder::read(&d).ok()).is_some_and(|lf| g.finished_by_me(id, &lf)) {
                 return Err("这节课已经录完了".into());
             }
             if now < l.start_at - MANUAL_EARLY {
@@ -946,6 +1145,10 @@ impl Core {
         let now = now_ms();
         {
             let mut g = self.lock();
+            // 只能删当前老师列表里看得到的（别的老师、升级前说不清归属的本机录音不在列表里，也删不了）
+            if !g.merged().iter().any(|l| l.id == id) {
+                return Err("没有找到这节课".into());
+            }
             if g.active.as_ref().is_some_and(|a| a.lesson.id == id) {
                 self.stop_session(&mut g, now);
                 g.processing_until = None;
@@ -953,14 +1156,21 @@ impl Core {
             if g.naming.as_ref().is_some_and(|(n, _)| n == id) {
                 g.naming = None;
             }
-            let cloud = is_merged(id) || dir.exists() || g.merged().iter().any(|l| l.id == id && matches!(l.status.as_str(), "recording" | "processing"));
-            if dir.exists() {
+            // 本机录音只有录的那位老师能删：课改派给 B 后，B 删掉自己列表里这节课只是隐藏，A 的录音还在
+            let mine = dir.exists() && recorder::read(&dir).is_ok_and(|lf| g.owns_local(id, &lf.owner));
+            // 要不要通知云端放弃：合并反馈、我的本机录音、或云端（按当前老师查的）显示还在处理。别人的录音只隐藏，不替他放弃
+            let cloud = is_merged(id) || mine || g.merged().iter().any(|l| l.id == id && matches!(l.status.as_str(), "recording" | "processing"));
+            if mine {
                 std::fs::remove_dir_all(&dir).map_err(|e| format!("删除本机录音失败：{e}"))?;
             }
-            g.orphans.retain(|(o, _)| o != id);
-            g.ended.remove(id);
-            g.unsent.remove(id);
-            g.upload_failures.remove(id);
+            if mine || !dir.exists() {
+                g.orphans.retain(|(o, _)| o != id);
+                g.ended.remove(id);
+                g.local.remove(id);
+                g.verified.remove(id);
+                g.unsent.remove(id);
+                g.upload_failures.remove(id);
+            }
             g.lessons.retain(|l| l.id != id);
             g.adhoc.remove(id);
             if g.toast.as_ref().is_some_and(|t| t["lessonId"] == id) {
@@ -970,6 +1180,8 @@ impl Core {
             g.cfg.hidden.insert(id.into(), now);
             if cloud && !g.cfg.discard.iter().any(|d| d == id) {
                 g.cfg.discard.push(id.into());
+                let owner = g.owner_now();
+                g.cfg.discard_owner.insert(id.into(), owner);
             }
             self.save_cfg(&g.cfg);
         }
@@ -1111,7 +1323,7 @@ impl Core {
     pub fn unsent_minutes(&self) -> Option<(bool, i64)> {
         let g = self.lock();
         let recording = g.active.is_some();
-        let ids: Vec<&String> = g.unsent.iter().chain(g.active.as_ref().map(|a| &a.lesson.id)).collect();
+        let ids: Vec<&String> = g.unsent_mine().into_iter().chain(g.active.as_ref().map(|a| &a.lesson.id)).collect();
         if ids.is_empty() {
             return None;
         }
@@ -1126,6 +1338,64 @@ impl Core {
         };
         if changed {
             self.publish();
+        }
+    }
+
+    /// 知道账号标识以后：把这次登录里还不知道标识时开录的课（owner = session:<随机数>）归到本人。退出登录后随机数作废，别人认领不了
+    pub fn claim_session(&self) {
+        let mut g = self.lock();
+        let me = g.teacher_id();
+        if me.is_empty() || g.cfg.session_nonce.is_empty() {
+            return;
+        }
+        let pending = format!("session:{}", g.cfg.session_nonce);
+        // 那时删掉、还没通知云端放弃的课，也改记到本人名下（否则 discard_pending 认不出来，永远发不出去）
+        for owner in g.cfg.discard_owner.values_mut().filter(|o| **o == pending) {
+            owner.clone_from(&me);
+        }
+        let ids: Vec<String> = g.local.iter().filter(|(_, r)| r.owner == pending).map(|(id, _)| id.clone()).collect();
+        let active = g.active.as_ref().map(|a| a.lesson.id.clone());
+        for id in ids.into_iter().chain(active) {
+            let Some(dir) = self.lesson_dir(&id) else { continue };
+            if recorder::update(&dir, |lf| if lf.owner == pending { lf.owner.clone_from(&me) }).is_ok() {
+                if let Some(r) = g.local.get_mut(&id) {
+                    r.owner.clone_from(&me);
+                }
+            }
+        }
+    }
+
+    /// 登录后：held/ 里属于当前老师、原位置空着的录音放回 recordings/，接着上传、能回听
+    pub fn take_back_held(&self) {
+        let mut g = self.lock();
+        for (id, lf) in take_back(&self.dir, &g) {
+            if !lf.finished && lf.failed.is_none() {
+                g.unsent.insert(id.clone());
+            }
+            g.ended.insert(id.clone());
+            if let Some(r) = LocalRec::of(&lf) {
+                g.local.insert(id, r);
+            }
+        }
+        drop(g);
+        self.shared.kick_upload.notify_one();
+    }
+
+    /// 切回窗口、点开整理中的课时调用：有课在整理就拉一次；30 秒内刚拉过，就在满 30 秒时补拉一次（只排一次）。不定时查
+    pub fn status_if_stale(self: &Arc<Self>) {
+        if !self.lock().merged().iter().any(|l| l.status == "processing") {
+            return;
+        }
+        let wait = 30_000 - (now_ms() - self.last_status_fetch.load(Ordering::Relaxed));
+        if wait <= 0 {
+            self.request_status();
+        } else if !self.status_deferred.swap(true, Ordering::Relaxed) {
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+                me.status_deferred.store(false, Ordering::Relaxed);
+                me.status_if_stale();
+            });
         }
     }
 
@@ -1147,10 +1417,11 @@ impl Core {
             } else {
                 keep_lesson_status(&mut lessons, &g.lessons);
             }
-            let before: HashMap<String, String> = g.merged().into_iter().map(|l| (l.id, l.status)).collect();
+            let before: HashMap<String, (String, bool)> = g.merged().into_iter().map(|l| (l.id, (l.status, l.summary.is_some()))).collect();
             g.lessons = lessons.into_iter().filter(|l| !g.cfg.hidden.contains_key(&l.id)).collect();
             for l in g.merged() {
-                let (true, Some(summary)) = (l.status == "done" && before.get(&l.id).is_some_and(|s| s == "processing"), &l.summary) else { continue };
+                // 总结第一次出现时提醒（0.1.16 起总结先于学情，状态可能还是 processing）
+                let (true, Some(summary)) = (before.get(&l.id).is_some_and(|(s, had)| s == "processing" && !had), &l.summary) else { continue };
                 let student = l.title.rsplit(" · ").next().unwrap_or(&l.title);
                 let title = match l.kind.as_deref() {
                     Some("merged") => continue, // 老师自己点的合并，不弹通知
@@ -1173,6 +1444,8 @@ fn keep_lesson_status(schedule: &mut Vec<Lesson>, previous: &[Lesson]) {
                 lesson.status.clone_from(&old.status);
                 lesson.topic.clone_from(&old.topic);
                 lesson.summary.clone_from(&old.summary);
+                lesson.phase.clone_from(&old.phase);
+                lesson.recorded = old.recorded;
                 lesson.report_url.clone_from(&old.report_url);
                 lesson.copied = old.copied;
             }
@@ -1184,6 +1457,7 @@ fn keep_lesson_status(schedule: &mut Vec<Lesson>, previous: &[Lesson]) {
 fn clear_auth(g: &mut Inner) {
     g.cfg.token = None;
     g.cfg.teacher = None;
+    g.cfg.session_nonce.clear();
     g.lessons.clear();
     g.toast = None;
     g.logging_in = false;
@@ -1218,6 +1492,162 @@ mod tests {
 
     fn lesson(id: &str, start: i64, mins: i64, status: &str) -> Lesson {
         Lesson { id: id.into(), start_at: start, end_at: start + mins * MIN, status: status.into(), ..Default::default() }
+    }
+
+    fn rec(owner: &str, l: Lesson) -> LocalRec {
+        LocalRec { owner: owner.into(), sec: 3000, note: "", lesson: l, finished: false }
+    }
+
+    #[test]
+    fn reassigned_lesson_does_not_show_previous_teachers_upload_state() {
+        let mut g = Inner::default();
+        g.cfg.teacher = Some(serde_json::json!({ "name": "王老师", "id": "id-b" }));
+        g.online = true;
+        // A 在这台电脑上录过、还没传完；课改派给了 B
+        g.lessons = vec![lesson("recShared", T0, 60, "upcoming")];
+        g.local.insert("recShared".into(), rec("id-a", lesson("recShared", T0, 60, "upcoming")));
+        g.ended.insert("recShared".into());
+        g.unsent.insert("recShared".into());
+        g.last_id = Some("recShared".into());
+        let l = g.merged().into_iter().find(|l| l.id == "recShared").unwrap();
+        assert_eq!((l.status.as_str(), l.pending_upload, l.local_sec), ("upcoming", false, 0));
+        assert!(!g.local_mine("recShared"));
+        assert!(g.unsent_mine().is_empty(), "B 退出时不会因为 A 没传完的录音被拦");
+        g.local.insert("recMine".into(), rec("id-b", lesson("recMine", T0, 60, "upcoming")));
+        g.unsent.insert("recMine".into());
+        assert_eq!(g.unsent_mine(), vec!["recMine"]);
+    }
+
+    #[test]
+    fn start_and_resume_only_touch_my_own_recordings() {
+        let mut g = Inner::default();
+        g.cfg.teacher = Some(serde_json::json!({ "name": "王老师", "id": "id-b" }));
+        g.cfg.token = Some("t".into());
+        let lf = |owner: &str, finished: bool| LessonFile { owner: owner.into(), started_at: T0, finished, ..Default::default() };
+        // 手动开录：A 已经录完、课改派给 B → B 能开录（A 的先挪走）；B 自己录完的 → 不能再录
+        assert!(!g.finished_by_me("recX", &lf("id-a", true)));
+        assert!(g.needs_hold("recX", &lf("id-a", true)));
+        assert!(g.finished_by_me("recX", &lf("id-b", true)));
+        assert!(!g.needs_hold("recX", &lf("id-b", false)), "自己没录完的接着录");
+        assert!(g.needs_hold("recX", &lf("", true)), "升级前的、已经传完的：挪走，新录的才会上传");
+        assert!(!g.needs_hold("recX", &lf("", false)), "升级前没传完的：照旧续录");
+        // 续录：只续当前老师的；退出登录后谁的都不续
+        assert!(g.may_resume("recX", &lf("id-b", false)));
+        assert!(!g.may_resume("recX", &lf("id-a", false)));
+        g.cfg.token = None;
+        assert!(!g.may_resume("recX", &lf("id-b", false)));
+    }
+
+    #[test]
+    fn reassigned_lesson_recording_goes_to_its_own_folder() {
+        let root = std::env::temp_dir().join(format!("jingshi-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("recordings").join("recShared");
+        let l = lesson("recShared", T0, 60, "upcoming");
+        // A 录了一段、还没传完
+        recorder::begin(&dir, &l, "id-a", T0, T0 + 70 * MIN).unwrap();
+        std::fs::write(recorder::seg_path(&dir, 1), b"aaa").unwrap();
+        recorder::end(&dir, T0 + MIN).unwrap();
+        // 课改派给 B，B 开录：A 的目录先挪走，B 从空目录开始
+        let held = hold(&root, &dir, "recShared", T0 + 2 * MIN).unwrap();
+        assert!(!dir.exists());
+        recorder::begin(&dir, &l, "id-b", T0 + 2 * MIN, T0 + 70 * MIN).unwrap();
+        assert_eq!(recorder::read(&dir).unwrap().owner, "id-b");
+        assert_eq!(recorder::read(&held).unwrap().owner, "id-a", "A 的录音原样在 held/");
+        assert!(recorder::seg_path(&held, 1).exists());
+        // A 登录时 B 的还在原位置：不放回（原位置被占着）
+        let mut g = Inner::default();
+        g.cfg.teacher = Some(serde_json::json!({ "name": "A 老师", "id": "id-a" }));
+        assert!(take_back(&root, &g).is_empty());
+        // B 的传完清理掉以后，A 再登录就放回来
+        std::fs::remove_dir_all(&dir).unwrap();
+        let back = take_back(&root, &g);
+        assert_eq!(back.len(), 1);
+        assert_eq!(recorder::read(&dir).unwrap().owner, "id-a");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn offline_restart_restores_my_local_lessons_only() {
+        let mut g = Inner::default();
+        g.cfg.teacher = Some(serde_json::json!({ "name": "王老师", "id": "id-b" }));
+        // 断网重启：课表还没拉到。已经传完的、还没传完的都放回来；别人的、升级前没有 owner 的不放
+        g.local.insert("recDone".into(), LocalRec { finished: true, ..rec("id-b", lesson("recDone", T0, 60, "upcoming")) });
+        g.local.insert("recPending".into(), rec("id-b", lesson("recPending", T0, 60, "upcoming")));
+        g.unsent.insert("recPending".into());
+        g.local.insert("recOther".into(), rec("id-a", lesson("recOther", T0, 60, "upcoming")));
+        g.local.insert("recLegacy".into(), rec("", lesson("recLegacy", T0, 60, "upcoming")));
+        let legacy = Lesson { kind: Some("adhoc".into()), ..lesson("adhoc-00000000000000bb", T0, 30, "processing") };
+        g.adhoc.insert(legacy.id.clone(), legacy.clone());
+        g.local.insert(legacy.id.clone(), rec("", legacy));
+        let v = g.merged();
+        let status = |id: &str| v.iter().find(|l| l.id == id).map(|l| l.status.clone());
+        assert_eq!(status("recDone").as_deref(), Some("done"));
+        assert_eq!(status("recPending").as_deref(), Some("processing"));
+        assert_eq!(status("recOther"), None);
+        assert_eq!(status("recLegacy"), None);
+        assert_eq!(status("adhoc-00000000000000bb"), None, "升级前的随时录制不从本机列出");
+        // 本人已命名、已传完的随时录制：断网时显示完成，不说「整理中」
+        let mine = Lesson { kind: Some("adhoc".into()), ..lesson("adhoc-00000000000000cc", T0, 30, "upcoming") };
+        g.adhoc.insert(mine.id.clone(), mine.clone());
+        g.local.insert(mine.id.clone(), LocalRec { finished: true, ..rec("id-b", mine) });
+        g.ended.insert("adhoc-00000000000000cc".into());
+        assert_eq!(g.merged().iter().find(|l| l.id == "adhoc-00000000000000cc").map(|l| l.status.as_str()), Some("done"));
+        // 上一位老师没填主题就退出：下一位老师看不到填主题
+        g.naming = Some(("adhoc-00000000000000bb".into(), T0));
+        assert!(g.naming_mine().is_none());
+        g.naming = Some(("adhoc-00000000000000cc".into(), T0));
+        assert_eq!(g.naming_mine().map(String::as_str), Some("adhoc-00000000000000cc"));
+        // 联网拉到课表后：只补还没传完的，课表上删掉了的已完成课不复活
+        g.online = true;
+        g.lessons = vec![lesson("recSomething", T0, 60, "upcoming")];
+        let v = g.merged();
+        assert!(v.iter().any(|l| l.id == "recPending"));
+        assert!(!v.iter().any(|l| l.id == "recDone"));
+    }
+
+    #[test]
+    fn local_audio_belongs_to_its_teacher_only() {
+        let mut g = Inner::default();
+        g.cfg.teacher = Some(serde_json::json!({ "name": "王老师", "id": "id-b" }));
+        g.cfg.session_nonce = "n2".into();
+        g.lessons = vec![Lesson { recorded: true, ..lesson("recLegacyMine", T0, 60, "processing") }, lesson("recReassigned", T0, 60, "processing")];
+        assert!(g.owns_local("x", "id-b"));
+        assert!(!g.owns_local("x", "id-a"), "同名的另一位老师");
+        assert!(!g.owns_local("x", "session:n1"), "上一次登录（已退出）时暂记的");
+        assert!(!g.owns_local("recLegacyMine", ""), "升级前的录音不回放");
+        assert!(g.may_upload("recReassigned", ""), "升级前的课表课照旧上传（云端按课表和第一台电脑把关）");
+        g.lessons.push(Lesson { recorded: true, ..lesson("adhoc-0000000000000002", T0, 30, "processing") });
+        assert!(g.may_upload("adhoc-0000000000000002", ""), "升级前的随时录制：云端已有我的录课记录");
+        assert!(!g.may_upload("adhoc-0000000000000001", ""), "升级前的随时录制：云端没见过就不传");
+        assert!(!g.may_upload("x", "id-a"));
+        g.cfg.teacher = Some(serde_json::json!({ "name": "王老师" })); // 老版本登录、还没拿到标识
+        assert_eq!(g.owner_now(), "session:n2");
+        assert!(g.owns_local("x", "session:n2"));
+        g.cfg.session_nonce.clear(); // 退出登录
+        assert!(!g.owns_local("x", "session:n2"));
+    }
+
+    #[test]
+    fn merged_shows_local_audio_and_hides_other_teachers() {
+        let mut g = Inner::default();
+        g.cfg.teacher = Some(serde_json::json!({ "name": "王老师", "id": "id-b" }));
+        let mine = lesson("recMine", T0, 60, "upcoming");
+        g.lessons = vec![Lesson { status: "processing".into(), ..mine.clone() }];
+        g.local.insert("recMine".into(), LocalRec { note: "tail", ..rec("id-b", mine) });
+        // 断网重启：课表没拉到，本机还没传完的这节从本机记录放回列表
+        let offline = lesson("recOffline", T0, 60, "upcoming");
+        g.local.insert("recOffline".into(), rec("id-b", offline));
+        g.unsent.insert("recOffline".into());
+        // 别人的随时录制：不显示
+        let other = Lesson { kind: Some("adhoc".into()), ..lesson("adhoc-00000000000000aa", T0, 30, "processing") };
+        g.adhoc.insert(other.id.clone(), other.clone());
+        g.local.insert(other.id.clone(), rec("id-a", other));
+        let v = g.merged();
+        let m = v.iter().find(|l| l.id == "recMine").unwrap();
+        assert_eq!((m.local_sec, m.local_note.as_str()), (3000, "tail"));
+        assert_eq!(v.iter().find(|l| l.id == "recOffline").map(|l| l.status.as_str()), Some("processing"));
+        assert!(!v.iter().any(|l| l.id == "adhoc-00000000000000aa"));
     }
 
     #[test]
@@ -1356,10 +1786,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("classroom-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let l = lesson("recA", T0, 60, "upcoming");
-        assert_eq!(recorder::begin(&dir, &l, T0, T0 + 70 * MIN).unwrap(), (1, T0));
+        assert_eq!(recorder::begin(&dir, &l, "", T0, T0 + 70 * MIN).unwrap(), (1, T0));
         // 崩溃时落盘但未登记的段会被补登记，序号接着往后
         std::fs::write(recorder::seg_path(&dir, 1), b"abc").unwrap();
-        assert_eq!(recorder::begin(&dir, &l, T0 + MIN, T0 + 70 * MIN).unwrap(), (2, T0));
+        assert_eq!(recorder::begin(&dir, &l, "", T0 + MIN, T0 + 70 * MIN).unwrap(), (2, T0));
         // 崩溃后下课才重启：收尾时也要补登记磁盘上的段
         std::fs::write(recorder::seg_path(&dir, 2), b"def").unwrap();
         recorder::end(&dir, T0 + 60 * MIN).unwrap();
@@ -1370,7 +1800,7 @@ mod tests {
             started_at: T0,
             ended_at: Some(T0 + 60 * MIN),
             stop_at: T0 + 70 * MIN,
-            segments: vec![Segment { seq: 1, sha256: recorder::sha256_hex(b"abc"), bytes: 3, uploaded: false }],
+            segments: vec![Segment { seq: 1, sha256: recorder::sha256_hex(b"abc"), bytes: 3, uploaded: false, lv: vec![] }],
             finished: false,
             finished_at: None,
             failed: None,
@@ -1385,6 +1815,8 @@ mod tests {
             parts_registered: false,
             part_trouble: false,
             mic: None,
+            owner: String::new(),
+            tail_lost: false,
         };
         assert_eq!(recorder::read(&dir).unwrap(), want);
         // 损坏的 lesson.json 不能被当成空记录覆盖

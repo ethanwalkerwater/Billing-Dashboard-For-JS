@@ -194,6 +194,56 @@ async fn open_main(app: AppHandle, core: St<'_>, lesson_id: Option<String>) -> R
     Ok(())
 }
 
+/// 本机回放要读的目录：课程编号合法、录音是当前老师的（见 Inner::owns_local）
+fn own_lesson_dir(core: &Core, lesson_id: &str) -> R<std::path::PathBuf> {
+    let dir = core.lesson_dir(lesson_id).ok_or("课程编号无效")?;
+    let owner = recorder::read(&dir).map_err(|_| "读不到本机录音")?.owner;
+    if !core.lock().owns_local(lesson_id, &owner) {
+        return Err("这台电脑上没有你的这节课录音".into());
+    }
+    Ok(dir)
+}
+
+/// 本机回放的整节 MP3（只拼校验通过的分段）。读盘和校验放在阻塞线程里，不占引擎锁；二进制直接返回，不走 JSON
+#[tauri::command]
+async fn local_audio(core: St<'_>, lesson_id: String) -> Result<tauri::ipc::Response, String> {
+    let dir = own_lesson_dir(&core, &lesson_id)?;
+    let (p, segs) = tauri::async_runtime::spawn_blocking(move || recorder::read(&dir).map(|lf| (recorder::playable(&dir, &lf), lf.segments.len())))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "读不到本机录音")?;
+    // 这次读的时候校验出的坏段记下来，local_info 不用再读一遍
+    core.lock().verified.insert(lesson_id, (segs, p.bad.clone()));
+    if p.bytes.is_empty() {
+        return Err("读不到本机录音".into());
+    }
+    Ok(tauri::ipc::Response::new(p.bytes))
+}
+
+/// 录音条要的概况：可播秒数、每秒电平（旧录音为空）、坏段、不完整类型。只读 lesson.json；坏段用最近一次真读录音时的校验结果
+#[tauri::command]
+async fn local_info(core: St<'_>, lesson_id: String) -> R<Value> {
+    let dir = own_lesson_dir(&core, &lesson_id)?;
+    let verified = core.lock().verified.get(&lesson_id).cloned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let lf = recorder::read(&dir).map_err(|_| "读不到本机录音")?;
+        let bad = verified.filter(|(n, _)| *n == lf.segments.len()).map(|(_, b)| b).unwrap_or_default();
+        let p = recorder::outline(&lf, &bad);
+        // 暂停时段换成录音里的秒（录音中途断过时会有偏差，只用来在「声音很小」的判断里排除暂停）
+        let pauses: Vec<(i64, i64)> = lf.pauses.iter().map(|(a, b)| ((a - lf.started_at) / 1000, (b - lf.started_at) / 1000)).collect();
+        Ok(serde_json::json!({ "sec": p.sec, "levels": p.levels, "bad": p.bad, "note": recorder::local_note(&lf, &p.bad), "pauses": pauses }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 老师点开一节「整理中」的课：同切回窗口的规则
+#[tauri::command]
+async fn peek_status(core: St<'_>) -> R {
+    core.inner().status_if_stale();
+    Ok(())
+}
+
 #[tauri::command]
 async fn hide_toast(core: St<'_>) -> R {
     core.lock().toast = None;
@@ -388,6 +438,9 @@ fn main() {
             copy_summary,
             open_report,
             open_main,
+            local_audio,
+            local_info,
+            peek_status,
             hide_toast,
             set_autostart,
             resize_pill,
@@ -446,6 +499,7 @@ fn main() {
             });
             tauri::async_runtime::spawn(cloud::fetch_loop(core.clone()));
             tauri::async_runtime::spawn(update::on_start(core.clone()));
+            tauri::async_runtime::spawn(cloud::fetch_teacher_id(core.clone()));
             tauri::async_runtime::spawn(cloud::upload_loop(core));
             Ok(())
         })
@@ -454,6 +508,12 @@ fn main() {
             if let (WindowEvent::CloseRequested { api, .. }, "main") = (e, w.label()) {
                 api.prevent_close();
                 let _ = w.hide();
+            }
+            // 切回主窗口：有课在整理就看一眼（总结可能先出来了），30 秒内拉过不拉。不定时查
+            if let (WindowEvent::Focused(true), "main") = (e, w.label()) {
+                if let Some(core) = w.try_state::<Arc<Core>>() {
+                    core.inner().status_if_stale();
+                }
             }
         })
         .build(tauri::generate_context!())

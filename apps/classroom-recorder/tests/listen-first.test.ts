@@ -1,0 +1,168 @@
+/**
+ * 0.1.16 总结先于学情：总结和报告草稿先写库、发一条私信，再归章节出完整报告；重试从归章节接着做；私信只发一条。
+ * 函数里的 fetch 全部换成假的（数据库、DeepSeek、飞书都不碰真的），没认出来的请求直接报错。
+ */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import * as L from "../src/server/logic";
+
+Object.assign(process.env, {
+  CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api",
+  ADMIN_OPEN_IDS: "ou_boss0000001", AI_BASE_URL: "https://ai", AI_API_KEY: "k", AI_MODEL: "m", FEISHU_APP_ID: "a", FEISHU_APP_SECRET: "s",
+});
+const { main, sha256 } = await import("../functions/classroom-api/index");
+
+type Call = { method: string; url: string; body?: string };
+const TEACHER = "ou_tang0000001";
+const summary = JSON.stringify({
+  parentSummary: "小宇爸爸妈妈好\n\n今天练了复述。",
+  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "基本掌握", evidence: "能复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
+});
+const archive = {
+  segments: [{ start: 0, end: 600, kind: "讲解", title: "复述", detail: "练习复述" }, { start: 600, end: 1200, kind: "练习", title: "造句", detail: "用新词造句" }],
+  moments: [], facts: [], stats: { first: 0, last: 1200, learn: 1200, brk: 0, chat: 0, share: 1 },
+};
+const base = {
+  _id: "recA", teacherOpenId: TEACHER, teacherName: "唐老师", student: "小宇", course: "初中英语", kind: "lesson", stage: "summarizing", attempts: 0,
+  lockedUntil: 0, startAt: 0, endAt: 3_600_000, segments: {}, updatedAt: 0, transcript: "[老师 00:00-00:05] 今天复述\n[学生 19:00-19:59] 好的",
+};
+
+// 飞书客户端在第一次用时记下 fetch，所以 globalThis.fetch 只换一次，每个用例换的是 handler
+let handler: (url: string, method: string, body?: string) => Response | Promise<Response> = () => { throw new Error("没装假云"); };
+globalThis.fetch = (async (input: string, init: RequestInit = {}) => handler(decodeURIComponent(String(input)), init.method ?? "GET", typeof init.body === "string" ? init.body : undefined)) as typeof fetch;
+
+function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown> } = {}) {
+  const calls: Call[] = [];
+  const ok = (b: unknown, status = 200) => new Response(b === null ? null : JSON.stringify(b), { status });
+  handler = (url, method, body) => {
+    calls.push({ method, url, body });
+    if (url.startsWith("https://ai/")) {
+      const text = JSON.parse(body!).messages.map((m: { content: string }) => m.content).join("\n");
+      if (text.includes("切成环节")) return ok({ choices: [{ message: { content: JSON.stringify({ segments: [{ start: "00:00", end: "10:00", kind: "讲解", title: "复述", detail: "练习复述" }, { start: "10:00", end: "20:00", kind: "练习", title: "造句", detail: "造句" }], moments: [], facts: [] }) } }] });
+      if (text.includes("归成")) return ok({ choices: [{ message: { content: JSON.stringify({ chapters: [{ from: 0, to: 0, cat: "新知讲解", title: "复述", point: "复述" }, { from: 1, to: 1, cat: "当堂练习", title: "造句", point: "复述" }] }) } }] });
+      return ok({ choices: [{ message: { content: summary } }] });
+    }
+    if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
+    if (url.includes("/open-apis/im/v1/messages")) return o.feishuFails ? ok({ code: 230002, msg: "bot not in chat" }) : ok({ code: 0, data: {} });
+    if (url.includes("/rdb/rest/classroom_sessions")) return ok([{ _id: sha256("tok"), openId: o.sessionOpenId ?? TEACHER, name: "唐老师", scheduleName: "唐" }]);
+    // 用老师自己的写法（不套标准版式的段名校验），测的是流水线顺序，不是总结格式
+    if (url.includes("/rdb/rest/classroom_teacher_styles")) return ok([{ teacherOpenId: TEACHER, teacherName: "唐老师", parent: "写成一封信", updatedAt: 100, updatedBy: "唐老师" }]);
+    if (url.includes("/rdb/rest/classroom_prompts") || url.includes("/rdb/rest/classroom_segments")) return ok([]);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
+      if (url.includes("notify=is.null")) return ok(o.raceNotify ? [] : [{ _id: lesson._id }]); // raceNotify：另一个兜底先写成了
+      return ok(url.includes("lockedUntil=lt.") ? [{ _id: lesson._id }] : null, url.includes("lockedUntil=lt.") ? 200 : 204);
+    }
+    throw new Error(`没有预料到的请求 ${method} ${url}`);
+  };
+  return calls;
+}
+const patches = (calls: Call[]) => calls.filter((c) => c.method === "PATCH" && c.url.includes("classroom_lessons") && !c.url.includes("lockedUntil=lt.")).map((c) => JSON.parse(c.body!));
+const messages = (calls: Call[]) => calls.filter((c) => c.url.includes("/open-apis/im/v1/messages")).map((c) => ({ to: c.url, ...JSON.parse(c.body!) }));
+
+test("正式流水线：总结和报告草稿先写库、发一条私信（带固定 uuid 和报告链接），再归章节出完整报告", async () => {
+  const calls = fakeCloud(base);
+  await main({ action: "tick", lessonId: "recA" });
+  const p = patches(calls);
+  const early = p.find((x) => x.summary)!;
+  assert.equal(early.summary, "小宇爸爸妈妈好\n\n今天练了复述。");
+  assert.equal(early.report.draft, true);
+  assert.ok(early.archive && early.reportToken);
+  assert.equal(early.stage, undefined, "总结先出时 stage 仍是 summarizing");
+  const firstChapterCall = calls.findIndex((c) => c.url.startsWith("https://ai/") && c.body!.includes("归成"));
+  assert.ok(calls.indexOf(calls.find((c) => c.method === "PATCH" && c.body?.includes('"draft":true'))!) < firstChapterCall, "总结写库在归章节之前");
+  const notify = p.find((x) => x.notify)!.notify;
+  assert.match(notify.uuid, /^cls-recA-[0-9a-f]{8}$/);
+  const [msg] = messages(calls);
+  assert.equal(messages(calls).length, 1, "每节只发一条");
+  assert.equal(msg.uuid, notify.uuid);
+  assert.equal(JSON.parse(msg.content).text, notify.text);
+  assert.match(notify.text, new RegExp(`小宇今天的课堂总结好了\\n\\n小宇爸爸妈妈好[\\s\\S]*完整报告：https://x/report.html\\?t=${early.reportToken}`));
+  assert.ok(p.some((x) => x.notifiedAt > 0));
+  const done = p.find((x) => x.stage === "done")!;
+  assert.equal(done.report.draft, undefined);
+  assert.ok(done.report.chapters.length > 0);
+  assert.equal(done.summary, undefined, "完成时不再改总结");
+  assert.equal(done.reportToken, undefined, "报告链接不换");
+});
+
+test("重试：已有草稿和档案就只归章节，不重写总结、不换链接、已送达的私信不再发", async () => {
+  const lesson = { ...base, summary: "老师已经复制的总结", editedSummary: "老师改过", archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "cls-recA-aaaaaaaa", text: "x", firstAt: Date.now() - 60_000 }, notifiedAt: Date.now() - 50_000 };
+  const calls = fakeCloud(lesson);
+  await main({ action: "tick", lessonId: "recA" });
+  const ai = calls.filter((c) => c.url.startsWith("https://ai/"));
+  assert.ok(ai.length >= 1 && ai.every((c) => c.body!.includes("归成")), "只调归章节");
+  assert.equal(messages(calls).length, 0);
+  const p = patches(calls);
+  assert.ok(!p.some((x) => "summary" in x || "reportToken" in x || "notify" in x));
+  assert.equal(p.find((x) => x.stage === "done")!.report.draft, undefined);
+});
+
+test("私信没确认送达：50 分钟内同 uuid、同正文重发；超过 50 分钟（比如发送后被杀、两小时后才恢复）不再发，转管理员核对", async () => {
+  const draft = { ...base, summary: "s", archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32) };
+  let calls = fakeCloud({ ...draft, notify: { uuid: "cls-recA-bbbbbbbb", text: "固定的正文", firstAt: Date.now() - 10 * 60_000 } });
+  await main({ action: "tick", lessonId: "recA" });
+  let m = messages(calls);
+  assert.equal(m.length, 1);
+  assert.deepEqual([m[0].uuid, JSON.parse(m[0].content).text], ["cls-recA-bbbbbbbb", "固定的正文"], "老师之后改了总结也不变");
+
+  calls = fakeCloud({ ...draft, notify: { uuid: "cls-recA-bbbbbbbb", text: "固定的正文", firstAt: Date.now() - 2 * 3_600_000 } });
+  await main({ action: "tick", lessonId: "recA" });
+  m = messages(calls);
+  assert.equal(m.length, 1, "只发给管理员");
+  assert.match(m[0].to, /receive_id_type=open_id/);
+  assert.equal(m[0].receive_id, "ou_boss0000001");
+  assert.ok(patches(calls).some((x) => x.notifiedAt > 0));
+});
+
+test("两个兜底同时首发：只有一份 uuid 和正文落库，后到的用已落库的那份", async () => {
+  const raced = { uuid: "cls-recA-cccccccc", text: "先写成的正文", firstAt: Date.now() - 5_000 };
+  const calls = fakeCloud(base, { raceNotify: raced });
+  await main({ action: "tick", lessonId: "recA" });
+  const m = messages(calls);
+  assert.equal(m.length, 1);
+  assert.deepEqual([m[0].uuid, JSON.parse(m[0].content).text], [raced.uuid, raced.text]);
+});
+
+test("转人工时管理员消息没发出去：不记送达，下一次兜底接着发", async () => {
+  const draft = { ...base, summary: "s", archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "u", text: "t", firstAt: Date.now() - 2 * 3_600_000 } };
+  const calls = fakeCloud(draft, { feishuFails: true });
+  await main({ action: "tick", lessonId: "recA" });
+  assert.ok(messages(calls).length >= 1, "试过发给管理员");
+  assert.ok(!patches(calls).some((x) => x.notifiedAt), "没发出去就不算结束");
+});
+
+test("私信发不出去不挡出报告：报告照常 done，notifiedAt 留空等兜底补发", async () => {
+  const calls = fakeCloud(base, { feishuFails: true });
+  await main({ action: "tick", lessonId: "recA" });
+  const p = patches(calls);
+  assert.ok(p.some((x) => x.stage === "done"));
+  assert.ok(p.some((x) => x.notify), "正文和 uuid 已固定");
+  assert.ok(!p.some((x) => x.notifiedAt));
+});
+
+test("公开报告：只有草稿时不给内容（生成中 / 没能生成），未知链接 404", async () => {
+  const get = async (lesson: Record<string, unknown> | null) => {
+    fakeCloud(lesson ?? {});
+    if (!lesson) handler = (url) => (url.includes("classroom_lessons") ? new Response("[]") : new Response("{}", { status: 500 }));
+    const res = await main({ httpMethod: "GET", path: "/classroom-api/report", queryStringParameters: { t: "T".repeat(32) }, headers: {} }) as any;
+    return { status: res.statusCode, body: JSON.parse(res.body) };
+  };
+  const draft = { ...base, archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32) };
+  assert.deepEqual((await get(draft)).body, { pending: true });
+  assert.deepEqual((await get({ ...draft, stage: "failed", attempts: L.MAX_ATTEMPTS })).body, { failed: true });
+  assert.equal((await get(null)).status, 404);
+});
+
+test("登录态给 App 稳定账号标识：同名的两位老师分得开", async () => {
+  const me = async (openId: string) => {
+    fakeCloud(base, { sessionOpenId: openId });
+    const res = await main({ httpMethod: "GET", path: "/classroom-api/me", queryStringParameters: {}, headers: { authorization: "Bearer tok" } }) as any;
+    return JSON.parse(res.body).teacher;
+  };
+  const a = await me("ou_a"), b = await me("ou_b");
+  assert.equal(a.name, b.name);
+  assert.match(a.id, /^[0-9a-f]{16}$/);
+  assert.notEqual(a.id, b.id);
+});

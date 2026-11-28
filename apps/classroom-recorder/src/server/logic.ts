@@ -100,7 +100,14 @@ export interface Lesson {
   student?: string;
   /** 合并反馈由哪几节课合并（按上课时间） */
   sources?: string[];
+  /** 云端整理到哪一步（0.1.16 起；旧 App 不认，status 照旧）：见 phaseOf */
+  phase?: LessonPhase;
+  /** 云端有这位老师这节课的录课记录（0.1.16 起）：App 只凭它放行升级前录的、没有归属的本机录音（排在课表上不算） */
+  recorded?: boolean;
 }
+
+/** transcribing = 还没有总结；report = 总结已出、学情在做；report-failed = 学情终局失败、总结可用；little = 识别过但内容太少（empty） */
+export type LessonPhase = "transcribing" | "report" | "report-failed" | "little";
 
 export interface ClassReport {
   topic: string;
@@ -192,8 +199,12 @@ export interface LessonDoc {
   audioSec?: number | null;
   summary?: string;
   editedSummary?: string;
-  /** 课 = 学情报告；会议 = 结构化会议纪要 */
-  report?: ClassReport | MeetingReport;
+  /** 课 = 学情报告；会议 = 结构化会议纪要。draft = 总结先出时存的报告草稿（还没归章节），公开报告页只显示「生成中」 */
+  report?: (ClassReport | MeetingReport) & { draft?: true };
+  /** 总结私信：第一次发送前固定的正文和 uuid（重发不变）；写下即「已开始发送、结果待确认」。review = 没能确认送达、已转管理员核对的时间 */
+  notify?: { uuid: string; text: string; firstAt: number; review?: number } | null;
+  /** 总结私信已送达（或放弃自动发送、已转管理员核对）的时间 */
+  notifiedAt?: number | null;
   /** 课堂时间档案（会议没有） */
   archive?: Archive | null;
   reportToken?: string;
@@ -312,6 +323,21 @@ export function scheduleFilter(scheduleName: string, from: number, to: number) {
 // ---------- 课表 + 数据库 → Lesson ----------
 
 type StageOf = Pick<LessonDoc, "stage" | "attempts">;
+type PhaseOf = Pick<LessonDoc, "stage" | "attempts" | "summary" | "audioSec">;
+
+/** 总结先于学情（0.1.16）：有总结但还没 done 的课，App 先给总结 */
+export function phaseOf(doc: PhaseOf): LessonPhase | undefined {
+  const status = stageStatus(doc);
+  if (status === "empty") return (doc.audioSec ?? 0) > 0 ? "little" : undefined;
+  if (status === "done" || status === "recording") return undefined;
+  // 只认流水线写总结那一步之后的总结；后台让旧课从 queued 重跑时留着的旧总结不提前给
+  if (doc.summary && (doc.stage === "summarizing" || doc.stage === "failed")) return status === "failed" ? "report-failed" : "report";
+  return status === "processing" ? "transcribing" : undefined;
+}
+
+/** 老师端能拿到的总结：done，或总结已出、学情还在做 / 学情失败 */
+const earlySummary = (doc: PhaseOf & Pick<LessonDoc, "editedSummary">, status: LessonStatus) =>
+  status === "done" || (doc.summary && (phaseOf(doc) === "report" || phaseOf(doc) === "report-failed")) ? doc.editedSummary || doc.summary || "" : undefined;
 /** 失败但还会自动重试的仍算「整理中」 */
 const stageStatus = ({ stage, attempts }: StageOf): LessonStatus =>
   stage === "recording" || stage === "done" || stage === "empty" ? stage
@@ -329,10 +355,12 @@ export function adhocLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
     id: doc._id, date: shDate(doc.startAt), start: shTime(doc.startAt), end: shTime(doc.endAt), startAt: doc.startAt, endAt: doc.endAt,
     title: doc.course || "随时录制", topic: "", status: stageStatus(doc), copied: Boolean(doc.copied), kind: doc.kind === "meeting" ? "meeting" : "adhoc",
   };
-  if (lesson.status === "done") {
-    lesson.summary = doc.editedSummary || doc.summary || "";
-    if (doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
-  }
+  const summary = earlySummary(doc, lesson.status);
+  if (summary !== undefined) lesson.summary = summary;
+  if (lesson.status === "done" && doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
+  const phase = phaseOf(doc);
+  if (phase) lesson.phase = phase;
+  lesson.recorded = true;
   return lesson;
 }
 
@@ -365,11 +393,37 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     copied: Boolean(doc?.copied),
     student: schedule.student,
   };
-  if (status === "done" && doc) {
-    lesson.summary = doc.editedSummary || doc.summary || "";
-    if (doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
+  if (doc) {
+    const summary = earlySummary(doc, status);
+    if (summary !== undefined) lesson.summary = summary;
+    if (status === "done" && doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
+    const phase = phaseOf(doc);
+    if (phase) lesson.phase = phase;
+    lesson.recorded = true; // doc 是按当前老师查出来的
   }
   return lesson;
+}
+
+/** 给老师的总结私信（每节一条；正文在第一次发送前固定，见 LessonDoc.notify） */
+export function noticeText(doc: Pick<LessonDoc, "kind" | "course" | "student" | "summary" | "editedSummary" | "reportToken">, reportBaseUrl: string): string {
+  const title = doc.kind === "meeting" ? `${doc.course}的会议纪要好了` : doc.student ? `${doc.student}今天的课堂总结好了` : `${doc.course}的课堂总结好了`;
+  return `${title}\n\n${doc.editedSummary || doc.summary || ""}${doc.reportToken ? `\n\n完整报告：${reportBaseUrl}?t=${doc.reportToken}` : ""}`;
+}
+
+/**
+ * 还要不要自动发总结私信。没确认送达的一律当「结果未知」（报错、超时、函数被杀都证明不了没发出）：
+ * 第一次发送后 50 分钟内同 uuid 重发（飞书同 uuid 1 小时内只出一条），过了就不再自动发、转管理员核对
+ */
+export const NOTICE_RETRY_MS = 50 * 60_000;
+export function noticeAction(doc: Pick<LessonDoc, "notify" | "notifiedAt">, now: number): "send" | "give-up" | "none" {
+  if (doc.notifiedAt) return "none";
+  return doc.notify && now - doc.notify.firstAt >= NOTICE_RETRY_MS ? "give-up" : "send";
+}
+
+/** 公开报告接口：成品照给（合并反馈重出期间也是上一版）；只有草稿时，重试用完 = 没能生成，否则 = 生成中 */
+export function reportState(doc: Pick<LessonDoc, "report" | "stage" | "attempts">): "ready" | "pending" | "failed" {
+  if (doc.report && !doc.report.draft) return "ready";
+  return doc.stage === "failed" && (doc.attempts ?? 0) >= MAX_ATTEMPTS ? "failed" : "pending";
 }
 
 /** 按比例把 total 分给各项，整数加起来正好等于 total（最大余数法） */

@@ -48,7 +48,33 @@ test("数据库文档叠加：recording / processing / done，done 才给总结�
     { status: done.status, summary: done.summary, reportUrl: done.reportUrl, copied: done.copied, topic: done.topic },
     { status: "done", summary: "老师版", reportUrl: "https://app/report.html?t=tok", copied: true, topic: "二次函数" },
   );
-  assert.equal(L.toLesson(schedule, doc("queued", { summary: "x" }), "").summary, undefined);
+  assert.equal(L.toLesson(schedule, doc("queued", { summary: "x" }), "").summary, undefined, "后台让旧课重跑：旧总结不提前给");
+  // 0.1.16 总结先于学情：summarizing 里已有总结就先给（老师改过的优先），状态仍是 processing，旧 App 照旧显示整理中
+  const early = L.toLesson(schedule, doc("summarizing", { summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }), "https://app/report.html");
+  assert.deepEqual({ status: early.status, summary: early.summary, phase: early.phase, reportUrl: early.reportUrl, recorded: early.recorded },
+    { status: "processing", summary: "老师版", phase: "report", reportUrl: undefined, recorded: true });
+  assert.deepEqual(L.toLesson(schedule, doc("failed", { summary: "AI 版", attempts: 3 }), "").phase, "report-failed");
+  assert.equal(L.toLesson(schedule, doc("failed", { summary: "AI 版", attempts: 3 }), "").summary, "AI 版");
+  assert.equal(L.toLesson(schedule, doc("transcribing"), "").phase, "transcribing");
+  assert.equal(L.toLesson(schedule, doc("empty", { audioSec: 300 }), "").phase, "little");
+  assert.equal(L.toLesson(schedule, doc("empty", { audioSec: 0 }), "").phase, undefined, "一块都没收到：不说内容少");
+  assert.equal(L.toLesson(schedule, undefined, "").recorded, undefined, "只排了课、没有录课记录");
+});
+
+test("总结私信：没确认送达的只在第一次发送后 50 分钟内重发，之后转人工；公开报告只有草稿时不给内容", () => {
+  const t0 = 1_000_000_000;
+  assert.equal(L.noticeAction({}, t0), "send");
+  assert.equal(L.noticeAction({ notify: { uuid: "u", text: "t", firstAt: t0 } }, t0 + 49 * 60_000), "send");
+  assert.equal(L.noticeAction({ notify: { uuid: "u", text: "t", firstAt: t0 } }, t0 + 2 * 3_600_000), "give-up", "发送成功后被杀、两小时后才恢复");
+  assert.equal(L.noticeAction({ notifiedAt: t0 }, t0), "none");
+  const report = { topic: "x" } as L.ClassReport;
+  assert.equal(L.reportState({ report, stage: "done", attempts: 0 }), "ready");
+  assert.equal(L.reportState({ report, stage: "summarizing", attempts: 0 }), "ready", "合并反馈重出期间仍给上一版成品");
+  assert.equal(L.reportState({ report: { ...report, draft: true }, stage: "summarizing", attempts: 0 }), "pending");
+  assert.equal(L.reportState({ report: { ...report, draft: true }, stage: "failed", attempts: 1 }), "pending", "还会重试");
+  assert.equal(L.reportState({ report: { ...report, draft: true }, stage: "failed", attempts: 3 }), "failed");
+  const text = L.noticeText({ kind: "lesson", course: "IG数学", student: "小宇", summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }, "https://r");
+  assert.equal(text, "小宇今天的课堂总结好了\n\n老师版\n\n完整报告：https://r?t=tok");
 });
 
 test("转写格式：说话人从 1 开始、分钟不按小时回绕；ResultDetail 缺失时解析文本格式", () => {
