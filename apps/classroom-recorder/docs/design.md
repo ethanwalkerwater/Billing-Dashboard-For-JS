@@ -65,6 +65,11 @@ UI / UX 唯一依据：`docs/MVP.html`（老师端，含「随时录制」三步
 | `GET /admin/prompts` | 最近 30 个版本，第一个是线上 |
 | `POST /admin/prompts` | `{ prompts, base }`，`base` 不是当前线上版本号时 409 |
 | `POST /admin/preview` | `{ prompts, lessonId }` 或 `{ prompts, transcript }` → `{ parentSummary, reportData }`，不写库 |
+| `GET /admin/styles` | 老师的总结风格：超级管理员拿全部，老师只拿自己的；`base` / `baseVersion` = 线上通用版的家长总结和版本号 |
+| `PUT /admin/styles/:openId` | `{ parent, base, baseVersion, teacherName }` 保存风格，`base` = 起草时风格的 `updatedAt`（没有是 0），从通用版起草的还要带起草时的通用版本号 `baseVersion`；新建靠主键冲突、更新带 `updatedAt=eq.base` 条件，撞上返回 409 `STALE` / `STALE_BASE`；老师只能改自己的 |
+| `DELETE /admin/styles/:openId?base=` | 恢复通用版，同样带 `base` 条件 |
+| `POST /admin/styles/preview` | `{ parent, lessonId, openId }` → `{ parentSummary, sent }`：课必须是 `openId` 这位老师的；用存好的课堂档案只重写家长总结（约 10–15 秒），不写库；`sent` = 这节课当时的总结。按存下去以后真正会怎么跑：这位老师还没有风格且草稿和线上通用版一字不差 = 通用版，否则套底线 |
+| `GET /admin/lessons?tryable=1&teacherOpenId=` | 试写可选的课：有课堂档案的课程 / 随时录制（`teacherOpenId` 只给超级管理员用） |
 | `POST /admin/uploads/:uid/:n`、`POST /admin/uploads/:uid/finish`、`GET /admin/asr/:taskId` | 测试音频分块上传（每块 ≤ 2 MB）→ 拼回 → 腾讯云识别 → 轮询转写 |
 
 学情报告预览复用 `report.html`：后台把 `reportData` 写进同域 localStorage（`classroom-preview:draft|live`），用 `report.html#preview=draft` 打开。
@@ -129,6 +134,7 @@ interface AppState {
   toast: { lessonId: string; title: string; body: string; kind?: "pause" } | null; // pause = 暂停满 10 分钟的提醒
   selectedLessonId: string | null;         // 托盘/通知「查看」时让主窗口选中
 }
+// Lesson（0.1.16 起多的字段）：phase（云端整理到哪一步）、recorded（云端有当前老师的录课记录）、localSec / localNote（本机能回听多少秒、哪里不完整）
 ```
 
 Commands（`invoke(name, args)`）：
@@ -136,7 +142,7 @@ Commands（`invoke(name, args)`）：
 `pause_recording`、`still_chatting`（暂停提醒里点「还在聊」）、`merge_lessons { mergeId, lessonIds }`（合并反馈，完了重拉课表）、
 `end_recording`、`keep_recording`（问「是否结束」时继续录）、`switch_mic { name }`、`save_summary { lessonId, text }`、
 `copy_summary { lessonId, text }`（写剪贴板 + 保存 + 标记已复制）、`open_report { lessonId }`（系统浏览器）、
-`open_main { lessonId? }`、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
+`open_main { lessonId? }`、`local_audio { lessonId }`（本机整节 MP3，二进制）、`local_info { lessonId }`（可播秒数、每秒电平、坏段、不完整类型、暂停时段）、`peek_status`（点开整理中的课：30 秒节流地拉一次）、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
 
 ## 录制规则（来自产品方案）
 

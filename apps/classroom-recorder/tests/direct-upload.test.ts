@@ -23,6 +23,7 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
     if (url.includes("/rdb/rest/classroom_segments")) return ok([]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") {
       if (url.includes("attempts=lt.")) return ok((opts.pending ?? []).map((_id) => ({ _id })));
+      if (url.includes("notifiedAt=is.null")) return ok([]); // 兜底补发总结私信：没有要补的
       return ok(lesson ? [lesson] : []);
     }
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
@@ -61,7 +62,7 @@ test("录课请求按实例节流查询待办，SCF 异步推进且不运行过�
   const [action, request] = invoke.mock.calls[0].arguments;
   assert.equal(action, "Invoke");
   assert.equal(request.InvocationType, "Event");
-  assert.deepEqual(JSON.parse(request.ClientContext), { action: "ride", lessonIds: ["recB"] });
+  assert.deepEqual(JSON.parse(request.ClientContext), { action: "ride", lessonIds: ["recB"], notices: false });
 
   const rideCalls = fakeCloud(undefined);
   assert.deepEqual(await main({ action: "ride", lessonIds: ["recB", "recB", "invalid"] }), { ok: true });

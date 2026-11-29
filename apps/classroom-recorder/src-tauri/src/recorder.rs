@@ -29,7 +29,8 @@ const VOICE_RMS: f32 = 0.01;
 
 pub enum Msg {
     Start { dir: PathBuf, seq: u32, reply: Sender<Result<(), String>> },
-    Stop { reply: Sender<()> },
+    /// 回执：最后一段写盘成功（或本来就没剩下没写的）为 true
+    Stop { reply: Sender<bool> },
     Mic(String),
     Preview(bool),
     /// 交错的多声道采样、采样率、声道数
@@ -79,6 +80,10 @@ struct Session {
     samples: usize,
     clean: Cleaner,
     probe: Probe,
+    /// 还在缓冲里、没写进分段的音频的每秒电平（随分段一起落盘，写盘失败时和音频一起留着重试）
+    lv: Vec<u8>,
+    /// 当前这一秒的峰值和样本数
+    peak: (f32, usize),
 }
 
 struct Rec {
@@ -99,7 +104,7 @@ impl Rec {
             match rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(Msg::Start { dir, seq, reply }) => {
                     let awake = keepawake::Builder::default().idle(true).reason("正在录制课堂").app_name("菁仕课堂").app_reverse_domain("asia.jsjy.classroom").create();
-                    let r = new_encoder().map(|enc| Session { _awake: awake.ok(), dir, seq, enc, mp3: Vec::new(), samples: 0, clean: Cleaner::new(), probe: Probe::default() });
+                    let r = new_encoder().map(|enc| Session { _awake: awake.ok(), dir, seq, enc, mp3: Vec::new(), samples: 0, clean: Cleaner::new(), probe: Probe::default(), lv: Vec::new(), peak: (0.0, 0) });
                     let r = r.and_then(|s| {
                         self.session = Some(s);
                         self.sync_stream()
@@ -110,11 +115,21 @@ impl Rec {
                     let _ = reply.send(r);
                 }
                 Ok(Msg::Stop { reply }) => {
+                    let mut saved = true;
                     if let Some(mut s) = self.session.take() {
-                        self.cut(&mut s);
+                        s.flush_level();
+                        // 最后一段写盘失败（磁盘一时忙、满）：缓冲还在，隔一会儿再试两次，免得丢掉最后半分钟
+                        saved = self.cut(&mut s);
+                        for _ in 0..2 {
+                            if saved {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(300));
+                            saved = self.cut(&mut s);
+                        }
                     }
                     let _ = self.sync_stream();
-                    let _ = reply.send(());
+                    let _ = reply.send(saved);
                 }
                 Ok(Msg::Mic(name)) => {
                     self.mic = name;
@@ -184,6 +199,7 @@ impl Rec {
         if self.shared.paused.load(Ordering::Relaxed) {
             out.fill(0.0);
         }
+        s.measure(&out);
         s.mp3.reserve(out.len() * 5 / 4 + 7200);
         if let Err(e) = s.enc.encode_to_vec(MonoPcm(&out[..]), &mut s.mp3) {
             eprintln!("[recorder] encode: {e:?}");
@@ -196,26 +212,50 @@ impl Rec {
         }
     }
 
-    /// 把当前缓冲刷成一个 MP3 段：先写文件（tmp + rename），再记进 lesson.json。
-    fn cut(&mut self, s: &mut Session) {
+    /// 把当前缓冲刷成一个 MP3 段：先写文件（tmp + rename），再记进 lesson.json。返回缓冲里的录音是否都已落盘。
+    fn cut(&mut self, s: &mut Session) -> bool {
         s.mp3.reserve(7200);
         let _ = s.enc.flush_to_vec::<FlushNoGap>(&mut s.mp3);
         if s.mp3.is_empty() {
-            return;
+            return true;
         }
         let bytes = std::mem::take(&mut s.mp3);
         s.samples = 0;
         let mic = s.probe.stats(&self.shared.mic.lock().unwrap());
-        match add_segment(&s.dir, s.seq, &bytes, mic) {
+        match add_segment(&s.dir, s.seq, &bytes, mic, &s.lv) {
             Ok(()) => {
                 s.seq += 1;
+                s.lv.clear();
                 self.shared.kick_upload.notify_one();
+                true
             }
             // 写盘失败（磁盘满等）就把数据留在缓冲里，30 秒后下一次切段时一起再试。
             Err(e) => {
                 eprintln!("[recorder] save segment {}: {e}", s.seq);
                 s.mp3 = bytes;
+                false
             }
+        }
+    }
+}
+
+impl Session {
+    /// 按实际写进 MP3 的样本（处理后、暂停时是静音）每秒记一个峰值，和录音时间轴严格对齐
+    fn measure(&mut self, out: &[f32]) {
+        for &x in out {
+            self.peak.0 = self.peak.0.max(x.abs());
+            self.peak.1 += 1;
+            if self.peak.1 >= OUT_RATE as usize {
+                self.flush_level();
+            }
+        }
+    }
+
+    /// 停录时最后不满一秒的也记上
+    fn flush_level(&mut self) {
+        if self.peak.1 > 0 {
+            self.lv.push(peak_level(self.peak.0));
+            self.peak = (0.0, 0);
         }
     }
 }
@@ -228,6 +268,14 @@ pub fn new_encoder() -> Result<Encoder, String> {
     b.set_quality(Quality::Good).map_err(|e| format!("{e:?}"))?;
     b.set_to_write_vbr_tag(false).map_err(|e| format!("{e:?}"))?; // 分段直接拼接，不要开头的 Xing/Info 占位帧
     b.build().map_err(|e| format!("{e:?}"))
+}
+
+/// 峰值 → 0–100：-60 dBFS 及以下为 0，0 dBFS 为 100
+pub fn peak_level(peak: f32) -> u8 {
+    if peak <= 0.0 {
+        return 0;
+    }
+    ((20.0 * peak.log10() + 60.0) / 60.0 * 100.0).clamp(0.0, 100.0).round() as u8
 }
 
 fn level_of(rms: f32) -> f32 {
@@ -449,6 +497,10 @@ pub struct LessonFile {
     pub part_trouble: bool,
     /// 麦克风各声道音量，每次切段刷新（0.1.15 起）
     pub mic: Option<MicStats>,
+    /// 开录的老师（登录给的稳定账号标识，0.1.16 起）；同一台电脑换账号时只认自己的录音
+    pub owner: String,
+    /// 停录时最后一段没能写进硬盘（0.1.16 起）
+    pub tail_lost: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -518,6 +570,9 @@ pub struct Segment {
     pub sha256: String,
     pub bytes: u64,
     pub uploaded: bool,
+    /// 这一段每秒的峰值电平 0–100（0.1.16 起；旧分段没有 = 未知）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lv: Vec<u8>,
 }
 
 // ponytail: 所有 lesson.json 共用一把全局锁，写入频率很低（每 30 秒级），够用。
@@ -554,6 +609,64 @@ pub fn update<R>(dir: &Path, f: impl FnOnce(&mut LessonFile) -> R) -> std::io::R
     Ok(r)
 }
 
+/// 本机回放：按序号拼接**校验通过**的分段（坏段、丢了的段跳过，上传仍走 `concat` 的严格校验）。
+#[derive(Debug, Default, PartialEq)]
+pub struct Playable {
+    pub bytes: Vec<u8>,
+    /// 可播秒数（32 kbps：4000 字节 = 1 秒）
+    pub sec: i64,
+    /// 读不出来或校验不过的段
+    pub bad: Vec<u32>,
+    /// 每秒峰值电平；有任何一段没有电平（旧版本录的）就整体为空 = 未知
+    pub levels: Vec<u8>,
+}
+
+pub fn playable(dir: &Path, lf: &LessonFile) -> Playable {
+    let mut segs: Vec<&Segment> = lf.segments.iter().collect();
+    segs.sort_by_key(|s| s.seq);
+    let mut bytes = Vec::with_capacity(segs.iter().map(|s| s.bytes as usize).sum());
+    let mut bad = Vec::new();
+    for s in segs {
+        match std::fs::read(seg_path(dir, s.seq)) {
+            Ok(b) if b.len() as u64 == s.bytes && sha256_hex(&b) == s.sha256 => bytes.extend_from_slice(&b),
+            _ => bad.push(s.seq),
+        }
+    }
+    Playable { bytes, ..outline(lf, &bad) }
+}
+
+/// 只看 lesson.json（不读音频）：去掉已知坏段后的可播秒数和每秒电平。打开详情时用它，读一遍 2 小时录音要留到真按 ▶ 的时候
+pub fn outline(lf: &LessonFile, bad: &[u32]) -> Playable {
+    let mut segs: Vec<&Segment> = lf.segments.iter().filter(|s| !bad.contains(&s.seq)).collect();
+    segs.sort_by_key(|s| s.seq);
+    let known = segs.iter().all(|s| !s.lv.is_empty());
+    Playable {
+        bytes: Vec::new(),
+        sec: (segs.iter().map(|s| s.bytes).sum::<u64>() / 4000) as i64,
+        bad: bad.to_vec(),
+        levels: if known { segs.iter().flat_map(|s| s.lv.iter().copied()).collect() } else { Vec::new() },
+    }
+}
+
+/// 本机录音哪里不完整（只看 lesson.json，不读音频；bad = 回放时发现的坏段）。空 = 没发现问题。
+/// tail = 停录时最后一段没写成；bad = 有段读不出来；gap = 序号不连续，或录音时长比「结束 − 开始」少一分钟以上（崩溃续录、合盖睡眠）
+pub fn local_note(lf: &LessonFile, bad: &[u32]) -> &'static str {
+    let sec = (lf.segments.iter().map(|s| s.bytes).sum::<u64>() / 4000) as i64;
+    let mut seqs: Vec<u32> = lf.segments.iter().map(|s| s.seq).collect();
+    seqs.sort_unstable();
+    let contiguous = seqs.iter().enumerate().all(|(i, &q)| q == i as u32 + 1);
+    let wall = lf.ended_at.map(|e| (e - lf.started_at) / 1000);
+    if lf.tail_lost {
+        "tail"
+    } else if !bad.is_empty() {
+        "bad"
+    } else if !contiguous || wall.is_some_and(|w| w - sec > 60) {
+        "gap"
+    } else {
+        ""
+    }
+}
+
 /// 已录的分段按序号直接拼成一个 MP3（帧可直接拼接，云端原来也是这么合并的）
 pub fn concat(dir: &Path, lf: &LessonFile) -> std::io::Result<Vec<u8>> {
     concat_segs(dir, lf.segments.iter())
@@ -577,9 +690,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn add_segment(dir: &Path, seq: u32, bytes: &[u8], mic: Option<MicStats>) -> std::io::Result<()> {
+fn add_segment(dir: &Path, seq: u32, bytes: &[u8], mic: Option<MicStats>, lv: &[u8]) -> std::io::Result<()> {
     write_atomic(&seg_path(dir, seq), bytes)?;
-    let seg = Segment { seq, sha256: sha256_hex(bytes), bytes: bytes.len() as u64, uploaded: false };
+    let seg = Segment { seq, sha256: sha256_hex(bytes), bytes: bytes.len() as u64, uploaded: false, lv: lv.to_vec() };
     update(dir, |lf| {
         lf.segments.retain(|s| s.seq != seq);
         lf.segments.push(seg);
@@ -595,7 +708,7 @@ fn adopt_disk(dir: &Path, lf: &mut LessonFile) {
     for seq in on_disk {
         if !lf.segments.iter().any(|s| s.seq == seq) {
             if let Ok(b) = std::fs::read(seg_path(dir, seq)) {
-                lf.segments.push(Segment { seq, sha256: sha256_hex(&b), bytes: b.len() as u64, uploaded: false });
+                lf.segments.push(Segment { seq, sha256: sha256_hex(&b), bytes: b.len() as u64, uploaded: false, lv: Vec::new() });
             }
         }
     }
@@ -611,11 +724,16 @@ pub fn end(dir: &Path, ended_at: i64) -> std::io::Result<()> {
 }
 
 /// 开始/续录一节课：写入课程信息，补登记磁盘上的段，返回下一个序号和首次开录时间。
-pub fn begin(dir: &Path, lesson: &Lesson, now: i64, stop_at: i64) -> std::io::Result<(u32, i64)> {
+pub fn begin(dir: &Path, lesson: &Lesson, owner: &str, now: i64, stop_at: i64) -> std::io::Result<(u32, i64)> {
     std::fs::create_dir_all(dir)?;
     update(dir, |lf| {
         adopt_disk(dir, lf);
         lf.lesson = lesson.clone();
+        // 只给新录的课记归属；升级前崩溃留下的旧目录续录时不认领（旧段是谁录的说不清）
+        if lf.owner.is_empty() && lf.segments.is_empty() {
+            lf.owner = owner.into();
+        }
+        lf.tail_lost = false;
         lf.ended_at = None;
         lf.audio = None; // 续录了，之前传的整段不算数
         lf.stop_at = lf.stop_at.max(stop_at); // 续录时保留之前「再录 15 分钟」
@@ -624,4 +742,151 @@ pub fn begin(dir: &Path, lesson: &Lesson, now: i64, stop_at: i64) -> std::io::Re
         }
         (lf.segments.last().map_or(1, |s| s.seq + 1), lf.started_at)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("jingshi-rec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn seg(dir: &Path, seq: u32, bytes: &[u8], lv: Vec<u8>) -> Segment {
+        std::fs::write(seg_path(dir, seq), bytes).unwrap();
+        Segment { seq, sha256: sha256_hex(bytes), bytes: bytes.len() as u64, uploaded: false, lv }
+    }
+
+    #[test]
+    fn peak_level_scale() {
+        assert_eq!(peak_level(0.0), 0);
+        assert_eq!(peak_level(0.0005), 0); // 约 -66 dBFS
+        assert_eq!(peak_level(1.0), 100);
+        assert_eq!(peak_level(0.1), 67); // -20 dBFS
+    }
+
+    #[test]
+    fn levels_follow_written_samples_and_pause_is_zero() {
+        let mut s = Session { _awake: None, dir: PathBuf::new(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::new(), probe: Probe::default(), lv: vec![], peak: (0.0, 0) };
+        let rate = OUT_RATE as usize;
+        s.measure(&vec![0.1; rate + rate / 2]); // 1.5 秒有声
+        s.measure(&vec![0.0; rate]); // 暂停写进去的静音
+        assert_eq!(s.lv, vec![67, 67]); // 第 2 秒前半有声、后半静音，峰值仍是有声的
+        s.flush_level(); // 停录：最后不满一秒的也记上
+        assert_eq!(s.lv, vec![67, 67, 0]);
+        s.flush_level();
+        assert_eq!(s.lv.len(), 3, "没有新样本时不多记");
+    }
+
+    #[test]
+    fn playable_skips_bad_segments_and_levels_need_all() {
+        let dir = tmp("playable");
+        let mut lf = LessonFile { segments: vec![seg(&dir, 1, &[1; 8000], vec![10, 20]), seg(&dir, 2, &[2; 4000], vec![30]), seg(&dir, 3, &[3; 4000], vec![40])], ..Default::default() };
+        std::fs::write(seg_path(&dir, 2), [9; 4000]).unwrap(); // 第 2 段被改坏
+        let p = playable(&dir, &lf);
+        assert_eq!((p.sec, p.bad.clone(), p.bytes.len()), (3, vec![2], 12000));
+        assert_eq!(p.levels, vec![10, 20, 40]);
+        assert_eq!(outline(&lf, &[]).sec, 4, "没读过音频时按清单算");
+        assert_eq!(outline(&lf, &[2]), Playable { bytes: vec![], ..p }, "读过一次后，坏段从概况里去掉");
+        lf.segments[2].lv.clear(); // 旧版本录的段没有电平：整体未知
+        assert!(outline(&lf, &[]).levels.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn local_note_cases() {
+        let dir = tmp("note");
+        let segs = vec![seg(&dir, 1, &[0; 120_000], vec![]), seg(&dir, 2, &[0; 120_000], vec![])]; // 60 秒
+        let ok = LessonFile { segments: segs.clone(), started_at: 0, ended_at: Some(62_000), ..Default::default() };
+        assert_eq!(local_note(&ok, &[]), "");
+        assert_eq!(local_note(&LessonFile { tail_lost: true, ..ok.clone() }, &[]), "tail");
+        assert_eq!(local_note(&ok, &[2]), "bad");
+        assert_eq!(local_note(&LessonFile { ended_at: Some(200_000), ..ok.clone() }, &[]), "gap", "合盖睡了两分多钟");
+        assert_eq!(local_note(&LessonFile { segments: vec![segs[1].clone()], ended_at: Some(31_000), ..ok.clone() }, &[]), "gap", "第 1 段丢了");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn begin_keeps_first_owner_and_clears_tail() {
+        let dir = tmp("owner");
+        let l = Lesson { id: "adhoc-0000000000000001".into(), ..Default::default() };
+        begin(&dir, &l, "a1", 1, 2).unwrap();
+        update(&dir, |lf| lf.tail_lost = true).unwrap();
+        begin(&dir, &l, "b2", 3, 4).unwrap(); // 续录：归属不变，停录回执重新算
+        let lf = read(&dir).unwrap();
+        assert_eq!((lf.owner.as_str(), lf.tail_lost), ("a1", false));
+        // 升级前崩溃留下的旧目录（有段、没有 owner）续录：不认领
+        let old = tmp("owner-old");
+        std::fs::write(seg_path(&old, 1), b"abc").unwrap();
+        begin(&old, &l, "b2", 1, 2).unwrap();
+        assert_eq!(read(&old).unwrap().owner, "");
+        std::fs::remove_dir_all(&old).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 验收用：按录音线程同样的编码和切段方式编 2 小时 MP3（每 10 分钟整点一声 1 kHz 标记音），拼好写到 LISTEN_MP3 指定的文件。
+    /// LISTEN_MP3=/tmp/x.mp3 cargo test --release make_two_hour_mp3 -- --ignored
+    #[test]
+    #[ignore]
+    fn make_two_hour_mp3() {
+        let out = std::env::var("LISTEN_MP3").expect("LISTEN_MP3");
+        let mut enc = new_encoder().unwrap();
+        let mut all = Vec::new();
+        let rate = OUT_RATE as usize;
+        let mut buf = Vec::with_capacity(SEGMENT_SAMPLES);
+        for seg in 0..240 {
+            buf.clear();
+            for i in 0..SEGMENT_SAMPLES {
+                let t = (seg * SEGMENT_SAMPLES + i) as f32 / rate as f32;
+                let mark = (t as u32) % 600 == 0; // 每 10 分钟整点那一秒
+                let f = if mark { 1000.0 } else { 220.0 + 60.0 * (t * 0.5).sin() };
+                let a = if mark { 0.5 } else { 0.15 * (1.0 + (t * 2.3).sin()) };
+                buf.push(a * (2.0 * std::f32::consts::PI * f * t).sin());
+            }
+            let mut mp3 = Vec::new();
+            mp3.reserve(buf.len() * 5 / 4 + 7200);
+            enc.encode_to_vec(MonoPcm(&buf[..]), &mut mp3).unwrap();
+            mp3.reserve(7200);
+            enc.flush_to_vec::<FlushNoGap>(&mut mp3).unwrap();
+            all.extend_from_slice(&mp3);
+        }
+        std::fs::write(out, all).unwrap();
+    }
+
+    /// 验收用：2 小时录音（240 段）从本机读出、逐段校验、拼好要多久（release 下跑）。
+    /// cargo test --release read_two_hours_timing -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn read_two_hours_timing() {
+        let dir = tmp("two-hours");
+        let mut enc = new_encoder().unwrap();
+        let mut lf = LessonFile::default();
+        let pcm: Vec<f32> = (0..SEGMENT_SAMPLES).map(|i| 0.2 * (i as f32 * 0.07).sin()).collect();
+        for seq in 1..=240 {
+            let mut mp3 = Vec::new();
+            mp3.reserve(pcm.len() * 5 / 4 + 7200);
+            enc.encode_to_vec(MonoPcm(&pcm[..]), &mut mp3).unwrap();
+            mp3.reserve(7200);
+            enc.flush_to_vec::<FlushNoGap>(&mut mp3).unwrap();
+            lf.segments.push(seg(&dir, seq, &mp3, vec![60; 30]));
+        }
+        let t = std::time::Instant::now();
+        let p = playable(&dir, &lf);
+        println!("2 小时：{} 段、{:.1} MB，读出 + 校验 + 拼接 {:?}", lf.segments.len(), p.bytes.len() as f64 / 1e6, t.elapsed());
+        let t = std::time::Instant::now();
+        let o = outline(&lf, &[]);
+        println!("打开详情的概况（只看 lesson.json）{:?}，{} 秒、{} 个电平", t.elapsed(), o.sec, o.levels.len());
+        assert!(p.bad.is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn old_lesson_json_still_reads() {
+        let old = r#"{"lesson":{"id":"x","startAt":0,"endAt":0,"status":"processing"},"startedAt":1,"segments":[{"seq":1,"sha256":"ab","bytes":3,"uploaded":false}]}"#;
+        let lf: LessonFile = serde_json::from_str(old).unwrap();
+        assert_eq!((lf.owner.as_str(), lf.tail_lost, lf.segments[0].lv.len()), ("", false, 0));
+    }
 }

@@ -100,7 +100,14 @@ export interface Lesson {
   student?: string;
   /** 合并反馈由哪几节课合并（按上课时间） */
   sources?: string[];
+  /** 云端整理到哪一步（0.1.16 起；旧 App 不认，status 照旧）：见 phaseOf */
+  phase?: LessonPhase;
+  /** 云端有这位老师这节课的录课记录（0.1.16 起）：App 只凭它放行升级前录的、没有归属的本机录音（排在课表上不算） */
+  recorded?: boolean;
 }
+
+/** transcribing = 还没有总结；report = 总结已出、学情在做；report-failed = 学情终局失败、总结可用；little = 识别过但内容太少（empty） */
+export type LessonPhase = "transcribing" | "report" | "report-failed" | "little";
 
 export interface ClassReport {
   topic: string;
@@ -192,13 +199,19 @@ export interface LessonDoc {
   audioSec?: number | null;
   summary?: string;
   editedSummary?: string;
-  /** 课 = 学情报告；会议 = 结构化会议纪要 */
-  report?: ClassReport | MeetingReport;
+  /** 课 = 学情报告；会议 = 结构化会议纪要。draft = 总结先出时存的报告草稿（还没归章节），公开报告页只显示「生成中」 */
+  report?: (ClassReport | MeetingReport) & { draft?: true };
+  /** 总结私信：第一次发送前固定的正文和 uuid（重发不变）；写下即「已开始发送、结果待确认」。review = 没能确认送达、已转管理员核对的时间 */
+  notify?: { uuid: string; text: string; firstAt: number; review?: number } | null;
+  /** 总结私信已送达（或放弃自动发送、已转管理员核对）的时间 */
+  notifiedAt?: number | null;
   /** 课堂时间档案（会议没有） */
   archive?: Archive | null;
   reportToken?: string;
   /** 生成总结时用的提示词版本（classroom_prompts.version，0 = 代码里的默认） */
   promptVersion?: number;
+  /** 生成时用的老师总结风格（风格的 updatedAt）；null = 用的通用版 */
+  styleAt?: number | null;
   copied?: boolean;
   kind?: LessonKind;
   /** 录音过了保留期被删掉的时间 */
@@ -310,6 +323,21 @@ export function scheduleFilter(scheduleName: string, from: number, to: number) {
 // ---------- 课表 + 数据库 → Lesson ----------
 
 type StageOf = Pick<LessonDoc, "stage" | "attempts">;
+type PhaseOf = Pick<LessonDoc, "stage" | "attempts" | "summary" | "audioSec">;
+
+/** 总结先于学情（0.1.16）：有总结但还没 done 的课，App 先给总结 */
+export function phaseOf(doc: PhaseOf): LessonPhase | undefined {
+  const status = stageStatus(doc);
+  if (status === "empty") return (doc.audioSec ?? 0) > 0 ? "little" : undefined;
+  if (status === "done" || status === "recording") return undefined;
+  // 只认流水线写总结那一步之后的总结；后台让旧课从 queued 重跑时留着的旧总结不提前给
+  if (doc.summary && (doc.stage === "summarizing" || doc.stage === "failed")) return status === "failed" ? "report-failed" : "report";
+  return status === "processing" ? "transcribing" : undefined;
+}
+
+/** 老师端能拿到的总结：done，或总结已出、学情还在做 / 学情失败 */
+const earlySummary = (doc: PhaseOf & Pick<LessonDoc, "editedSummary">, status: LessonStatus) =>
+  status === "done" || (doc.summary && (phaseOf(doc) === "report" || phaseOf(doc) === "report-failed")) ? doc.editedSummary || doc.summary || "" : undefined;
 /** 失败但还会自动重试的仍算「整理中」 */
 const stageStatus = ({ stage, attempts }: StageOf): LessonStatus =>
   stage === "recording" || stage === "done" || stage === "empty" ? stage
@@ -327,10 +355,12 @@ export function adhocLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
     id: doc._id, date: shDate(doc.startAt), start: shTime(doc.startAt), end: shTime(doc.endAt), startAt: doc.startAt, endAt: doc.endAt,
     title: doc.course || "随时录制", topic: "", status: stageStatus(doc), copied: Boolean(doc.copied), kind: doc.kind === "meeting" ? "meeting" : "adhoc",
   };
-  if (lesson.status === "done") {
-    lesson.summary = doc.editedSummary || doc.summary || "";
-    if (doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
-  }
+  const summary = earlySummary(doc, lesson.status);
+  if (summary !== undefined) lesson.summary = summary;
+  if (lesson.status === "done" && doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
+  const phase = phaseOf(doc);
+  if (phase) lesson.phase = phase;
+  lesson.recorded = true;
   return lesson;
 }
 
@@ -363,11 +393,37 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     copied: Boolean(doc?.copied),
     student: schedule.student,
   };
-  if (status === "done" && doc) {
-    lesson.summary = doc.editedSummary || doc.summary || "";
-    if (doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
+  if (doc) {
+    const summary = earlySummary(doc, status);
+    if (summary !== undefined) lesson.summary = summary;
+    if (status === "done" && doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
+    const phase = phaseOf(doc);
+    if (phase) lesson.phase = phase;
+    lesson.recorded = true; // doc 是按当前老师查出来的
   }
   return lesson;
+}
+
+/** 给老师的总结私信（每节一条；正文在第一次发送前固定，见 LessonDoc.notify） */
+export function noticeText(doc: Pick<LessonDoc, "kind" | "course" | "student" | "summary" | "editedSummary" | "reportToken">, reportBaseUrl: string): string {
+  const title = doc.kind === "meeting" ? `${doc.course}的会议纪要好了` : doc.student ? `${doc.student}今天的课堂总结好了` : `${doc.course}的课堂总结好了`;
+  return `${title}\n\n${doc.editedSummary || doc.summary || ""}${doc.reportToken ? `\n\n完整报告：${reportBaseUrl}?t=${doc.reportToken}` : ""}`;
+}
+
+/**
+ * 还要不要自动发总结私信。没确认送达的一律当「结果未知」（报错、超时、函数被杀都证明不了没发出）：
+ * 第一次发送后 50 分钟内同 uuid 重发（飞书同 uuid 1 小时内只出一条），过了就不再自动发、转管理员核对
+ */
+export const NOTICE_RETRY_MS = 50 * 60_000;
+export function noticeAction(doc: Pick<LessonDoc, "notify" | "notifiedAt">, now: number): "send" | "give-up" | "none" {
+  if (doc.notifiedAt) return "none";
+  return doc.notify && now - doc.notify.firstAt >= NOTICE_RETRY_MS ? "give-up" : "send";
+}
+
+/** 公开报告接口：成品照给（合并反馈重出期间也是上一版）；只有草稿时，重试用完 = 没能生成，否则 = 生成中 */
+export function reportState(doc: Pick<LessonDoc, "report" | "stage" | "attempts">): "ready" | "pending" | "failed" {
+  if (doc.report && !doc.report.draft) return "ready";
+  return doc.stage === "failed" && (doc.attempts ?? 0) >= MAX_ATTEMPTS ? "failed" : "pending";
 }
 
 /** 按比例把 total 分给各项，整数加起来正好等于 total（最大余数法） */
@@ -717,6 +773,31 @@ ${SAMPLE}`,
 - followups：提出了但没有结论、需要会后确认的问题，最多 8 条`,
 };
 
+/**
+ * 老师自己的总结风格：只换掉「家长总结」这一段，后面程序固定接上这段底线——老师在后台怎么改风格都去不掉。
+ * 其余三段（通用规则、学情报告、会议纪要）全员共用线上版本。
+ */
+export const STYLE_GUARD = `共同要求：
+- 纯文字，老师会复制到微信直接发给家长；不要 markdown 符号（**、#、代码块）。
+- 只写课堂档案里有依据的内容。老师私下才知道的事（学校进度、其他老师、家长沟通、加课安排、以前的考试分数）档案里没有就不写，不要为了像老师而编。没有依据的部分整段不写，不要写「本课数据不足」。
+- 不写分数、正确率、百分比、等级（优秀 / 良好 / A、B）和专注度：录音判断不了，写了系统也会删掉。
+- 作业只写下面「作业」「课后约定」里有的，按老师原意，不添加；没有就不写作业那一部分。
+- 英文术语照通用规则保留英文原词。
+- 转写是机器识别的口语：口误、听不清的碎词、课堂上的随口说法（如「逼格」等网络用语）都不要照搬；引用孩子的话时整理成通顺的一句，不改意思。
+- 「能够…」只写档案里学生自己答对、做对的；老师讲解、学生只是听了的不算。「在提示下」「经老师纠正后」只写档案里确实是老师提示或纠正后学生才做到的。拿不准就写成课上练了什么，不下掌握程度的结论。
+- 知识点、单词、题目只挑最能说明进步或卡点的几个写，不要把整张词表或所有题号报一遍；每个判断（掌握了、还不熟）都要带一个课上的具体例子。
+- 同一件事只写一次：卡点在表现里写了，建议里只写怎么改；鼓励的话全文最多一句。
+- 不替孩子补后续：档案没写孩子「后来懂了」「后来用上了」「后来改对了」，就只写到课上发生的那一步。不替老师许诺：档案里没有的安排（下次检查、整理资料发给他）不写。
+- 老师自己要做的、档案里有的安排用「我」「我们」写（如「我会把笔记整理好发给他」），不要写成「老师计划…请配合」。
+- 考前鼓励只在档案里明确说到考试临近时才写。`;
+
+/** 老师有自己的风格就换掉家长总结这一段（风格在前、底线在后）；没有就原样用线上提示词 */
+export const withStyle = (prompts: Prompts, style?: { parent: string } | null): Prompts =>
+  style?.parent.trim() ? { ...prompts, parent: `parentSummary 写作要求（这位老师自己的写法）：\n${style.parent.trim()}\n\n${STYLE_GUARD}` } : prompts;
+
+/** 风格正文的上限：和后台提示词每段一样 */
+export const STYLE_MAX = 20_000;
+
 const SKELETON = `{
   "parentSummary": "给家长的课堂总结",
   "report": {
@@ -742,6 +823,8 @@ function fill(template: string, meta: PromptMeta): string {
 const EMOJI_HEADING = /^([1-9]️⃣)[ \t]*([^：:\n]{1,20})/gm;
 /** 生效的家长总结提示词用的是新 1️⃣ 段名吗？只有这种才做抬头规范化，旧【】模板和历史行为保持原样 */
 export const usesEmojiHeadings = (prompts: Prompts) => new RegExp(EMOJI_HEADING.source, "m").test(prompts.parent);
+/** 老师自己的写法要同时有行首的 1️⃣ 和 2️⃣ 段名才算标准版式：写法里偶尔一行以 4️⃣ 开头，不能因此被套上标准抬头、截掉正文（通用模板仍按上面的老规则） */
+const styleUsesEmoji = (parent: string) => /^1️⃣[ \t]*[^：:\n]{1,20}/m.test(parent) && /^2️⃣[ \t]*[^：:\n]{1,20}/m.test(parent);
 
 /**
  * 家长总结提示词里的段名，生成结果必须都有：有 1️⃣ 段名就只认 1️⃣；旧格式认【…】但跳过总标题；
@@ -1194,6 +1277,8 @@ export interface SummaryContext {
   /** 已拼好「老师」；合并反馈是「张三老师、李四老师」 */
   teacher: string;
   homework: string[];
+  /** 作业段的段名：提示词里配的 4️⃣ 那一行（占位符已替换），没配就是「4️⃣ 课后任务」；程序补作业、兜底重建都用它 */
+  homeworkHeading?: string;
   /** 本课有老师纠正的瞬间、或学习环节里写了提示/引导/纠正/提醒 → 2️⃣ 必须写出「在提示下」那一档 */
   needsHint: boolean;
 }
@@ -1230,18 +1315,24 @@ const plainText = (raw: string) =>
 const dropLine = (t: string) => /^【.*学习反馈】$/.test(t) || /^(📅|🕐|👨‍🏫|👨🏫)/.test(t) || /^有任何问题/.test(t);
 
 /** 4️⃣ 只认档案里的作业事实：有作业漏写就按原句补，没作业硬写就整段删（4️⃣ 在文末，删尾安全） */
-function alignHomework(text: string, homework: string[]): string {
+function alignHomework(text: string, homework: string[], heading = "4️⃣ 课后任务"): string {
   const at = text.search(/^4️⃣/m);
   if (!homework.length) return at < 0 ? text : text.slice(0, at).replace(/\n+$/, "");
-  return at < 0 ? `${text}\n\n4️⃣ 课后任务\n${homework.join("；")}` : text;
+  const filled = `${heading}\n${homework.join("；")}`;
+  if (at < 0) return `${text}\n\n${filled}`;
+  // 段名一律用配置的（模型可能在段名里加「（周五必须交）」这类档案里没有的话）；正文空了就按档案原句补回
+  const body = text.slice(at).replace(/^4️⃣[^\n]*/, "").trim();
+  return `${text.slice(0, at).replace(/\n+$/, "")}\n\n${body ? `${heading}\n${body}` : filled}`;
 }
 
 export function normalizeParentSummary(raw: string, ctx: SummaryContext): string {
-  const lines = plainText(raw).split("\n").filter((line) => !dropLine(line.trim()));
-  const start = lines.findIndex((line) => /^[1-9]️⃣|^【[^】\n]{1,12}】$/.test(line.trim()));
+  const lines = plainText(raw).replace(/^[ \t\u3000]+(?=[1-9]️⃣)/gm, "").split("\n").filter((line) => !dropLine(line.trim()));
+  const start = lines.findIndex((line) => /^[1-3]️⃣|^【[^】\n]{1,12}】$/.test(line.trim()));
+  if (start < 0 && !lines.some((l) => l.trim())) throw new Error("parentSummary 为空");
   const body = alignHomework(
     (start < 0 ? lines : lines.slice(start)).join("\n").replace(/^\n+|\n+$/g, "").replace(/\n{3,}/g, "\n\n"),
     ctx.homework,
+    ctx.homeworkHeading,
   );
   assertSections(body);
   const header = [ctx.title, "", `📅 日期：${ctx.date}`, ...(ctx.timeRange ? [`🕐 时间：${ctx.timeRange}`] : []), ...(ctx.teacher ? [`👨‍🏫 授课老师：${ctx.teacher}`] : [])].join("\n");
@@ -1255,9 +1346,11 @@ export function normalizeParentSummary(raw: string, ctx: SummaryContext): string
  * A7：不出现没有依据的分数、正确率、百分比、等级和专注度。
  * 「20 分钟」「第 15 题」「2 道真题」「1.5 小时」不算；「7/10」「85 分」只有在成绩、答题统计的语境里才算（数学里的 1/2、3/4、10 点 30 分放行）。
  */
-const A7_WORD = /得分|满分|正确率|百分比|专注度|优秀|良好|中等|\d+(?:\.\d+)?%/;
+// 全角百分号、「等级为 A」「成绩：B」、成绩栏「听力：39/40」「阅读：7.5 分」「听力：8.0，」也算（「听力：20 分钟」不算）；
+// 「得分点」「得分要点」是讲答题方法，不算；数学里的「答案：3/4」不算（冒号前得是科目 / 卷别）
+const A7_WORD = /得分(?!点|要点)|满分|正确率|百分比|专注度|优秀|良好|中等|\d+(?:\.\d+)?\s*[%％]|(?:等级|成绩)\s*(?:为|是|[：:])?\s*[A-E](?![a-z])|(?:听力|阅读|写作|口语|总分|卷面|Paper\s*\d|P\d)\s*[：:]\s*\d+(?:\.\d+)?(?:\s*\/\s*\d+|\s*分(?![钟秒])|(?=\s*[（(]|[，,。；;、]|$))/m;
 const A7_NUMBER = /\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?|(?<!\d+\s*点\s*)(?<![\d.])\d+(?:\.\d+)?\s*分(?!钟|秒)/;
-const A7_CONTEXT = /得分|满分|成绩|测验|考试|测试|答题|评分|总分|考了|得了|拿到|获得|正确率|百分比|对了|做对|答对|答了|共\s*\d+\s*[道题]/;
+const A7_CONTEXT = /得分(?!点|要点)|满分|成绩|测验|考试|测试|答题|评分|总分|考了|得了|拿到|获得|正确率|百分比|对了|做对|答对|答了|共\s*\d+\s*[道题]/;
 const isA7 = (sentence: string) => A7_WORD.test(sentence) || (A7_NUMBER.test(sentence) && A7_CONTEXT.test(sentence));
 /** A3：「在提示下」这一档的说法 */
 const HINTED = /在提示下|在引导下|跟随[^。；\n]{0,10}步骤|经老师提醒|在提醒下/;
@@ -1287,17 +1380,24 @@ function assertSections(text: string): void {
 }
 
 /** 第二步 A 的输出；作业、下节课、章节不归模型写，由调用方按档案填 */
+/** ctx 只给 1️⃣ 标准版式：程序重写抬头、对齐 4️⃣；老师自己的版式（没有 ctx）只做 A7，开头称呼、结尾客套都留着 */
 export function parseSummary(raw: string, headings = promptHeadings(DEFAULT_PROMPTS), ctx?: SummaryContext, { strict = true } = {}): { parentSummary: string; report: Omit<ClassReport, "homework" | "next"> } {
   const data = jsonOf(raw);
-  let parentSummary = str(data.parentSummary, "parentSummary").replace(/\*\*/g, "").replace(/\r\n/g, "\n");
-  if (ctx) {
-    // 抬头、4️⃣、markdown 由程序收拾；清不掉的和 A7 的分数等级让调用方重试一次
-    if (strict && /```/.test(parentSummary)) throw new Error("parentSummary 里还有 markdown 代码块，请只输出纯文字");
-    if (strict && hasA7(parentSummary)) throw new Error("parentSummary 里出现了分数、百分比、等级或专注度，这些没有依据，请删掉");
-    // 重试还带 A7：程序按句剥掉，剥空 1️⃣2️⃣3️⃣ 才算失败（A3 的「在提示下」只放行不剥内容）
-    if (!strict) parentSummary = stripA7(parentSummary);
-    parentSummary = normalizeParentSummary(parentSummary, ctx);
+  let parentSummary = str(data.parentSummary, "parentSummary").replace(/\*\*/g, "").replace(/^[ \t]*#{1,6}[ \t]+/gm, "").replace(/\r\n/g, "\n");
+  // markdown 代码块让调用方重试一次；重试后仍有就由程序清掉
+  if (strict && /```/.test(parentSummary)) throw new Error("parentSummary 里还有 markdown 代码块，请只输出纯文字");
+  if (!strict) parentSummary = parentSummary.replace(/^[ \t]*```\w*[ \t]*$/gm, "").replace(/```/g, "");
+  // A7 查模型写的正文：不合格让调用方重试一次，重试还带就按句剥掉，剥空 1️⃣2️⃣3️⃣ 才算失败。
+  // 标准版式之后由程序补的作业是档案里老师的原话（如「订正上次考试得分 85 分的试卷」），不剥，免得把真实任务删掉
+  if (strict && hasA7(parentSummary)) throw new Error("parentSummary 里出现了分数、百分比、等级或专注度，这些没有依据，请删掉");
+  if (!strict) {
+    // 兜底：标准版式的 4️⃣ 整段摘掉（含模型写的段名，段名里也可能带分数），之后按档案原句和配置的段名重建
+    const four = ctx ? parentSummary.match(/^[ \t\u3000]*(?:-[ \t]+)?4️⃣/m) : null;
+    if (four) parentSummary = parentSummary.slice(0, four.index);
+    parentSummary = stripA7(parentSummary).replace(/\n{3,}/g, "\n\n").trim();
   }
+  if (ctx) parentSummary = normalizeParentSummary(parentSummary, ctx);
+  if (!parentSummary.trim()) throw new Error("parentSummary 为空");
   const flat = parentSummary.replace(/\s+/g, "");
   for (const heading of headings) {
     if (!ctx?.homework.length && heading.startsWith("4️⃣")) continue; // 没作业就不要求 4️⃣，写了也会被删
@@ -1327,6 +1427,38 @@ export function parseSummary(raw: string, headings = promptHeadings(DEFAULT_PROM
       questions: parseQuestions(r.questions),
     },
   };
+}
+
+export type Chat = (messages: Array<{ role: string; content: string }>, jsonMode?: boolean, maxTokens?: number) => Promise<string>;
+
+/**
+ * 第二步 A 整套：写 → 校验 → 不合格带原因重试一次 → 还不合格按句剥 A7（缺段名、剥空正文仍失败）。
+ * 云函数、后台预览和本地评测（data/local）共用这一份，评测测到的就是线上的行为。
+ */
+export async function writeSummary(chat: Chat, meta: PromptMeta, archive: Archive, prompts: Prompts) {
+  const messages = reportMessages(meta, archive, prompts);
+  // 段名按占位符替换后的文本取（写法里可以写「1️⃣ {课程}学习内容」）
+  const filled = { ...prompts, parent: fill(prompts.parent, meta) };
+  // 老师自己的版式不从【】推必填标题（风格里可能写着「不要用【课堂表现】这种标题」）；通用版行为不变
+  const personal = prompts.parent.includes(STYLE_GUARD);
+  const emoji = personal ? styleUsesEmoji(filled.parent) : usesEmojiHeadings(filled);
+  // 作业段名去掉括号里的话（模板里写「4️⃣ 本周练习（98分）」也不会把分数带出去），带分数等级就退回默认；必填校验和程序补作业用同一个
+  const safe4 = (h: string) => { const t = h.replace(/[（(][^）)]*[）)]/g, "").trim(); return t.length > 3 && !isA7(t) ? t : "4️⃣ 课后任务"; };
+  const headings = (personal && !emoji ? [] : promptHeadings(filled)).map((h) => (h.startsWith("4️⃣") ? safe4(h) : h));
+  const homeworkHeading = headings.find((h) => h.startsWith("4️⃣"));
+  const ctx = emoji ? { ...summaryContext(meta, archive), homeworkHeading } : undefined;
+  const raw = await chat(messages, true);
+  try {
+    return parseSummary(raw, headings, ctx);
+  } catch (error) {
+    const retry = await chat([...messages, { role: "assistant", content: raw }, { role: "user", content: `上面的输出不符合要求：${(error as Error).message}。请重新只输出符合结构的 JSON。` }], true);
+    try {
+      return parseSummary(retry, headings, ctx);
+    } catch (again) {
+      console.error("家长总结重试后仍未通过校验，尝试按句清理 A7；空段不放行", again);
+      return parseSummary(retry, headings, ctx, { strict: false });
+    }
+  }
 }
 
 // ---------- 老师在网页上改报告：只改文字，结构、时间、掌握程度、发言统计都不变 ----------

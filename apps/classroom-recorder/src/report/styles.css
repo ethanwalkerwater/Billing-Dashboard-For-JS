@@ -71,3 +71,7 @@ body.editing .md{display:inline-block;max-width:100%}
 .pie-legend li>span{overflow-wrap:anywhere}.pie-legend em{font-size:13px;font-style:normal;color:var(--muted)}.figure-note{margin:10px 10px 0;text-align:right;color:var(--muted);font-size:13px}
 @media(max-width:640px){.pie-body{grid-template-columns:minmax(0,1fr);gap:15px;padding:0}.pie-ring{width:min(200px,76%);justify-self:center}.pie-ring strong{font-size:36px}.pie-legend{justify-self:center}.figure-note{margin-inline:0;text-align:center}.time-figure{padding-top:14px}}
 @media print{.pie-body{grid-template-columns:175px minmax(0,1fr);gap:32px}.pie-ring{width:100%}.pie-legend li{padding:3px 0}}
+
+/* 学情报告还在生成时的「刷新」 */
+button.refresh{border:1px solid var(--accent);background:none;color:var(--accent);font:inherit;font-weight:600;padding:8px 22px;border-radius:999px;cursor:pointer}
+button.refresh:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
