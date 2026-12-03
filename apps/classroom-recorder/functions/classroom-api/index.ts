@@ -405,7 +405,7 @@ async function ownLesson(id: string, session: Session, device = "", withSegments
     stage: "recording", attempts: 0, lockedUntil: 0, segments: {}, copied: false, createdAt: now, updatedAt: now,
     // 本机分人：App 在请求头 x-diar 报「1 = 模型包就绪 / 0 = 支持但没就绪」，老客户端不带；建课时按服务端开关和面授地点定下本节模式
     diar: diarHint === "1" || diarHint === "0"
-      ? { mode: D.diarModeFor(localDiarOn(), true, lesson.location), modelReady: diarHint === "1" } : null,
+      ? { mode: D.diarModeFor(localDiarOn(session.openId), true, lesson.location), modelReady: diarHint === "1" } : null,
   };
   // 并发上传同时建档：冲突时忽略，以已建好的那行为准
   await pg("POST", LESSONS, "on_conflict=_id", [row], "resolution=ignore-duplicates,return=minimal");
@@ -823,7 +823,9 @@ async function submitAsr(doc: LessonDoc, fileID: string) {
 
 // ---------- 本机分人 + 阶跃转写（内测；服务端开关 LOCAL_DIAR=1，方案见 data/local/asr-diar/work/council-size-ram.md） ----------
 
-const localDiarOn = () => process.env.LOCAL_DIAR === "1";
+/** 服务端总开关；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开，用于发版后先小范围实测 */
+const localDiarOn = (openId: string) => process.env.LOCAL_DIAR === "1" &&
+  (!process.env.LOCAL_DIAR_TEACHERS?.trim() || process.env.LOCAL_DIAR_TEACHERS.split(",").map((x) => x.trim()).includes(openId));
 const STEP_API = "https://api.stepfun.com/v1/audio/asr/file";
 /** 时间线对象：放在这节课的目录里，跟录音一起过期清理；按录音版本区分 */
 const diarObject = (id: string, sha: string) => `${id}/diar-${sha.slice(0, 16)}.bin`;
