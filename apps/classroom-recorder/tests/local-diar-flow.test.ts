@@ -29,7 +29,7 @@ const finish = { startedAt: "2026-12-04T08:00:00Z", endedAt: "2026-12-04T08:15:0
 const words = [["我", 0, 300], ["们", 300, 600], ["开", 600, 900], ["始。", 900, 1200], ["好", 2100, 2400], ["的", 2400, 2700], ["老", 2700, 3000], ["师。", 3000, 3300]]
   .map(([text, start_time, end_time]) => ({ text, start_time, end_time }));
 
-type World = { row: Record<string, any>; calls: string[]; stepSubmits: number; stepStatus: string; dms: any[]; timelineStored: boolean };
+type World = { row: Record<string, any>; calls: string[]; stepSubmits: number; stepStatus: string; dms: any[]; timelineStored: boolean; failPatch?: (patch: any) => boolean };
 function fake(t: any, opts: Partial<World> = {}): World {
   const w: World = {
     row: { _id: "recA", teacherOpenId: "ou_me", teacherName: "牛老师", course: "物理", student: "小雨", location: "文定", kind: "lesson", stage: "recording", attempts: 0,
@@ -44,7 +44,11 @@ function fake(t: any, opts: Partial<World> = {}): World {
       if (method === "GET" && url.includes("createdAt=gte.")) return Response.json([]); // 本周统计
       if (method === "GET" && url.includes("attempts=lt.")) return Response.json([]);
       if (method === "GET" && url.includes("notifiedAt=is.null")) return Response.json([]);
-      if (method === "PATCH") Object.assign(w.row, JSON.parse(String(init.body)));
+      if (method === "PATCH") {
+        const patch = JSON.parse(String(init.body));
+        if (w.failPatch?.(patch)) { w.failPatch = undefined; return new Response("db busy", { status: 503 }); }
+        Object.assign(w.row, patch);
+      }
       return Response.json([w.row]);
     }
     if (url.includes("/rdb/rest/classroom_segments")) return Response.json([]);
@@ -61,6 +65,7 @@ function fake(t: any, opts: Partial<World> = {}): World {
     }
     if (url === "https://api.stepfun.com/v1/audio/asr/file/query") {
       if (w.stepStatus === "SUCCESS") return Response.json({ duration: 4, result: [{ text: "", utterances: [{ words }] }] });
+      if (w.stepStatus === "EMPTY") return Response.json({});
       return Response.json({ status: w.stepStatus, ...(w.stepStatus === "FAILED" ? { error: { stage: "asr", message: "x" } } : {}) });
     }
     if (url.includes("open.feishu.cn") && url.includes("tenant_access_token")) return Response.json({ code: 0, tenant_access_token: "ft", expire: 7200 });
@@ -70,9 +75,9 @@ function fake(t: any, opts: Partial<World> = {}): World {
   return w;
 }
 const finishCall = async () => (await main({ httpMethod: "POST", path: "/classroom-api/lessons/recA/finish", headers: { authorization: "Bearer tok", "x-device": "dev1" }, body: JSON.stringify(finish) })) as { statusCode: number };
-const stepPollEvent = (window: number) => {
+const stepPollEvent = (window: number, taskId = "task-1") => {
   const issuedAt = Date.now();
-  return { action: "stepPoll", lessonId: "recA", window, issuedAt, signature: createHmac("sha256", "key").update(`classroom-step/1/${issuedAt}/recA/${window}`).digest("hex") };
+  return { action: "stepPoll", lessonId: "recA", window, taskId, issuedAt, signature: createHmac("sha256", "key").update(`classroom-step/2/${issuedAt}/recA/${window}/${taskId}`).digest("hex") };
 };
 
 test("finish：本机分人课只提交阶跃、不提交腾讯，释放租约后投递第 1 个查询窗口", async (t) => {
@@ -138,10 +143,23 @@ test("时间线没传上：finish 时直接转腾讯，不提交阶跃", async (
   assert.equal(w.row.diar.dm.status, "sent");
 });
 
+test("兜底时腾讯提交连接中断（没有错误码，可能已收单）：留「待核对」，tick 不自动重提，管理员核对", async (t) => {
+  const w = fake(t, { timelineStored: false });
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { throw new Error("socket hang up"); });
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  await finishCall();
+  assert.equal(w.row.diar.tencentSubmit, "started");
+  w.row.lockedUntil = 0;
+  await main({ action: "tick", lessonId: "recA" });
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(tencent.mock.callCount(), 1);
+});
+
 test("兜底时腾讯提交抛错：记 failed 但 failedStage = transcribing；重试直接重提腾讯，不再提交阶跃、不重拼", async (t) => {
   const w = fake(t, { timelineStored: false });
   let fail = true;
-  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { if (fail) throw new Error("腾讯忙"); return { Data: { TaskId: 9 } }; });
+  // 腾讯明确拒单（带错误码）才自动重提
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { if (fail) throw Object.assign(new Error("腾讯忙"), { code: "FailedOperation" }); return { Data: { TaskId: 9 } }; });
   t.mock.method(CommonClient.prototype, "request", async () => ({}));
   await finishCall();
   assert.equal(w.row.stage, "failed");
@@ -156,6 +174,80 @@ test("兜底时腾讯提交抛错：记 failed 但 failedStage = transcribing；
   assert.equal(w.stepSubmits, 0);
   assert.equal(w.row.diar.dm.uuid, uuid); // 原因和私信不重新生成（同一 uuid，飞书只出一条）
   assert.equal(w.row.diar.fallback.reason, "时间线没传上");
+});
+
+test("保存阶跃任务号时数据库出错：failedStage 记 transcribing；重试按「阶跃提交结果未知」转腾讯，不重拼、不重提阶跃", async (t) => {
+  const w = fake(t);
+  w.failPatch = (patch) => patch.diar?.step?.submit === "ok";
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 3 } }));
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  await finishCall();
+  assert.equal(w.stepSubmits, 1);
+  assert.equal(w.row.stage, "failed");
+  assert.equal(w.row.failedStage, "transcribing");
+  w.row.lockedUntil = 0;
+  const heads = w.calls.filter((c) => c.startsWith("HEAD")).length;
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(w.stepSubmits, 1);
+  assert.equal(tencent.mock.callCount(), 1);
+  assert.equal(w.row.diar.fallback.reason, "阶跃提交结果未知");
+  assert.equal(w.calls.filter((c) => c.startsWith("HEAD")).length, heads); // 重试不再找/拼录音
+});
+
+test("阶跃回包看不出成功（空对象或不认识的状态）：当作还在跑，不兜底、不判空", async (t) => {
+  const w = fake(t, { stepStatus: "EMPTY" });
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 1 } }));
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  Object.assign(w.row, { stage: "transcribing", mergedFileId: "recA/merged.mp3", audioSec: 900, finish,
+    diar: { mode: "local", audioSha256: audioSha, audioBytes: AUDIO, step: { submit: "ok", taskId: "task-1", submittedAt: Date.now(), polls: 4 } } });
+  await main({ action: "tick", lessonId: "recA" }); // 通用路径只查一次（4 个窗口已用完，不再投递）
+  assert.equal(tencent.mock.callCount(), 0);
+  assert.equal(w.row.stage, "transcribing");
+  assert.equal(w.row.diar.fallback, undefined);
+});
+
+test("旧任务的查询事件不处理", async (t) => {
+  const w = fake(t);
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  Object.assign(w.row, { stage: "transcribing", diar: { mode: "local", step: { submit: "ok", taskId: "task-2", submittedAt: Date.now(), polls: 0 } } });
+  assert.deepEqual(await main(stepPollEvent(1, "task-1")), { ok: true, skipped: true });
+  assert.equal(w.row.diar.step.polls, 0);
+});
+
+test("兜底课腾讯 Status 3：清掉任务号、保持 transcribing；重试只重提腾讯", async (t) => {
+  const w = fake(t);
+  let status = 3;
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 11 } }));
+  t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", async () => ({ Data: { Status: status, ErrorMsg: "x", ResultDetail: [] } }));
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  Object.assign(w.row, { stage: "transcribing", mergedFileId: "recA/merged.mp3", audioSec: 900, finish, asrTaskId: 10,
+    diar: { mode: "local", fallback: { reason: "阶跃识别失败", at: 1 }, tencentSubmit: "ok", dm: { uuid: "u", text: "t", to: "ou_boss", status: "sent", firstAt: 1 } } });
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(w.row.stage, "failed");
+  assert.equal(w.row.failedStage, "transcribing");
+  assert.equal(w.row.asrTaskId, null);
+  w.row.lockedUntil = 0;
+  status = 1; // 重提后的腾讯任务还在跑
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(tencent.mock.callCount(), 1);
+  assert.equal(w.row.asrTaskId, 11);
+  assert.equal(w.stepSubmits, 0);
+});
+
+test("兜底课的腾讯转写按句整理；普通腾讯课原样", async (t) => {
+  const w = fake(t);
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  const detail = [{ StartMs: 0, EndMs: 2000, SpeakerId: 0, FinalSentence: "嗯嗯。" }, { StartMs: 2000, EndMs: 5000, SpeakerId: 0, FinalSentence: "嗯，我们看这题。" },
+    { StartMs: 6000, EndMs: 8000, SpeakerId: 0, FinalSentence: "先算面积。" }, { StartMs: 9000, EndMs: 9500, SpeakerId: 1, FinalSentence: "对。" }];
+  t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", async () => ({ Data: { Status: 2, ResultDetail: detail } }));
+  Object.assign(w.row, { stage: "transcribing", kind: "meeting", mergedFileId: "recA/merged.mp3", audioSec: 900, asrTaskId: 10, finish,
+    diar: { mode: "local", fallback: { reason: "阶跃识别失败", at: 1 }, tencentSubmit: "ok", dm: { uuid: "u", text: "t", to: "ou_boss", status: "sent", firstAt: 1 } } });
+  await main({ action: "tick", lessonId: "recA" }).catch(() => undefined);
+  assert.equal(w.row.transcript, "[说话人1 00:02-00:08] 我们看这题。先算面积。");
+  const w2 = fake(t);
+  Object.assign(w2.row, { stage: "transcribing", kind: "meeting", mergedFileId: "recA/merged.mp3", audioSec: 900, asrTaskId: 10, finish, diar: null });
+  await main({ action: "tick", lessonId: "recA" }).catch(() => undefined);
+  assert.equal(w2.row.transcript, "[说话人1 00:00-00:02] 嗯嗯。\n[说话人1 00:02-00:05] 嗯，我们看这题。\n[说话人1 00:06-00:08] 先算面积。\n[说话人2 00:09-00:09] 对。");
 });
 
 test("建课：服务端开关开 + 新客户端 + 面授地点才是本机分人；老客户端不带 diar", async () => {

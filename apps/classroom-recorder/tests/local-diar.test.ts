@@ -97,3 +97,19 @@ test("兜底私信正文与周起点", () => {
   const now = Date.UTC(2026, 11, 3, 4, 0);
   assert.equal(weekStartShanghai(now), Date.UTC(2026, 10, 29, 16, 0));
 });
+
+test("第 12 轮补：逐块核对、回包状态、每个字都要在录音范围内、无标点编造句按停顿切开、时间线内容校验", async () => {
+  const { partsMatch, stepStatus } = await import("../src/server/local-diar");
+  assert.ok(partsMatch(base, [{ n: 0, bytes: 1_200_000 }, { n: 1, bytes: 1_200_000 }, { n: 2, bytes: 1_200_000 }]));
+  assert.ok(!partsMatch(base, [{ n: 0, bytes: 1_300_000 }, { n: 1, bytes: 1_100_000 }, { n: 2, bytes: 1_200_000 }])); // 总量不变但一块多一块少
+  assert.equal(stepStatus({}), "pending");
+  assert.equal(stepStatus({ status: "QUEUED" }), "pending");
+  assert.equal(stepStatus({ status: "FAILED" }), "failed");
+  assert.equal(stepStatus({ result: [] }), "ok");
+  assert.equal(stepWords({ result: [{ utterances: [{ words: [{ text: "你", start_time: 0, end_time: 99_000 }, { text: "好", start_time: 1000, end_time: 1200 }] }] }] }, 10), null);
+  const W = (t: string, a: number, b: number) => ({ text: t, start: a, end: b });
+  const out = dropSilentSentences([W("编", 300, 300.2), W("的", 300.2, 300.4), W("老", 605, 605.2), W("师。", 605.2, 605.6)], [{ start: 290, end: 600 }]);
+  assert.deepEqual(out.map((w) => w.text), ["老", "师。"]);
+  const bad = { ...base, turns: [{ start: 5, end: 3, role: "老师" as const }] };
+  assert.throws(() => parseTimeline(gzipSync(encodeTimeline(bad))), /内容不对/);
+});

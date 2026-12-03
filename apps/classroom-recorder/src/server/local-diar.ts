@@ -12,6 +12,8 @@ export const STEP_MAX_BYTES = 100 * 1000 * 1000; // 阶跃文件识别要求 < 1
 export const STEP_TIMEOUT_MS = 2 * 3600_000;
 export const STEP_POLL_WINDOWS = 4;
 export const MIN_CHARS_PER_SPEECH_MIN = 30;
+export const TIMELINE_MAX_BYTES = 2_000_000; // gzip 后的时间线上限（3 小时密集课约 25 KB）
+const TIMELINE_MAX_RAW = 20_000_000;
 
 export type DiarMode = "local" | "tencent";
 export type FallbackReason =
@@ -38,7 +40,8 @@ export interface DiarState {
   step?: { submit: "started" | "ok"; taskId?: string; submittedAt?: number; polls: number; queryErrorAt?: number | null };
   fallback?: { reason: FallbackReason; at: number } | null;
   tencentSubmit?: "started" | "ok" | "failed" | null;
-  dm?: { uuid: string; text: string; status: "pending" | "sent" | "review"; firstAt: number } | null;
+  /** 兜底私信：登记时定死收件人 to（创建者本人），uuid 不变 */
+  dm?: { uuid: string; text: string; to: string; status: "pending" | "sent" | "review"; firstAt: number } | null;
   naming?: string | null;
 }
 
@@ -57,7 +60,7 @@ export interface Timeline {
 }
 
 export function parseTimeline(gz: Buffer): Timeline {
-  const b = gunzipSync(gz);
+  const b = gunzipSync(gz, { maxOutputLength: TIMELINE_MAX_RAW });
   let o = 0;
   const u32 = () => { const v = b.readUInt32LE(o); o += 4; return v; };
   if (b.subarray(0, 4).toString("latin1") !== "JSDT" || b[4] !== 1) throw new Error("时间线格式不对");
@@ -67,6 +70,11 @@ export function parseTimeline(gz: Buffer): Timeline {
   const turns = Array.from({ length: u32() }, () => { const s = u32(), e = u32(), r = b[o++]; return { start: s * TICK, end: e * TICK, role: (r ? "学生" : "老师") as "老师" | "学生" }; });
   const silences = Array.from({ length: u32() }, () => ({ start: u32() * TICK, end: u32() * TICK }));
   if (o !== b.length) throw new Error("时间线长度不对");
+  const total = segs.reduce((a, s) => a + s.samples, 0) / 16000 + TICK;
+  const ok = segs.every((s, i) => i === 0 || s.seq > segs[i - 1].seq) &&
+    [...turns, ...silences].every((x) => x.start >= 0 && x.end > x.start && x.end <= total) &&
+    turns.every((x, i) => i === 0 || x.start >= turns[i - 1].end - 1e-9);
+  if (!ok) throw new Error("时间线内容不对");
   return { header, segs, turns, silences };
 }
 
@@ -111,6 +119,20 @@ export function alignTimeline(t: Timeline, audioBytes: number, usedParts: number
   return { ...t, segs: t.segs.filter((s) => keep.has(partOf(s.seq))), turns, silences };
 }
 
+/** 分块课逐块核对：时间线里每块段字节之和 = App 报的块大小 */
+export function partsMatch(t: Timeline, parts: { n: number; bytes: number }[]) {
+  const sum = new Map<number, number>();
+  for (const s of t.segs) sum.set(partOf(s.seq), (sum.get(partOf(s.seq)) ?? 0) + s.mp3Bytes);
+  return parts.length === sum.size && parts.every((p) => sum.get(p.n) === p.bytes);
+}
+
+/** 阶跃 file/query 的状态：成功的回包没有 status、带 result 数组；不认识的状态一律当还在跑（满 2 小时再兜底） */
+export function stepStatus(data: { status?: unknown; result?: unknown }): "ok" | "failed" | "pending" {
+  if (data.status === "FAILED") return "failed";
+  if (data.status === undefined && Array.isArray(data.result)) return "ok";
+  return "pending";
+}
+
 export const speechSeconds = (t: Timeline) => t.turns.reduce((a, x) => a + x.end - x.start, 0);
 
 // ---------- 阶跃文件识别结果 ----------
@@ -129,7 +151,7 @@ export function stepWords(r: StepResult, audioSec: number): Word[] | null {
       words.push({ text: w.text, start: w.start_time! / 1000, end: w.end_time! / 1000 });
     }
   }
-  if (words.length && words[words.length - 1].end > audioSec + 1) return null;
+  if (words.some((w) => w.start < 0 || w.end > audioSec + 1)) return null;
   return words;
 }
 
@@ -139,7 +161,8 @@ export function dropSilentSentences(words: Word[], silences: { start: number; en
   const out: Word[] = []; let cur: Word[] = [];
   const inside = (s: Word[]) => silences.some((z) => z.end - z.start >= SILENCE_MIN && s[0].start >= z.start && s[s.length - 1].end <= z.end);
   const flush = () => { if (cur.length && !inside(cur)) out.push(...cur); cur = []; };
-  for (const w of words) { cur.push(w); if (END.includes([...w.text].at(-1) ?? "")) flush(); }
+  // 句末标点或停顿 > 3 秒都算一句的边界：没标点的编造句不会跟静音后的真实回答连成一句
+  for (const w of words) { if (cur.length && w.start - cur[cur.length - 1].end > 3) flush(); cur.push(w); if (END.includes([...w.text].at(-1) ?? "")) flush(); }
   flush();
   return out;
 }
@@ -155,7 +178,7 @@ export function localTranscript(r: StepResult, t: Timeline, audioSec: number): s
   if (!t.turns.length) return null;
   const lines = buildLines(dropSilentSentences(words, t.silences), t.turns.map((x) => ({ start: x.start, end: x.end, role: x.role })));
   const chars = lines.reduce((a, l) => a + units(l.t), 0);
-  if (audioSec >= 300 && speech > 0 && chars === 0) return null; // 长课有话段却零字
+  if (speech >= 10 && chars === 0) return null; // 时间线有人说话却零字（含短课）：结果不可用
   if (speech >= 60 && chars < (speech / 60) * MIN_CHARS_PER_SPEECH_MIN) return null;
   return formatLines(lines);
 }

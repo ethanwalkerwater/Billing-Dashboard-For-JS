@@ -24,6 +24,7 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") {
       if (url.includes("attempts=lt.")) return ok((opts.pending ?? []).map((_id) => ({ _id })));
       if (url.includes("notifiedAt=is.null")) return ok([]); // 兜底补发总结私信：没有要补的
+      if (url.includes("diar->dm")) return ok([]); // 兜底私信补发：没有要补的
       return ok(lesson ? [lesson] : []);
     }
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
