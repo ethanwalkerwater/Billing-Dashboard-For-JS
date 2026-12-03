@@ -1276,6 +1276,7 @@ impl Core {
             if a.paused_at.is_none() {
                 a.paused_at = Some(now);
                 a.nudge = Nudge::default();
+                self.shared.pause_n.fetch_add(1, Ordering::Relaxed);
                 self.shared.paused.store(true, Ordering::Relaxed);
                 if let Some(dir) = self.lesson_dir(&a.lesson.id) {
                     if let Err(e) = recorder::update(&dir, |lf| lf.paused_at = Some(now)) {
