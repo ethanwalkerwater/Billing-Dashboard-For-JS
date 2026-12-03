@@ -97,7 +97,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>, mic: String) -> Sender<Msg> {
                 Box::new(move |n, r| drop(otx.send(Msg::SysOpened(n, r)))),
             );
             let now = Instant::now();
-            Rec { app: Some(app), shared, tx: me, mic, stream: None, session: None, preview: false, lvl: (0.0, 0), voiced: 0, mic_paused: false, sys_since_mic: 0.0, gap_frac: 0.0, sys: worker, sys_n: 0, sys_state: SysState::Off, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }.run(rx)
+            Rec { app: Some(app), shared, tx: me, mic, stream: None, session: None, preview: false, lvl: (0.0, 0), voiced: 0, mic_paused: false, sys_since_mic: 0.0, gap_frac: 0.0, gap_written: 0, sys_boost: None, sys: worker, sys_n: 0, sys_state: SysState::Off, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }.run(rx)
         })
         .expect("spawn recorder thread");
     tx
@@ -142,6 +142,10 @@ struct Rec {
     sys_since_mic: f64,
     /// 麦克风断开、又在暂停时补静音，16 kHz 样本数的小数部分
     gap_frac: f64,
+    /// 上一块麦克风之后，电脑声音那路已经替它写了多少 16 kHz 样本：麦克风迟到的一大块和这段重叠的部分不再写第二遍
+    gap_written: usize,
+    /// 老师点了「去设置」：这之前重试都按 15 秒一次（改授权快慢不一，头两分钟勤着点）
+    sys_boost: Option<Instant>,
     /// 开关电脑声音的线程（打开可能卡在授权弹窗上）
     sys: std::sync::mpsc::Sender<sysaudio::Cmd>,
     /// 第几次打开电脑声音：旧的回执、数据、错误（上一节课、上一次打开的）一律不认
@@ -153,7 +157,7 @@ struct Rec {
     sys_at: Option<Instant>,
     /// 最近一次收到电脑声音（macOS 的 tap 安静时也一直回调，5 秒没有 = 断了）
     sys_msg_at: Instant,
-    /// 打开了但一直没声音时已经重开了几次（最多 2 次，刚授权、会议刚开能接上）
+    /// 打开了但一直没声音时已经重开了几次（间隔 1、2、4、5 分钟……，刚授权、会议刚开能接上）
     sys_retries: u32,
     sys_lvl: (f64, usize),
 }
@@ -181,7 +185,8 @@ impl Rec {
                         self.session = None;
                     }
                     let _ = reply.send(r);
-                    (self.sys_since_mic, self.gap_frac, self.mic_paused) = (0.0, 0.0, self.shared.paused.load(Ordering::Relaxed));
+                    (self.sys_since_mic, self.gap_frac, self.gap_written, self.mic_paused) = (0.0, 0.0, 0, self.shared.paused.load(Ordering::Relaxed));
+                    self.sys_boost = None;
                     self.shared.sys_err.lock().unwrap().clear();
                     self.sys_at = None; // 上一节的打开失败不拖累这节开场
                     self.sys_reset();
@@ -233,8 +238,12 @@ impl Rec {
                 }
                 Ok(Msg::SysOpened(n, r)) => self.on_sys_opened(n, r),
                 Ok(Msg::SysRetry) => {
+                    // 老师去系统设置里改授权：接下来 2 分钟每 15 秒试一次（第一次也在 15 秒后，给老师改完的时间）
                     self.sys_retries = 0;
-                    self.sys_at = Instant::now().checked_sub(Duration::from_secs(45)); // 「一直没声音」60 秒、「打不开」30 秒的重试都提前到十几秒后
+                    self.sys_boost = Some(Instant::now() + Duration::from_secs(120));
+                    if self.sys_state != SysState::Opening {
+                        self.sys_at = Some(Instant::now());
+                    }
                 }
                 Ok(Msg::SysProbe) => {
                     if self.session.is_none() && self.sys_state == SysState::Off {
@@ -268,18 +277,23 @@ impl Rec {
             return;
         }
         let since = self.sys_at.map(|t| t.elapsed());
+        let boost = self.sys_boost.is_some_and(|t| Instant::now() < t);
+        let long = |d: Duration| since.is_none_or(|s| s >= if boost { Duration::from_secs(15) } else { d });
         match self.sys_state {
             SysState::Opening => return,
-            SysState::Off if since.is_some_and(|d| d < Duration::from_secs(30)) => return,
+            SysState::Off if !long(Duration::from_secs(30)) => return,
             SysState::Off => {}
             SysState::Open => {
                 let moved = sysaudio::default_output() != self.sys_dev;
-                let long = |d: Duration| since.is_none_or(|s| s >= d);
                 let dead = cfg!(target_os = "macos") && self.sys_msg_at.elapsed() >= Duration::from_secs(5) && long(Duration::from_secs(30));
-                let quiet = self.shared.sys_heard_at.load(Ordering::Relaxed) == 0 && long(Duration::from_secs((60u64 << self.sys_retries.min(3)).min(300)));
+                let heard = self.shared.sys_heard_at.load(Ordering::Relaxed) != 0;
+                let quiet = !heard && long(Duration::from_secs((60u64 << self.sys_retries.min(3)).min(300)));
                 match (moved, dead, quiet) {
                     (true, ..) => self.sys_reset(),
-                    (_, true, _) => {} // tap 断了：重开，但提醒照原来的起点算
+                    // tap 断了：录到过声音的，第一次断时重新开始观察（之后一直断 / 一直没声音照样会提醒）；
+                    // 还没录到过的，提醒照原来的起点算，不往后推
+                    (_, true, _) if heard => self.sys_reset(),
+                    (_, true, _) => {}
                     (_, _, true) => self.sys_retries += 1,
                     _ => return,
                 }
@@ -310,6 +324,7 @@ impl Rec {
 
     /// 重新判断「有没有电脑声音」：开录、换设备、电脑声音断了的时候
     fn sys_reset(&mut self) {
+        self.sys_lvl = (0.0, 0);
         self.shared.sys_heard_at.store(0, Ordering::Relaxed);
         self.shared.sys_last_at.store(0, Ordering::Relaxed);
         self.shared.sys_reset_at.store(crate::engine::now_ms(), Ordering::Relaxed);
@@ -330,11 +345,12 @@ impl Rec {
             s.sys_sq = (s.sys_sq.0 + sq, s.sys_sq.1 + x.len() as u64);
             s.mix.push(x, rate);
         }
-        self.sys_lvl = (self.sys_lvl.0 + sq, self.sys_lvl.1 + x.len());
+        // 「听到过」只算没暂停时的声音：暂停时清掉没凑满的电平窗口，免得暂停时的声音混进恢复后的判断
+        self.sys_lvl = if paused { (0.0, 0) } else { (self.sys_lvl.0 + sq, self.sys_lvl.1 + x.len()) };
         if self.sys_lvl.1 >= (rate / 8) as usize {
             let rms = (self.sys_lvl.0 / self.sys_lvl.1 as f64).sqrt() as f32;
             self.sys_lvl = (0.0, 0);
-            if rms >= HEARD_RMS && !paused {
+            if rms >= HEARD_RMS {
                 let now = crate::engine::now_ms();
                 self.shared.sys_last_at.store(now, Ordering::Relaxed);
                 let _ = self.shared.sys_heard_at.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
@@ -356,6 +372,7 @@ impl Rec {
             s.mix.mix_into(&mut out);
             out
         };
+        self.gap_written += out.len();
         self.write(out, paused);
     }
 
@@ -395,15 +412,23 @@ impl Rec {
                 let _ = app.emit("level", level_of(rms));
             }
         }
-        (self.sys_since_mic, self.gap_frac) = (0.0, 0.0);
+        // 麦克风断了时电脑声音那路已经替它写了 gap_written；这一块（时长 d）如果是迟到的大块，和已写的那段重叠的部分不再写第二遍：
+        // 重叠 = d −（这期间电脑声音走过的时长 − 已替写的）
+        let d = buf.len() * OUT_RATE as usize / rate as usize;
+        let skip = if self.gap_written > 0 { (d + self.gap_written).saturating_sub((self.sys_since_mic * OUT_RATE as f64) as usize) } else { 0 };
+        (self.sys_since_mic, self.gap_frac, self.gap_written) = (0.0, 0.0, 0);
         let Some(s) = self.session.as_mut() else { return };
         s.probe.add(raw, rate, ch);
         if paused != self.mic_paused {
             s.clean.drop_pending(); // 暂停 / 继续的边界：上一块没处理完的尾巴不跨过去
             self.mic_paused = paused;
         }
+        // 暂停时给处理链喂静音（降噪、回声消除、自动增益都有跨帧记忆，暂停时的声音不能带进继续录之后）；电平和「好像开始讲课了」看的是上面的原声
+        let quiet;
+        let input = if paused { quiet = vec![0.0; buf.len()]; &quiet } else { &buf };
         let mut out = Vec::with_capacity(buf.len() * OUT_RATE as usize / rate as usize + 160);
-        s.clean.process(&buf, rate, &mut out);
+        s.clean.process(input, rate, &mut out);
+        out.drain(..skip.min(out.len()));
         if s.sys {
             s.mix.mix_into(&mut out);
         }
@@ -645,7 +670,7 @@ impl Cleaner {
 }
 
 /// 网课的电脑声音排队等麦克风来取：麦克风是时钟，电脑声音处理成 16 kHz 跟着它走，两路相加（软限幅）。
-/// 不够就补静音（Windows 电脑没出声时根本不给数据）；两边时钟慢慢差开攒多了，每次只扔 1 ms 慢慢追平，不会一下切掉学生半句话。
+/// 不够就补静音（Windows 电脑没出声时根本不给数据）；两边时钟慢慢差开攒过 0.2 秒，扔掉超出的部分再多扔 1 ms，一次只扔几毫秒，不会一下切掉学生半句话。
 /// 麦克风断了的空档由 on_sys 用电脑声音推着写，不靠这里扔。
 pub struct SysMix {
     clean: Cleaner,
@@ -1260,7 +1285,7 @@ mod tests {
         let (sys, _) = std::sync::mpsc::channel();
         let now = Instant::now();
         let session = Session { _awake: None, dir: dir.into(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, true), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: true, mix: SysMix::default(), sys_sq: (0.0, 0) };
-        Rec { app: None, shared: Arc::default(), tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, mic_paused: false, sys_since_mic: 0.0, gap_frac: 0.0, sys, sys_n: 1, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
+        Rec { app: None, shared: Arc::default(), tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, mic_paused: false, sys_since_mic: 0.0, gap_frac: 0.0, gap_written: 0, sys_boost: None, sys, sys_n: 1, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
     }
 
     #[test]
@@ -1311,6 +1336,82 @@ mod tests {
         assert_eq!(s.mix.backlog(), 0);
         s.flush_level();
         assert!(s.lv.iter().all(|&l| l == 0), "暂停时采集的声音写进了录音：{:?}", s.lv);
+    }
+
+    #[test]
+    fn late_big_mic_block_is_not_written_twice() {
+        let dir = tmp("lateblock");
+        begin(&dir, &Lesson { id: "recLate".into(), ..Default::default() }, "o", 1, 2).unwrap();
+        for paused in [true, false] {
+            let mut r = test_rec(&dir);
+            // 先到 20 块 10 ms 电脑声音，再到一块覆盖同一段时间的 200 ms 麦克风：成品只该有 200 ms
+            for _ in 0..20 {
+                r.on_sys(&[0.0; 480], 48_000, paused);
+            }
+            r.on_audio(&[0.0; 9600], 48_000, 1, paused);
+            let n = r.session.as_ref().unwrap().samples as i64;
+            assert!((n - 3200).abs() <= 640, "暂停={paused}：200 ms 写成了 {n} 个样本");
+        }
+    }
+
+    #[test]
+    fn paused_computer_audio_never_counts_as_heard() {
+        let dir = tmp("pauseheard");
+        let mut r = test_rec(&dir);
+        // 暂停时 120 ms 有声，继续录后 10 ms 全零：不能算「听到过」
+        for _ in 0..12 {
+            r.on_sys(&[0.1; 480], 48_000, true);
+        }
+        r.on_sys(&[0.0; 480], 48_000, false);
+        for _ in 0..12 {
+            r.on_sys(&[0.0; 480], 48_000, false);
+        }
+        assert_eq!(r.shared.sys_heard_at.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn tap_dying_after_sound_starts_a_new_observation() {
+        let dir = tmp("tapdead");
+        let mut r = test_rec(&dir);
+        r.sys_dev = sysaudio::default_output();
+        r.shared.sys_heard_at.store(123, Ordering::Relaxed);
+        r.sys_msg_at = Instant::now() - Duration::from_secs(6);
+        r.sys_at = Some(Instant::now() - Duration::from_secs(31));
+        r.sync_sys();
+        if cfg!(target_os = "macos") {
+            // 录到过声音后 tap 断了：重开，并重新开始观察（没声音 5 分钟后会提醒）
+            assert!(r.sys_state == SysState::Opening && r.shared.sys_heard_at.load(Ordering::Relaxed) == 0);
+            // 重开后还是没回调：照样重开，但提醒起点不再往后推
+            let reset = r.shared.sys_reset_at.load(Ordering::Relaxed);
+            (r.sys_state, r.sys_msg_at, r.sys_at) = (SysState::Open, Instant::now() - Duration::from_secs(6), Some(Instant::now() - Duration::from_secs(31)));
+            std::thread::sleep(Duration::from_millis(5));
+            r.sync_sys();
+            assert!(r.sys_state == SysState::Opening && r.shared.sys_reset_at.load(Ordering::Relaxed) == reset);
+        }
+    }
+
+    #[test]
+    fn quiet_retries_back_off_and_settings_click_speeds_them_up() {
+        let dir = tmp("backoff");
+        let mut r = test_rec(&dir);
+        r.sys_dev = sysaudio::default_output();
+        let open_after = |r: &mut Rec, secs: u64| {
+            (r.sys_state, r.sys_msg_at, r.sys_at) = (SysState::Open, Instant::now(), Some(Instant::now() - Duration::from_secs(secs)));
+            r.sync_sys();
+            r.sys_state == SysState::Opening
+        };
+        // 一直没声音：1、2、4、5、5 分钟重开
+        for (i, gap) in [60u64, 120, 240, 300, 300].into_iter().enumerate() {
+            assert!(!open_after(&mut r, gap - 5), "第 {i} 次不该这么早重开");
+            assert!(open_after(&mut r, gap), "第 {i} 次该在 {gap} 秒后重开");
+        }
+        // 点了「去设置」：之后 2 分钟每 15 秒试一次
+        r.sys_retries = 0;
+        r.sys_boost = Some(Instant::now() + Duration::from_secs(120));
+        assert!(!open_after(&mut r, 10) && open_after(&mut r, 15));
+        (r.sys_state, r.sys_at) = (SysState::Off, Some(Instant::now() - Duration::from_secs(15)));
+        r.sync_sys();
+        assert!(r.sys_state == SysState::Opening, "打不开的也 15 秒重试");
     }
 
     #[test]
