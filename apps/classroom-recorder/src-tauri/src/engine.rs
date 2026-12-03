@@ -24,6 +24,7 @@ const CAP: i64 = 30 * MIN; // 拖堂最多录到下课后 30 分钟
 const QUIET: i64 = 3 * MIN; // 下课后连续 3 分钟没人说话 → 胶囊问「是否结束」
 const ASK: i64 = MIN; // 问了 1 分钟没人理就停；到上限前也提前 1 分钟倒计时
 const SILENT_WARN: i64 = 2 * MIN;
+const SYS_WARN: i64 = 3 * MIN; // 网课开录 3 分钟还没听到电脑里的声音 → 胶囊提醒（没授权 / 会议不在这台电脑上）
 const ADHOC_MAX: i64 = 180 * MIN; // 随时录制最长 3 小时，忘了关也会停
 pub const NAME_WAIT: i64 = 10 * MIN; // 随时录制结束后 10 分钟没填主题，按默认处理，不让整理卡住
 const PAUSE_NUDGE: i64 = 10 * MIN; // 暂停满 10 分钟提醒一次（胶囊 + 通知）
@@ -87,6 +88,9 @@ pub struct Lesson {
     /// 本机录音不完整的类型：tail / gap（见 recorder::local_note），空 = 没发现问题
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub local_note: String,
+    /// 课表上课地点是「网课」：麦克风之外再录电脑声音（学生从会议软件里传来的声音）；写进 lesson.json，崩溃续录照样录
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub online_class: bool,
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -208,6 +212,8 @@ pub struct Config {
     pub discard_owner: HashMap<String, String>,
     /// 本次登录的随机数（0.1.16 起）：还不知道账号标识时开录的课 owner 先记 `session:<它>`，退出登录即清掉（见 Core::claim_session）
     pub session_nonce: String,
+    /// 课表里第一次出现网课时已经让 macOS 弹过「录制电脑音频」授权
+    pub sys_asked: bool,
 }
 
 pub struct Active {
@@ -221,6 +227,9 @@ pub struct Active {
     /// 已经结束的暂停加起来多久（ms）：「已录」不算暂停
     pub paused_ms: i64,
     pub nudge: Nudge,
+    /// 网课：从什么时候开始等电脑声音；老师点了「知道了」就不再提醒
+    pub sys_since: i64,
+    pub sys_ack: bool,
 }
 
 /// 一次暂停里的提醒：最多两次（满 10 分钟、听到讲课各一次），点了「还在聊」就不再提醒
@@ -449,6 +458,8 @@ struct RecView {
     end_left: i64,
     auto_stop_at: String,
     auto_start_at: String,
+    /// 网课：on = 在录电脑声音；silent = 3 分钟都没听到电脑里的声音（胶囊提醒）；空 = 不是网课
+    sys: &'static str,
 }
 
 struct View {
@@ -636,7 +647,7 @@ impl Core {
         let (seq, started_at) = recorder::begin(&dir, &lesson, &g.owner_now(), now, stop_at_of(&lesson)).map_err(|e| format!("无法保存录音：{e}"))?;
         let stop_at = recorder::read(&dir).map(|lf| lf.stop_at).unwrap_or(stop_at_of(&lesson));
         let (tx, rx) = std::sync::mpsc::channel();
-        let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, reply: tx });
+        let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, sys: lesson.online_class, reply: tx });
         let res = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("麦克风没有响应".into()));
         if let Err(e) = res {
             // 一段都没录到就把目录清掉；已有分段则按已结束处理，交给上传收尾
@@ -660,7 +671,7 @@ impl Core {
         // 崩溃后续录：之前的暂停照样不算进「已录」；崩溃时正暂停着的，接着暂停
         let (paused_ms, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses.iter().map(|(a, b)| b - a).sum(), lf.paused_at)).unwrap_or((0, None));
         self.shared.paused.store(paused_at.is_some(), Ordering::Relaxed);
-        g.active = Some(Active { lesson, started_at, stop_at, confirm: false, mic_since: now, paused_at, paused_ms, nudge: Nudge::default() });
+        g.active = Some(Active { lesson, started_at, stop_at, confirm: false, mic_since: now, paused_at, paused_ms, nudge: Nudge::default(), sys_since: now, sys_ack: false });
         Ok(())
     }
 
@@ -895,7 +906,7 @@ impl Core {
         // 胶囊上的「刚结束 / 正在上传」只给录的那位老师看
         let last_mine = g.last_id.as_ref().is_some_and(|id| g.local_mine(id));
         let uploading = last_mine && g.last_id.as_ref().is_some_and(|id| g.unsent.contains(id));
-        let mut r = RecView { mode: "idle", uploading, lesson_id: None, sec: 0, paused: false, paused_sec: 0, nudge: "", end_left: 0, auto_stop_at: String::new(), auto_start_at: String::new() };
+        let mut r = RecView { mode: "idle", uploading, lesson_id: None, sec: 0, paused: false, paused_sec: 0, nudge: "", end_left: 0, auto_stop_at: String::new(), auto_start_at: String::new(), sys: "" };
         if let Some(a) = &g.active {
             let silent = !self.shared.heard.load(Ordering::Relaxed) && now - a.mic_since >= SILENT_WARN;
             let stop = self.stop_of(a);
@@ -918,6 +929,13 @@ impl Core {
             r.nudge = a.nudge.showing;
             r.end_left = ((stop - now).max(0) + 999) / 1000;
             r.auto_stop_at = hhmm(a.stop_at);
+            r.sys = if !a.lesson.online_class {
+                ""
+            } else if !a.sys_ack && !self.shared.sys_heard.load(Ordering::Relaxed) && now - a.sys_since >= SYS_WARN {
+                "silent"
+            } else {
+                "on"
+            };
         } else if let Some(id) = g.naming_mine() {
             r.mode = "naming";
             r.lesson_id = Some(id.clone());
@@ -966,6 +984,8 @@ impl Core {
                 "savedSegments": saved,
                 "uploading": r.uploading,
                 "online": g.online,
+                "sys": r.sys,
+                "sysErr": if r.sys.is_empty() { String::new() } else { self.shared.sys_err.lock().unwrap().clone() },
             },
             "mics": g.mics,
             "mic": mic,
@@ -1243,6 +1263,13 @@ impl Core {
         }
     }
 
+    /// 网课「没录到电脑里的声音」提醒点了「知道了」：这节课不再提醒
+    pub fn dismiss_sys(&self, g: &mut Inner) {
+        if let Some(a) = g.active.as_mut() {
+            a.sys_ack = true;
+        }
+    }
+
     /// 暂停提醒里点了「还在聊」：这次暂停不再提醒
     pub fn still_chatting(&self, g: &mut Inner) {
         if let Some(a) = g.active.as_mut() {
@@ -1419,6 +1446,12 @@ impl Core {
             }
             let before: HashMap<String, (String, bool)> = g.merged().into_iter().map(|l| (l.id, (l.status, l.summary.is_some()))).collect();
             g.lessons = lessons.into_iter().filter(|l| !g.cfg.hidden.contains_key(&l.id)).collect();
+            // 课表里第一次出现网课：趁没在录，先让 macOS 弹「录制电脑音频」授权，免得上课时才弹、老师顾不上点
+            if cfg!(target_os = "macos") && !g.cfg.sys_asked && g.active.is_none() && g.lessons.iter().any(|l| l.online_class && l.status == "upcoming") {
+                g.cfg.sys_asked = true;
+                self.save_cfg(&g.cfg);
+                let _ = self.rec.send(Msg::SysProbe);
+            }
             for l in g.merged() {
                 // 总结第一次出现时提醒（0.1.16 起总结先于学情，状态可能还是 processing）
                 let (true, Some(summary)) = (before.get(&l.id).is_some_and(|(s, had)| s == "processing" && !had), &l.summary) else { continue };
@@ -1492,6 +1525,18 @@ mod tests {
 
     fn lesson(id: &str, start: i64, mins: i64, status: &str) -> Lesson {
         Lesson { id: id.into(), start_at: start, end_at: start + mins * MIN, status: status.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn online_class_flag_reaches_lesson_and_lesson_json() {
+        // 云端 /lessons 给的是 onlineClass；改名对不上整个功能就悄悄不生效
+        let l: Lesson = serde_json::from_value(serde_json::json!({ "id": "recNet", "startAt": T0, "endAt": T0 + MIN, "status": "upcoming", "onlineClass": true })).unwrap();
+        assert!(l.online_class);
+        let back = serde_json::to_value(&l).unwrap();
+        assert_eq!(back["onlineClass"], true);
+        // 面授课不写这个字段，旧的 lesson.json 没有它也能读
+        let face: Lesson = serde_json::from_value(serde_json::json!({ "id": "recFace", "startAt": T0, "endAt": T0 + MIN, "status": "upcoming" })).unwrap();
+        assert!(!face.online_class && serde_json::to_value(&face).unwrap().get("onlineClass").is_none());
     }
 
     fn rec(owner: &str, l: Lesson) -> LocalRec {

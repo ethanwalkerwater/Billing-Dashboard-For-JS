@@ -131,6 +131,13 @@ function setScene() {
   if (scene === 'voice') { startRec('xiaoyu', 49 * 60); pause('voice', 4 * 60); }
   if (scene === 'long') { startRec('xiaoyu', 49 * 60); pause('long', 10 * 60); }
   if (scene === 'confirm') { startRec('xiaoyu', 49 * 60); s.rec = rec('confirm'); }
+  // 网课：录电脑声音（悬停看说明）；开录 3 分钟没听到电脑里的声音的提醒
+  if (scene === 'onlinepre') { s.lessons = setLesson('xiaoyu', { onlineClass: true, topic: '网课' }); s.rec = { ...s.rec, mode: 'pre' }; }
+  if (scene === 'online' || scene === 'sysmute') {
+    s.lessons = setLesson('xiaoyu', { onlineClass: true, topic: '网课' });
+    startRec('xiaoyu', scene === 'online' ? 12 * 60 : 3 * 60);
+    s.rec = { ...s.rec, sys: scene === 'online' ? 'on' : 'silent' };
+  }
   if (scene === 'adhoc') { startAdhoc(22 * 60 + 14); endAdhoc(); }
   // 随时录制的课也能合并反馈（不限学生）
   if (scene === 'mergeadhoc') {
@@ -175,6 +182,8 @@ const commands: Record<string, (a: Record<string, string & boolean>) => unknown>
   name_adhoc: a => nameAdhoc(a.lessonId, a.topic, a.kind),
   set_fab: a => patch({ fab: a.enabled }),
   keep_recording: () => patch({ rec: rec('recording') }),
+  dismiss_sys: () => patch({ rec: { ...s.rec, sys: 'on' } }),
+  open_sys_settings: () => {},
   switch_mic: a => patch({ mic: a.name, rec: s.rec.mode === 'warn' ? rec('recording') : s.rec }),
   save_summary: a => patch({ lessons: setLesson(a.lessonId, { summary: a.text }) }),
   copy_summary: async a => {

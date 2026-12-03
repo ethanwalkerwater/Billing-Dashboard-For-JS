@@ -1,6 +1,6 @@
 [package]
 name = "classroom-recorder"
-version = "0.1.17"
+version = "0.1.18"
 edition = "2021"
 publish = false
 
@@ -25,6 +25,14 @@ mp3lame-encoder = "0.2"
 sha2 = "0.10"
 keepawake = "0.5"
 sonora = "0.3"
+
+# 网课录电脑声音（Core Audio 全局 tap），版本跟 cpal 已经拉进来的一致
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
 
 [profile.release]
 opt-level = "s"

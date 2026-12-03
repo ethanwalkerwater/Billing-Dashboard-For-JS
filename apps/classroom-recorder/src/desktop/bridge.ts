@@ -27,6 +27,8 @@ export interface Lesson {
   localSec?: number;
   /** 本机录音不完整：tail = 最后一段没写成；gap = 中间有中断 */
   localNote?: '' | 'tail' | 'gap' | 'bad';
+  /** 课表上课地点是「网课」：麦克风之外再录电脑声音 */
+  onlineClass?: boolean;
 }
 /** 还差几分钟没传到云端（向上取整） */
 export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) - (l?.cloudSec ?? 0)) / 60);
@@ -42,6 +44,8 @@ export interface AppState {
     paused: boolean; pausedSec: number; nudge: '' | 'long' | 'voice';
     /** 上课时每 5 分钟传一块、下课后补传最后一块；uploading = 刚结束的那节还在上传 */
     savedSegments: number; uploading: boolean; online: boolean;
+    /** 网课：on = 在录电脑声音；silent = 开录 3 分钟都没听到电脑里的声音；sysErr = 打不开的原因（系统太旧等） */
+    sys?: '' | 'on' | 'silent'; sysErr?: string;
   };
   mics: string[]; mic: string;
   autostart: boolean;

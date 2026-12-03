@@ -127,6 +127,8 @@ interface AppState {
     savedSegments: number;
     uploading: boolean;
     online: boolean;
+    sys: "" | "on" | "silent";             // 网课（0.1.18）：on = 在录电脑声音；silent = 开录 3 分钟没听到电脑里的声音（胶囊提醒，「知道了」后回 on）
+    sysErr: string;                        // 网课：电脑声音打不开的原因（系统太旧等）
   };
   mics: string[]; mic: string;             // 当前麦克风
   autostart: boolean;
@@ -135,6 +137,8 @@ interface AppState {
   selectedLessonId: string | null;         // 托盘/通知「查看」时让主窗口选中
 }
 // Lesson（0.1.16 起多的字段）：phase（云端整理到哪一步）、recorded（云端有当前老师的录课记录）、localSec / localNote（本机能回听多少秒、哪里不完整）
+// Lesson（0.1.18）：onlineClass = 课表上课地点是「网课」，麦克风之外再录电脑声音
+// Commands（0.1.18）：dismiss_sys（网课提醒「知道了」）、open_sys_settings（macOS 打开「录屏与系统录音」设置）
 ```
 
 Commands（`invoke(name, args)`）：

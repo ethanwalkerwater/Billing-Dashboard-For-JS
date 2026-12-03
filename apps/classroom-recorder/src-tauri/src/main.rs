@@ -3,6 +3,7 @@
 mod cloud;
 mod engine;
 mod recorder;
+mod sysaudio;
 mod update;
 
 use engine::Core;
@@ -123,6 +124,19 @@ async fn cancel_stop(core: St<'_>) -> R {
 async fn pause_recording(core: St<'_>) -> R {
     core.with_active(|c, g, now| c.pause(g, now));
     Ok(())
+}
+
+/// 网课「没录到电脑里的声音」提醒点了「知道了」
+#[tauri::command]
+async fn dismiss_sys(core: St<'_>) -> R {
+    core.with_active(|c, g, _| c.dismiss_sys(g));
+    Ok(())
+}
+
+/// 网课提醒里的「去设置」：打开 macOS「隐私与安全性 → 录屏与系统录音」，老师在那里打开菁仕课堂
+#[tauri::command]
+async fn open_sys_settings(app: AppHandle) -> R {
+    app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", None::<&str>).map_err(|e| e.to_string())
 }
 
 /// 暂停提醒里点了「还在聊」
@@ -448,6 +462,8 @@ fn main() {
             pause_recording,
             cancel_stop,
             still_chatting,
+            dismiss_sys,
+            open_sys_settings,
             merge_lessons,
             end_recording,
             keep_recording,

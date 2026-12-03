@@ -104,6 +104,8 @@ export interface Lesson {
   phase?: LessonPhase;
   /** 云端有这位老师这节课的录课记录（0.1.16 起）：App 只凭它放行升级前录的、没有归属的本机录音（排在课表上不算） */
   recorded?: boolean;
+  /** 课表上课地点是「网课」（0.1.18 起）：App 麦克风之外再录电脑声音（学生从会议软件里传来的声音）；面授课不录 */
+  onlineClass?: boolean;
 }
 
 /** transcribing = 还没有总结；report = 总结已出、学情在做；report-failed = 学情终局失败、总结可用；little = 识别过但内容太少（empty） */
@@ -186,7 +188,7 @@ export interface LessonDoc {
    * pauses 是录制中暂停的时段；audio 是整段直传的清单，此时 segments 为空。
    * parts 是分块清单：有它就按块拼（audio 这时是整节的校验值，拼完核对）；没有就是整段直传。
    */
-  finish?: { startedAt: string; endedAt: string; segments: FinishSegment[]; pauses?: Array<{ start: string; end: string }>; audio?: { sha256: string; bytes: number }; parts?: FinishPart[]; mic?: { name: string; os: string; rate: number; chDb: number[]; corr?: number } };
+  finish?: { startedAt: string; endedAt: string; segments: FinishSegment[]; pauses?: Array<{ start: string; end: string }>; audio?: { sha256: string; bytes: number }; parts?: FinishPart[]; mic?: { name: string; os: string; rate: number; chDb: number[]; corr?: number; sysDb?: number; sysErr?: string } };
   mergedFileId?: string;
   asrTaskId?: number | null;
   transcript?: string;
@@ -378,6 +380,9 @@ export function mergedLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
   return lesson;
 }
 
+/** 课表「上课地点」只有 文定 / 滨江 / 杨浦 / 徐滨 / 网课 / 空，教务给网课统一填「网课」；空着的按面授 */
+export const isOnlineClass = (location: string) => location.trim() === "网课";
+
 export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, reportBaseUrl: string): Lesson {
   const status = lessonStatus(schedule, doc);
   const lesson: Lesson = {
@@ -393,6 +398,7 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     copied: Boolean(doc?.copied),
     student: schedule.student,
   };
+  if (isOnlineClass(schedule.location)) lesson.onlineClass = true;
   if (doc) {
     const summary = earlySummary(doc, status);
     if (summary !== undefined) lesson.summary = summary;

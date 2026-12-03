@@ -513,6 +513,9 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
     name: String(m.name ?? "").slice(0, 80), os: String(m.os ?? "").slice(0, 16), rate: Number(m.rate) || 0,
     chDb: (Array.isArray(m.chDb) ? m.chDb : []).slice(0, 16).map(Number).filter(Number.isFinite),
     ...(Number.isFinite(m.corr) ? { corr: m.corr } : {}),
+    // 网课（0.1.18 起）：电脑声音平均音量，-120 = 一直没声音（没授权 / 会议不在这台电脑上）；打不开的原因
+    ...(Number.isFinite(m.sysDb) ? { sysDb: m.sysDb } : {}),
+    ...(m.sysErr ? { sysErr: String(m.sysErr).slice(0, 80) } : {}),
   };
   const finish = {
     startedAt: String(body.startedAt), endedAt: String(body.endedAt),
