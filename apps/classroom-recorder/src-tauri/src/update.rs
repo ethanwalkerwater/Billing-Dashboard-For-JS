@@ -68,6 +68,9 @@ pub fn install(core: &Arc<Core>) -> Result<(), String> {
         if g.active.is_some() || g.naming.is_some() {
             return Err("正在录制，录完再更新".into());
         }
+        if crate::diar::busy(now_ms()) {
+            return Err("刚下课，正在整理这节课的录音（约 1 分钟），稍后再更新".into());
+        }
     }
     let (update, bytes) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or("没有待安装的新版本")?;
     if let Err(err) = update.install(bytes) {

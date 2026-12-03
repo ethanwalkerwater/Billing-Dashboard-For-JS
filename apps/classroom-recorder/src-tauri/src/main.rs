@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cloud;
+mod diar;
 mod engine;
 mod recorder;
 mod sysaudio;
@@ -331,6 +332,7 @@ fn show_main(app: &AppHandle) {
             core.request_status();
         }
         update::on_open(core.inner());
+        diar::maybe_download(core.inner());
     }
 }
 
@@ -534,6 +536,14 @@ fn main() {
             });
             tauri::async_runtime::spawn(cloud::fetch_loop(core.clone()));
             tauri::async_runtime::spawn(update::on_start(core.clone()));
+            // 本机分人模型包：启动 1 分钟后补下一次（功能关着时什么都不做）；之后只在打开主窗口、一节课传完时再试
+            if diar::enabled() {
+                let c = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    diar::maybe_download(&c);
+                });
+            }
             tauri::async_runtime::spawn(cloud::fetch_teacher_id(core.clone()));
             tauri::async_runtime::spawn(cloud::upload_loop(core));
             Ok(())

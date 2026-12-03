@@ -31,7 +31,8 @@ const VOICE_RMS: f32 = 0.01;
 
 pub enum Msg {
     /// sys = 网课：麦克风之外再录电脑声音（失败不影响录麦克风）
-    Start { dir: PathBuf, seq: u32, sys: bool, reply: Sender<Result<(), String>> },
+    /// diar = 本机分人的段缓冲（面对面课、模型包就绪时才有，见 diar.rs）
+    Start { dir: PathBuf, seq: u32, sys: bool, diar: Option<crate::diar::Feed>, reply: Sender<Result<(), String>> },
     /// 回执：最后一段写盘成功（或本来就没剩下没写的）为 true
     Stop { reply: Sender<bool> },
     Mic(String),
@@ -160,6 +161,8 @@ struct Session {
     sys_sq: (f64, u64),
     /// 编码器收到过样本（跨切段保留）：一个样本都没录的会话停录时不刷，免得刷出一段空 MP3 被当成录音上传
     fed: bool,
+    /// 本机分人的段缓冲：和 mp3 同生同灭，add_segment 成功才交出去
+    diar: Option<crate::diar::Feed>,
 }
 
 struct Rec {
@@ -215,9 +218,15 @@ impl Rec {
         let mut tick = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Msg::Start { dir, seq, sys, reply }) => {
+                Ok(Msg::Start { dir, seq, sys, diar, reply }) => {
                     let awake = keepawake::Builder::default().idle(true).reason("正在录制课堂").app_name("菁仕课堂").app_reverse_domain("asia.jsjy.classroom").create();
-                    let r = new_encoder().map(|enc| Session { _awake: awake.ok(), dir, seq, enc, mp3: Vec::new(), samples: 0, clean: Cleaner::with(true, sys), probe: Probe::default(), lv: Vec::new(), peak: (0.0, 0), sys, mix: SysMix::default(), sys_sq: (0.0, 0), fed: false });
+                    // 网课不跑分人（断麦替写不经过主处理链，响度对不上样本）
+                    let diar = diar.filter(|_| !sys);
+                    let mut clean = Cleaner::with(true, sys);
+                    if diar.is_some() {
+                        clean.loud = Some(Vec::new());
+                    }
+                    let r = new_encoder().map(|enc| Session { _awake: awake.ok(), dir, seq, enc, mp3: Vec::new(), samples: 0, clean, probe: Probe::default(), lv: Vec::new(), peak: (0.0, 0), sys, mix: SysMix::default(), sys_sq: (0.0, 0), fed: false, diar });
                     let r = r.and_then(|s| {
                         self.session = Some(s);
                         self.sync_stream()
@@ -255,7 +264,10 @@ impl Rec {
                             saved = self.cut(&mut s);
                         }
                         saved &= flushed; // 最后刷编码器失败也算尾段没写全，回执如实报
-
+                        // 本机分人：已落盘的段都交过了（尾段没写成就以最后成功落盘的段收尾），通知 worker 收尾
+                        if let Some(d) = s.diar.take() {
+                            d.end();
+                        }
                     }
                     let _ = self.sync_stream();
                     self.sync_sys();
@@ -526,6 +538,9 @@ impl Rec {
         if paused {
             out.fill(0.0);
         }
+        if let (Some(d), Some(loud)) = (s.diar.as_mut(), s.clean.loud.as_mut()) {
+            d.push(&out, loud, paused);
+        }
         s.measure(&out);
         s.fed |= !out.is_empty();
         s.mp3.reserve(out.len() * 5 / 4 + 7200);
@@ -556,6 +571,9 @@ impl Rec {
         }
         match add_segment(&s.dir, s.seq, &bytes, mic, &s.lv) {
             Ok(()) => {
+                if let Some(d) = s.diar.as_mut() {
+                    d.saved(s.seq, bytes.len());
+                }
                 s.seq += 1;
                 s.lv.clear();
                 self.shared.kick_upload.notify_one();
@@ -565,6 +583,9 @@ impl Rec {
             Err(e) => {
                 eprintln!("[recorder] save segment {}: {e}", s.seq);
                 s.mp3 = bytes;
+                if let Some(d) = s.diar.as_mut() {
+                    d.unsaved();
+                }
                 false
             }
         }
@@ -675,6 +696,8 @@ pub struct Cleaner {
     /// 网课回声消除的参考：电脑正在放的声音
     render: Frames,
     rout: Vec<f32>,
+    /// 本机分人的响度：Some 时每个 APM 输入帧（10 ms，处理前原声）记一个线性均方能量，与 10 ms 输出帧一一对应；None = 不算
+    pub loud: Option<Vec<f32>>,
 }
 
 /// 把任意大小的块攒成 APM 要的 10 ms 一帧。
@@ -715,7 +738,7 @@ impl Cleaner {
             ..Default::default()
         };
         let apm = AudioProcessing::builder().config(config).capture_config(StreamConfig::new(OUT_RATE, 1)).render_config(StreamConfig::new(OUT_RATE, 1)).build();
-        Self { apm, cap: Frames::default(), render: Frames::default(), rout: Vec::new() }
+        Self { apm, cap: Frames::default(), render: Frames::default(), rout: Vec::new(), loud: None }
     }
 
     /// 单声道 `rate` Hz 进，处理好的 16 kHz 出（追加到 out）；不满 10 ms 的尾巴留到下一次。
@@ -725,6 +748,9 @@ impl Cleaner {
         let m = out_cfg.num_frames();
         let mut done = 0;
         while self.cap.pend.len() - done >= n {
+            if let Some(l) = self.loud.as_mut() {
+                l.push(self.cap.pend[done..done + n].iter().map(|x| x * x).sum::<f32>() / n as f32);
+            }
             let at = out.len();
             out.resize(at + m, 0.0);
             if let Err(e) = self.apm.process_capture_f32_with_config(&[&self.cap.pend[done..done + n]], &in_cfg, &out_cfg, &mut [&mut out[at..]]) {
@@ -966,6 +992,9 @@ pub struct LessonFile {
     pub owner: String,
     /// 停录时最后一段没能写进硬盘（0.1.16 起）
     pub tail_lost: bool,
+    /// 本机分人（见 diar.rs）；功能关着时没有，不写进文件
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diar: Option<crate::diar::Diar>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1072,6 +1101,21 @@ pub fn update<R>(dir: &Path, f: impl FnOnce(&mut LessonFile) -> R) -> std::io::R
     std::fs::create_dir_all(dir)?;
     write_atomic(&dir.join("lesson.json"), &serde_json::to_vec_pretty(&lf)?)?;
     Ok(r)
+}
+
+/// 只改已有的 lesson.json，内容没变不写（课程目录已删不建回来，不碰 mtime）；返回 None = 没有这个文件
+pub fn update_if_exists<R>(dir: &Path, f: impl FnOnce(&mut LessonFile) -> R) -> std::io::Result<Option<R>> {
+    let _g = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    if !dir.join("lesson.json").exists() {
+        return Ok(None);
+    }
+    let mut lf = read(dir)?;
+    let before = lf.clone();
+    let r = f(&mut lf);
+    if lf != before {
+        write_atomic(&dir.join("lesson.json"), &serde_json::to_vec_pretty(&lf)?)?;
+    }
+    Ok(Some(r))
 }
 
 /// 本机回放：按序号拼接**校验通过**的分段（坏段、丢了的段跳过，上传仍走 `concat` 的严格校验）。
@@ -1390,7 +1434,7 @@ mod tests {
         let (tx, _) = std::sync::mpsc::channel();
         let (sys, _) = std::sync::mpsc::channel();
         let now = Instant::now();
-        let session = Session { _awake: None, dir: dir.into(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, true), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: true, mix: SysMix::default(), sys_sq: (0.0, 0), fed: false };
+        let session = Session { _awake: None, dir: dir.into(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, true), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: true, mix: SysMix::default(), sys_sq: (0.0, 0), fed: false, diar: None };
         let shared = Arc::new(Shared::default());
         *shared.pauses.lock().unwrap() = vec![(0, 10_000)];
         Rec { app: None, shared, tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, mic_gen: 0, mic_silent: false, mic_down: false, fill_until: 0.0, gap_frac: 0.0, sys_boost: None, sys, sys_n: 1, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
@@ -1403,6 +1447,52 @@ mod tests {
     /// 从 t0（ms）起第 i 块 10 ms 的采集区间
     fn at(t0: i64, i: i64, ms: i64) -> Span {
         (t0 + i * ms, t0 + (i + 1) * ms)
+    }
+
+    /// 本机分人取音：写进 MP3 的同一批样本（暂停已置零）+ 每 10 ms 一个处理前响度（暂停 NaN），add_segment 成功才交；
+    /// 写盘失败的那段并进下一段，序号是写上的那段
+    #[test]
+    fn diar_tap_follows_written_segments() {
+        let dir = tmp("diartap");
+        let pending = |dir: &Path| update(dir, |lf| lf.diar = Some(crate::diar::Diar { state: "pending".into(), rid: "r".into(), ..Default::default() })).unwrap();
+        begin(&dir, &Lesson { id: "recTap".into(), ..Default::default() }, "o", 1, 2).unwrap();
+        pending(&dir);
+        let mut r = test_rec(&dir);
+        let (feed, rx) = crate::diar::test_feed(&dir, "r");
+        {
+            let s = r.session.as_mut().unwrap();
+            (s.sys, s.clean, s.diar) = (false, Cleaner::with(true, false), Some(feed));
+            s.clean.loud = Some(Vec::new());
+        }
+        // test_rec 的暂停是 0–10 秒：先 1 秒采在暂停里，再 30 秒在录（48 kHz，10 ms 一块）
+        for i in 0..100 {
+            r.on_audio(&tone(480), 48_000, 1, at(0, i, 10));
+        }
+        for i in 0..3000 {
+            r.on_audio(&tone(480), 48_000, 1, at(20_000, i, 10));
+        }
+        let s = rx.try_recv().expect("满 30 秒切段后交给 worker");
+        let lf = read(&dir).unwrap();
+        assert_eq!((s.seq, s.mp3_bytes as u64), (1, lf.segments[0].bytes));
+        assert_eq!(s.pcm.len(), SEGMENT_SAMPLES);
+        assert_eq!(s.pcm.len(), s.loud.len() * 160, "10 ms 一个响度");
+        assert!(s.loud[..100].iter().all(|x| x.is_nan()) && s.loud[100..].iter().all(|x| x.is_finite() && *x > 0.0));
+        assert!(s.pcm[..100 * 160].iter().all(|&x| x == 0) && s.pcm[100 * 160..].iter().any(|&x| x != 0));
+        assert!(rx.try_recv().is_err(), "剩下的 1 秒还在缓冲里");
+        // 第 2 段写盘失败：不交，并进第 3 段
+        std::fs::remove_dir_all(&dir).unwrap();
+        for i in 3000..6000 {
+            r.on_audio(&tone(480), 48_000, 1, at(20_000, i, 10));
+        }
+        assert!(rx.try_recv().is_err());
+        begin(&dir, &Lesson { id: "recTap".into(), ..Default::default() }, "o", 1, 2).unwrap();
+        pending(&dir);
+        for i in 6000..9000 {
+            r.on_audio(&tone(480), 48_000, 1, at(20_000, i, 10));
+        }
+        let s = rx.try_recv().expect("写上了就连同上一段一起交");
+        assert_eq!((s.seq, s.pcm.len(), s.loud.len()), (2, 2 * SEGMENT_SAMPLES, 2 * SEGMENT_SAMPLES / 160));
+        assert_eq!(read(&dir).unwrap().diar.unwrap().state, "pending");
     }
 
     #[test]
@@ -1811,7 +1901,7 @@ mod tests {
 
     #[test]
     fn levels_follow_written_samples_and_pause_is_zero() {
-        let mut s = Session { _awake: None, dir: PathBuf::new(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, false), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: false, mix: SysMix::default(), sys_sq: (0.0, 0), fed: false };
+        let mut s = Session { _awake: None, dir: PathBuf::new(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, false), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: false, mix: SysMix::default(), sys_sq: (0.0, 0), fed: false, diar: None };
         let rate = OUT_RATE as usize;
         s.measure(&vec![0.1; rate + rate / 2]); // 1.5 秒有声
         s.measure(&vec![0.0; rate]); // 暂停写进去的静音

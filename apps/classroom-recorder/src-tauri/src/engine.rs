@@ -680,8 +680,10 @@ impl Core {
         let paused_ms = pauses.iter().map(|(a, b)| b - a).sum();
         *self.shared.pauses.lock().unwrap() = pauses.iter().copied().chain(paused_at.map(|p| (p, i64::MAX))).collect();
         self.shared.paused.store(paused_at.is_some(), Ordering::Relaxed);
+        // 本机分人：定下这节的状态（功能关着时什么都不做）；续录 = 已有分段
+        let diar = crate::diar::start(&self.dir, &dir, &lesson, seq == 1, self.shared.clone());
         let (tx, rx) = std::sync::mpsc::channel();
-        let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, sys: lesson.online_class, reply: tx });
+        let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, sys: lesson.online_class, diar, reply: tx });
         let res = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("麦克风没有响应".into()));
         if let Err(e) = res {
             // 一段都没录到就把目录清掉；已有分段则按已结束处理，交给上传收尾
@@ -730,6 +732,9 @@ impl Core {
                 }
                 lf.ended_at = Some(now);
                 lf.tail_lost = !saved;
+                if let Some(d) = lf.diar.as_mut().filter(|d| d.state == "pending") {
+                    d.deadline = now + crate::diar::WAIT; // 分人收尾截止：到点还没结果就不等了
+                }
                 LocalRec::of(lf)
             }) {
                 Ok(Some(r)) => {
@@ -1227,6 +1232,7 @@ impl Core {
             // 要不要通知云端放弃：合并反馈、我的本机录音、或云端（按当前老师查的）显示还在处理。别人的录音只隐藏，不替他放弃
             let cloud = is_merged(id) || mine || g.merged().iter().any(|l| l.id == id && matches!(l.status.as_str(), "recording" | "processing"));
             if mine {
+                crate::diar::kill(id, None); // 还在收尾的分人进程别再往删掉的目录里写
                 std::fs::remove_dir_all(&dir).map_err(|e| format!("删除本机录音失败：{e}"))?;
             }
             if mine || !dir.exists() {
@@ -1948,6 +1954,7 @@ mod tests {
             mic: None,
             owner: String::new(),
             tail_lost: false,
+            diar: None,
         };
         assert_eq!(recorder::read(&dir).unwrap(), want);
         // 损坏的 lesson.json 不能被当成空记录覆盖
