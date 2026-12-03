@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildLines, collapseRepeats, segmentZh, turns, units, type Word } from "../src/server/transcript-cleanup.ts";
+import { buildLines, collapseRepeats, segmentZh, turns, units, type Word } from "../src/server/transcript-cleanup";
 
 const W = (spec: [string, number, number][]): Word[] => spec.map(([text, start, end]) => ({ text, start, end }));
 const T = (start: number, end: number, role: string) => ({ start, end, role });

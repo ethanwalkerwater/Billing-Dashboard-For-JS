@@ -1,4 +1,5 @@
 import { reminderText } from "../lesson-reminder";
+import type { DiarState } from "./local-diar";
 /**
  * 菁仕课堂云端的纯逻辑（不碰飞书 / 数据库 / 腾讯云），云函数 classroom-api 负责 IO。
  * 课表字段名与 jingshi-vocal、取消课程模块一致；「老师课程ID」公式 = [请假前缀｜]HH:MM-HH:MM｜学生｜课程类型｜授课类型。
@@ -191,6 +192,8 @@ export interface LessonDoc {
   finish?: { startedAt: string; endedAt: string; segments: FinishSegment[]; pauses?: Array<{ start: string; end: string }>; audio?: { sha256: string; bytes: number }; parts?: FinishPart[]; mic?: { name: string; os: string; rate: number; chDb: number[]; corr?: number; sysDb?: number; sysErr?: string } };
   mergedFileId?: string;
   asrTaskId?: number | null;
+  /** 本机分人 + 阶跃转写（内测）的状态；null / 缺 = 老流程 */
+  diar?: DiarState | null;
   transcript?: string;
   /** 后台第一次改转写前的机器原文 */
   rawTranscript?: string | null;
