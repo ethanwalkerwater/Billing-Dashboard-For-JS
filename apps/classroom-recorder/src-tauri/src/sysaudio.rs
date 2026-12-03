@@ -1,5 +1,5 @@
 //! 网课录「电脑声音」：学生从会议软件里传过来的声音。只给课表上课地点是「网课」的课开，面授课不碰。
-//! - macOS 14.2+：Core Audio 全局 tap（所有程序、所有输出设备的声音）；默认输出设备或采样率变了由录音线程重开；
+//! - macOS 14.2+：Core Audio 全局 tap（所有程序、所有输出设备的声音）；默认输出设备或采样率变了、5 秒没回调由录音线程重开；
 //!   第一次会弹「录制电脑音频」授权（Info.plist 的 NSAudioCaptureUsageDescription），拒绝了只会录到静音。
 //!   不用 cpal 0.17 的 macOS loopback：它的 tap 不自动启动（只录到静音），输出设备带麦克风（耳机）时还会打开耳机麦克风。
 //! - Windows：cpal 的 WASAPI loopback 录系统默认输出设备；电脑没出声时不给数据（混音那边补静音），换默认设备要重开。
@@ -9,7 +9,56 @@
 pub type Sink = Box<dyn FnMut(&[f32], u32) + Send>;
 pub type OnError = Box<dyn FnMut(String) + Send>;
 
-pub use imp::{default_output, open, SysAudio};
+pub use imp::{default_output, open, supported, SysAudio};
+
+pub enum Cmd {
+    /// 关掉旧的再打开（换设备、重开都走它）
+    Open,
+    Close,
+    /// 开一下再关，让 macOS 弹「录制电脑音频」授权
+    Probe,
+}
+
+/// 电脑声音的开关放在自己的线程里：打开可能慢（第一次会等授权弹窗），不能卡住录麦克风的线程。
+/// Windows 的 cpal::Stream 不能跨线程，所以打开和关掉都在这条线程上。
+/// make 每次打开时给出新的回调；report 报打开结果：Ok(默认输出设备) / Err(原因)。
+pub fn worker(make: Box<dyn Fn() -> (Sink, OnError) + Send>, report: Box<dyn Fn(Result<String, String>) + Send>) -> std::sync::mpsc::Sender<Cmd> {
+    let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
+    std::thread::Builder::new()
+        .name("sysaudio".into())
+        .spawn(move || {
+            let mut cur: Option<SysAudio> = None;
+            for cmd in rx {
+                cur = None;
+                match cmd {
+                    Cmd::Close => {}
+                    Cmd::Open => {
+                        let (sink, on_error) = make();
+                        match open(sink, on_error) {
+                            Ok(a) => {
+                                cur = Some(a);
+                                report(Ok(default_output()));
+                            }
+                            Err(e) => report(Err(e)),
+                        }
+                    }
+                    Cmd::Probe => {
+                        if let Ok(a) = open(Box::new(|_, _| {}), Box::new(|_| {})) {
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                            drop(a);
+                        }
+                    }
+                }
+            }
+            drop(cur);
+        })
+        .expect("spawn sysaudio thread");
+    tx
+}
+
+/// 打不开的原因里只有这一条要原样告诉老师（胶囊按它改文案）
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const OLD_OS: &str = "系统版本低于 macOS 14.2，录不了电脑声音";
 
 /// 多声道（交错）→ 单声道（Windows 用；macOS 在回调里直接按缓冲混）
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -32,9 +81,9 @@ mod imp {
         AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription, kAudioDevicePropertyNominalSampleRate,
         kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectSystemObject,
     };
-    use objc2_core_audio_types::{kAudioFormatFlagIsFloat, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp};
+    use objc2_core_audio_types::{kAudioFormatFlagIsFloat, AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp};
     use objc2_core_foundation::CFDictionary;
-    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSOperatingSystemVersion, NSProcessInfo, NSString};
     use std::ffi::{c_void, CStr};
     use std::mem::MaybeUninit;
     use std::ptr::NonNull;
@@ -52,8 +101,14 @@ mod imp {
         ctx: *mut Ctx,
     }
 
-    // 只在录音线程里创建和释放；Core Audio 的对象编号可跨线程用
+    // 在 worker 线程里创建和释放；Core Audio 的对象编号可跨线程用
     unsafe impl Send for SysAudio {}
+
+    /// macOS 14.2 起才有进程 tap（AudioHardwareCreateProcessTap）。CATapDescription 类 macOS 12 就有，不能拿它判断；
+    /// CoreAudio 是弱链接，老系统上不拦住就会调到空函数指针崩掉
+    pub fn supported() -> bool {
+        NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: 14, minorVersion: 2, patchVersion: 0 })
+    }
 
     /// 默认输出设备和它的采样率：全局 tap 跟着所有输出设备走，但 tap 的采样率开的时候就定了，
     /// 换设备或采样率变了（蓝牙耳机被会议软件切到通话模式）录音线程按它重开，免得按旧采样率处理、声音变调
@@ -89,9 +144,8 @@ mod imp {
     }
 
     pub fn open(sink: Sink, _on_error: OnError) -> Result<SysAudio, String> {
-        // CATapDescription 和 AudioHardwareCreateProcessTap 都是 macOS 14.2 才有（CoreAudio 弱链接，老系统上这里拦住）
-        if AnyClass::get(c"CATapDescription").is_none() {
-            return Err("系统版本低于 macOS 14.2，录不了电脑声音".into());
+        if !supported() || AnyClass::get(c"CATapDescription").is_none() {
+            return Err(super::OLD_OS.into());
         }
         let mut me = SysAudio { tap: 0, agg: 0, proc_id: None, ctx: std::ptr::null_mut() };
         unsafe {
@@ -149,8 +203,9 @@ mod imp {
         ctx: *mut c_void,
     ) -> i32 {
         let ctx = &mut *(ctx as *mut Ctx);
-        let list = input.as_ref();
-        let bufs = std::slice::from_raw_parts(list.mBuffers.as_ptr(), list.mNumberBuffers as usize);
+        // 缓冲个数是可变的，结构体里只声明了一个：从裸指针取，别从 &AudioBufferList 越界借
+        let list = input.as_ptr();
+        let bufs = std::slice::from_raw_parts(std::ptr::addr_of!((*list).mBuffers) as *const AudioBuffer, (*list).mNumberBuffers as usize);
         // 交错（一个缓冲多声道）和非交错（每声道一个缓冲）都按「所有声道取平均」混成单声道
         let chans: usize = bufs.iter().map(|b| b.mNumberChannels.max(1) as usize).sum();
         let Some(first) = bufs.first() else { return 0 };
@@ -207,10 +262,14 @@ mod imp {
         _stream: cpal::Stream,
     }
 
-    /// 系统默认输出设备名和采样率：录音线程每 2 秒比一次，变了就重开（cpal 0.17 不会自己跟过去）
+    pub fn supported() -> bool {
+        true
+    }
+
+    /// 系统默认输出设备（端点 ID，同名设备也分得开）和采样率：录音线程每 2 秒比一次，变了就重开（cpal 0.17 不会自己跟过去）
     pub fn default_output() -> String {
         let Some(d) = cpal::default_host().default_output_device() else { return String::new() };
-        format!("{}@{}", d.name().unwrap_or_default(), d.default_output_config().map(|c| c.sample_rate()).unwrap_or_default())
+        format!("{}@{}", d.id().map(|i| i.to_string()).unwrap_or_default(), d.default_output_config().map(|c| c.sample_rate()).unwrap_or_default())
     }
 
     pub fn open(sink: Sink, on_error: OnError) -> Result<SysAudio, String> {

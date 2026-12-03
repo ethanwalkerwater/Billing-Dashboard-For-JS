@@ -127,11 +127,12 @@ interface AppState {
     savedSegments: number;
     uploading: boolean;
     online: boolean;
-    sys: "" | "on" | "silent";             // 网课（0.1.18）：on = 在录电脑声音；silent = 开录 3 分钟没听到电脑里的声音（胶囊提醒，「知道了」后回 on）
+    sys: "" | "on" | "wait" | "warn" | "miss"; // 网课（0.1.18）：on = 听到过电脑声音；wait = 还没听到先等；warn = 胶囊提醒（打不开马上、没声音开课 5 分钟后）；miss = 提醒后点了「知道了」
     sysErr: string;                        // 网课：电脑声音打不开的原因（系统太旧等）
   };
   mics: string[]; mic: string;             // 当前麦克风
   autostart: boolean;
+  sysOk: boolean;                          // 0.1.18：这台电脑能录电脑声音（macOS 14.2 以下不能）
   fab: boolean;                            // 设置里「悬浮录制按钮」开着
   toast: { lessonId: string; title: string; body: string; kind?: "pause" } | null; // pause = 暂停满 10 分钟的提醒
   selectedLessonId: string | null;         // 托盘/通知「查看」时让主窗口选中

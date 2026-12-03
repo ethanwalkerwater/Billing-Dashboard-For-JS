@@ -24,7 +24,7 @@ const CAP: i64 = 30 * MIN; // 拖堂最多录到下课后 30 分钟
 const QUIET: i64 = 3 * MIN; // 下课后连续 3 分钟没人说话 → 胶囊问「是否结束」
 const ASK: i64 = MIN; // 问了 1 分钟没人理就停；到上限前也提前 1 分钟倒计时
 const SILENT_WARN: i64 = 2 * MIN;
-const SYS_WARN: i64 = 3 * MIN; // 网课开录 3 分钟还没听到电脑里的声音 → 胶囊提醒（没授权 / 会议不在这台电脑上）
+const SYS_WARN: i64 = 5 * MIN; // 网课上课 5 分钟（从开课和上次重新判断取晚的算，不含暂停）还没听到电脑里的声音 → 胶囊提醒
 const ADHOC_MAX: i64 = 180 * MIN; // 随时录制最长 3 小时，忘了关也会停
 pub const NAME_WAIT: i64 = 10 * MIN; // 随时录制结束后 10 分钟没填主题，按默认处理，不让整理卡住
 const PAUSE_NUDGE: i64 = 10 * MIN; // 暂停满 10 分钟提醒一次（胶囊 + 通知）
@@ -114,6 +114,28 @@ fn stop_at_of(l: &Lesson) -> i64 {
     } else {
         l.end_at + CAP
     }
+}
+
+pub struct SysAt {
+    /// 上次重新判断后第一次听到电脑声音，0 = 还没有
+    pub heard: i64,
+    /// 上次重新判断（开录、换设备、电脑声音断了）
+    pub reset: i64,
+    /// 老师点「知道了」，0 = 没点
+    pub ack: i64,
+}
+
+/// 网课胶囊上电脑声音的状态：on = 在录（听到过）；wait = 还没听到，先等；warn = 提醒；miss = 提醒过、老师点了「知道了」，悬停写「没录到」。
+/// 打不开（err，系统太旧等）马上提醒；打开了但一直没声音，从开课和重新判断取晚的算 5 分钟（不含暂停）才提醒，
+/// 自动开录比上课早 3 分钟、学生晚进会议不误报
+pub fn sys_state(err: bool, at: SysAt, start_at: i64, paused_ms: i64, now: i64) -> &'static str {
+    if at.heard > 0 && !err {
+        return "on";
+    }
+    if !err && now - at.reset.max(start_at) - paused_ms < SYS_WARN {
+        return "wait";
+    }
+    if at.ack > at.reset { "miss" } else { "warn" }
 }
 
 /// 按声音停的时间：下课后（或最后一次说话后，取晚的）安静 3 分钟、再问 1 分钟。随时录制不按声音停。
@@ -227,9 +249,8 @@ pub struct Active {
     /// 已经结束的暂停加起来多久（ms）：「已录」不算暂停
     pub paused_ms: i64,
     pub nudge: Nudge,
-    /// 网课：从什么时候开始等电脑声音；老师点了「知道了」就不再提醒
-    pub sys_since: i64,
-    pub sys_ack: bool,
+    /// 网课：老师点「知道了」的时间；换设备等重新判断之后又没声音还会再提醒
+    pub sys_ack_at: i64,
 }
 
 /// 一次暂停里的提醒：最多两次（满 10 分钟、听到讲课各一次），点了「还在聊」就不再提醒
@@ -458,7 +479,7 @@ struct RecView {
     end_left: i64,
     auto_stop_at: String,
     auto_start_at: String,
-    /// 网课：on = 在录电脑声音；silent = 3 分钟都没听到电脑里的声音（胶囊提醒）；空 = 不是网课
+    /// 网课：见 sys_state；空 = 不是网课
     sys: &'static str,
 }
 
@@ -646,6 +667,9 @@ impl Core {
         }
         let (seq, started_at) = recorder::begin(&dir, &lesson, &g.owner_now(), now, stop_at_of(&lesson)).map_err(|e| format!("无法保存录音：{e}"))?;
         let stop_at = recorder::read(&dir).map(|lf| lf.stop_at).unwrap_or(stop_at_of(&lesson));
+        // 崩溃后续录：之前的暂停照样不算进「已录」；崩溃时正暂停着的，开流之前就接着暂停，一个样本的真声音都不录
+        let (paused_ms, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses.iter().map(|(a, b)| b - a).sum(), lf.paused_at)).unwrap_or((0, None));
+        self.shared.paused.store(paused_at.is_some(), Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, sys: lesson.online_class, reply: tx });
         let res = rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| Err("麦克风没有响应".into()));
@@ -663,15 +687,11 @@ impl Core {
         }
         self.shared.heard.store(false, Ordering::Relaxed);
         self.shared.voice_at.store(now, Ordering::Relaxed);
-        self.shared.paused.store(false, Ordering::Relaxed);
         g.orphans.retain(|(id, _)| *id != lesson.id);
         g.ended.remove(&lesson.id);
         g.local.remove(&lesson.id);
         g.processing_until = None;
-        // 崩溃后续录：之前的暂停照样不算进「已录」；崩溃时正暂停着的，接着暂停
-        let (paused_ms, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses.iter().map(|(a, b)| b - a).sum(), lf.paused_at)).unwrap_or((0, None));
-        self.shared.paused.store(paused_at.is_some(), Ordering::Relaxed);
-        g.active = Some(Active { lesson, started_at, stop_at, confirm: false, mic_since: now, paused_at, paused_ms, nudge: Nudge::default(), sys_since: now, sys_ack: false });
+        g.active = Some(Active { lesson, started_at, stop_at, confirm: false, mic_since: now, paused_at, paused_ms, nudge: Nudge::default(), sys_ack_at: 0 });
         Ok(())
     }
 
@@ -929,12 +949,12 @@ impl Core {
             r.nudge = a.nudge.showing;
             r.end_left = ((stop - now).max(0) + 999) / 1000;
             r.auto_stop_at = hhmm(a.stop_at);
-            r.sys = if !a.lesson.online_class {
-                ""
-            } else if !a.sys_ack && !self.shared.sys_heard.load(Ordering::Relaxed) && now - a.sys_since >= SYS_WARN {
-                "silent"
+            r.sys = if a.lesson.online_class {
+                let sh = &self.shared;
+                let at = SysAt { heard: sh.sys_heard_at.load(Ordering::Relaxed), reset: sh.sys_reset_at.load(Ordering::Relaxed), ack: a.sys_ack_at };
+                sys_state(!sh.sys_err.lock().unwrap().is_empty(), at, a.lesson.start_at, a.paused_ms + paused, now)
             } else {
-                "on"
+                ""
             };
         } else if let Some(id) = g.naming_mine() {
             r.mode = "naming";
@@ -990,6 +1010,8 @@ impl Core {
             "mics": g.mics,
             "mic": mic,
             "autostart": g.autostart,
+            // 这台电脑能不能录电脑声音（macOS 14.2 以下不能）：网课开录前提示戴耳机还是外放
+            "sysOk": crate::sysaudio::supported(),
             "fab": !g.cfg.hide_fab,
             "toast": g.toast,
             "selectedLessonId": g.selected,
@@ -1266,7 +1288,7 @@ impl Core {
     /// 网课「没录到电脑里的声音」提醒点了「知道了」：这节课不再提醒
     pub fn dismiss_sys(&self, g: &mut Inner) {
         if let Some(a) = g.active.as_mut() {
-            a.sys_ack = true;
+            a.sys_ack_at = now_ms();
         }
     }
 
@@ -1525,6 +1547,25 @@ mod tests {
 
     fn lesson(id: &str, start: i64, mins: i64, status: &str) -> Lesson {
         Lesson { id: id.into(), start_at: start, end_at: start + mins * MIN, status: status.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn sys_state_waits_warns_and_rewarns_after_reset() {
+        let at = |heard, reset, ack| SysAt { heard, reset, ack };
+        let start = T0 + 3 * MIN; // 自动开录比上课早 3 分钟
+        // 学生还没进会议：开课后 5 分钟内不提醒（开录到开课这 3 分钟不算）
+        assert_eq!(sys_state(false, at(0, T0, 0), start, 0, start + 4 * MIN), "wait");
+        assert_eq!(sys_state(false, at(0, T0, 0), start, 0, start + 5 * MIN), "warn");
+        // 暂停的时间不算
+        assert_eq!(sys_state(false, at(0, T0, 0), start, 2 * MIN, start + 6 * MIN), "wait");
+        // 听到过就是在录；打不开马上提醒，不等 5 分钟
+        assert_eq!(sys_state(false, at(T0 + MIN, T0, 0), start, 0, start + 30 * MIN), "on");
+        assert_eq!(sys_state(true, at(0, T0, 0), start, 0, T0 + 1000), "warn");
+        // 点了「知道了」：悬停改写「没录到」；之后换设备重新判断，又没声音还会再提醒
+        assert_eq!(sys_state(false, at(0, T0, start + 6 * MIN), start, 0, start + 7 * MIN), "miss");
+        let reset = start + 10 * MIN;
+        assert_eq!(sys_state(false, at(0, reset, start + 6 * MIN), start, 0, reset + 4 * MIN), "wait");
+        assert_eq!(sys_state(false, at(0, reset, start + 6 * MIN), start, 0, reset + 5 * MIN), "warn");
     }
 
     #[test]
@@ -1808,7 +1849,7 @@ mod tests {
         }
         // 声音处理：任意块大小、常见采样率（含凑不成 10 ms 的 22050）进，都按时长出 16 kHz
         for (from, chunk) in [(48_000u32, 333usize), (44_100, 1024), (22_050, 512), (16_000, 160)] {
-            let mut c = recorder::Cleaner::new();
+            let mut c = recorder::Cleaner::with(true, false);
             let mut out = Vec::new();
             let pcm: Vec<f32> = (0..from as usize).map(|i| (i as f32 * 0.07).sin() * 0.01).collect();
             pcm.chunks(chunk).for_each(|b| c.process(b, from, &mut out));
