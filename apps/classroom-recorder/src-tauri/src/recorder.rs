@@ -39,7 +39,8 @@ pub enum Msg {
     /// 交错的多声道采样、采样率、声道数、采集时是否在暂停（在回调里就记下：排队到「继续录」之后才处理的暂停时声音也写静音）
     /// 第几个麦克风流（换麦克风、重开后旧流晚到的块不认）、交错的多声道采样、采样率、声道数、采集时间区间
     Audio(u64, Vec<f32>, u32, usize, Span),
-    StreamError(String),
+    /// 麦克风流报错（带流编号：旧流关掉后才报的错不认，免得把刚打开的新流也关了）
+    StreamError(u64, String),
     /// 电脑声音：第几次打开、单声道样本、采样率、采集时是否在暂停
     Sys(u64, Vec<f32>, u32, Span),
     SysError(u64, String),
@@ -51,13 +52,17 @@ pub enum Msg {
     SysRetry,
 }
 
-/// 一块声音的采集时间区间（ms，和 engine::now_ms 同一个钟）：回调时间减去设备给的采集延迟。
+/// 一块声音的采集时间区间（ms，和 engine::now_ms 同一个钟）。设备给的采集时间（WASAPI GetBuffer 的 QPC、Core Audio 的 inputTime）
+/// 指的是这块的**第一帧**：开头 = 回调时间 − 采集延迟，结尾 = 开头 + 块长。没有有效时间戳（lag = 0）就当这块刚采完：开头 = 回调时间 − 块长。
 /// 暂停按它判断（排队、一次交付好几个包都不影响），断麦后接回麦克风也按它去掉和电脑声音已替写的重叠
 pub type Span = (i64, i64);
 
 pub fn span_of(len: usize, rate: u32, lag: f64) -> Span {
-    let end = crate::engine::now_ms() - (lag * 1000.0) as i64;
-    (end - (len as f64 * 1000.0 / rate as f64).round() as i64, end)
+    let dur = (len as f64 * 1000.0 / rate as f64).round() as i64;
+    // 驱动报的延迟离谱（几秒到几分钟）时不信，截到 0.5 秒：免得整块落进更早的暂停，把正在讲的话写成静音
+    let lag = lag.clamp(0.0, 0.5);
+    let start = crate::engine::now_ms() - if lag > 0.0 { (lag * 1000.0) as i64 } else { dur };
+    (start, start + dur)
 }
 
 /// 录音线程与引擎共享的少量状态（不经过 Inner 锁，避免互相等待）。
@@ -119,7 +124,7 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>, mic: String) -> Sender<Msg> {
                 Box::new(move |n, r| drop(otx.send(Msg::SysOpened(n, r)))),
             );
             let now = Instant::now();
-            Rec { app: Some(app), shared, tx: me, mic, stream: None, session: None, preview: false, lvl: (0.0, 0), voiced: 0, mic_gen: 0, mic_silent: false, mic_down: false, fill_until: 0, gap_frac: 0.0, sys_boost: None, sys: worker, sys_n: 0, sys_state: SysState::Off, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }.run(rx)
+            Rec { app: Some(app), shared, tx: me, mic, stream: None, session: None, preview: false, lvl: (0.0, 0), voiced: 0, mic_gen: 0, mic_silent: false, mic_down: false, mic_end: 0, fill_until: 0, gap_frac: 0.0, sys_boost: None, sys: worker, sys_n: 0, sys_state: SysState::Off, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }.run(rx)
         })
         .expect("spawn recorder thread");
     tx
@@ -164,7 +169,10 @@ struct Rec {
     /// 麦克风断了（流报错、换麦克风、打不开），到新流送来第一块之前：由电脑声音推着时间轴写盘，学生的话不丢、录音不变短。
     /// 只认明确的断开，不按「多久没来」猜：大块送数据的设备、消息成批到都不会误判
     mic_down: bool,
-    /// 断麦期间电脑声音已经替写到的采集时间（ms）：新流第一块和它重叠的部分不再写第二遍
+    /// 最近写进去的一块麦克风的采集结束时间（ms）：断麦时替写从这里接着往后算
+    mic_end: i64,
+    /// 断麦期间替写到了哪个时刻（ms，= mic_end + 已替写的时长）：麦克风回来后，采集时间在这之前的部分都已经写过，
+    /// 逐块去掉，直到麦克风追上这个时刻（一次送大块、分成很多小块送都一样）
     fill_until: i64,
     /// 断麦又在暂停时补静音，16 kHz 样本数的小数部分
     gap_frac: f64,
@@ -209,7 +217,7 @@ impl Rec {
                         self.session = None;
                     }
                     let _ = reply.send(r);
-                    (self.mic_silent, self.mic_down, self.fill_until, self.gap_frac) = (false, self.stream.is_none(), 0, 0.0);
+                    (self.mic_silent, self.mic_down, self.mic_end, self.fill_until, self.gap_frac) = (false, self.stream.is_none(), 0, 0, 0.0);
                     self.sys_boost = None;
                     self.shared.sys_err.lock().unwrap().clear();
                     self.sys_at = None; // 上一节的打开失败不拖累这节开场
@@ -221,9 +229,13 @@ impl Rec {
                     let mut saved = true;
                     if let Some(mut s) = self.session.take() {
                         s.flush_level();
-                        // 最后一段：编码器里还没成帧的样本也补零刷出来（中间切段用 NoGap，留着接下一段；最后不刷就丢几十毫秒尾音）
-                        s.mp3.reserve(7200);
-                        let _ = s.enc.flush_to_vec::<FlushGap>(&mut s.mp3);
+                        // 最后一段：编码器里还没成帧的样本也补零刷出来（中间切段用 NoGap，留着接下一段；最后不刷就丢几十毫秒尾音）。
+                        // 恰好在整 30 秒切段后停录、这段没有新声音时不刷：只有编码器尾帧的段没有电平，回放会丢掉整节的波形
+                        let mut flushed = true;
+                        if s.samples > 0 {
+                            s.mp3.reserve(7200);
+                            flushed = s.enc.flush_to_vec::<FlushGap>(&mut s.mp3).is_ok();
+                        }
                         // 最后一段写盘失败（磁盘一时忙、满）：缓冲还在，隔一会儿再试两次，免得丢掉最后半分钟
                         saved = self.cut(&mut s);
                         for _ in 0..2 {
@@ -233,6 +245,8 @@ impl Rec {
                             std::thread::sleep(Duration::from_millis(300));
                             saved = self.cut(&mut s);
                         }
+                        saved &= flushed; // 最后刷编码器失败也算尾段没写全，回执如实报
+
                     }
                     let _ = self.sync_stream();
                     self.sync_sys();
@@ -250,7 +264,8 @@ impl Rec {
                 }
                 Ok(Msg::Audio(g, buf, rate, ch, span)) if g == self.mic_gen => self.on_audio(&buf, rate, ch, span),
                 Ok(Msg::Audio(..)) => {}
-                Ok(Msg::StreamError(e)) => {
+                Ok(Msg::StreamError(g, _)) if g != self.mic_gen => {}
+                Ok(Msg::StreamError(_, e)) => {
                     // 设备断开等：丢掉旧流，按名字重开，找不到就落到系统默认麦克风，录音会话不中断。
                     eprintln!("[recorder] stream error: {e}");
                     self.stream = None;
@@ -406,6 +421,10 @@ impl Rec {
         if !self.mic_down {
             return;
         }
+        if self.fill_until == 0 {
+            // 替写从麦克风写到的时刻接着算；这节课还没写过麦克风，就从这块电脑声音（减去队列里已经攒着的）算
+            self.fill_until = if self.mic_end > 0 { self.mic_end } else { span.0 - (s.mix.queued() * 1000 / OUT_RATE as usize) as i64 };
+        }
         let out = if silent {
             self.gap_frac += x.len() as f64 * OUT_RATE as f64 / rate as f64;
             let n = self.gap_frac as usize;
@@ -416,8 +435,7 @@ impl Rec {
             s.mix.mix_into(&mut out);
             out
         };
-        // 替写到了哪个采集时刻：这块的结束减去还留在队列里的
-        self.fill_until = span.1 - (s.mix.queued() * 1000 / OUT_RATE as usize) as i64;
+        self.fill_until += (out.len() * 1000 / OUT_RATE as usize) as i64;
         self.write(out, silent);
     }
 
@@ -458,9 +476,12 @@ impl Rec {
                 let _ = app.emit("level", level_of(rms));
             }
         }
-        // 断麦后新流送来的第一块：和电脑声音已经替写的那段（采集时间）重叠的部分不写第二遍
-        let skip = if self.mic_down && self.fill_until > span.0 { (self.fill_until - span.0) as usize * OUT_RATE as usize / 1000 } else { 0 };
-        (self.mic_down, self.fill_until, self.gap_frac) = (false, 0, 0.0);
+        // 断麦后麦克风回来了：采集时间落在已替写那段里的部分不再写第二遍，逐块去掉直到追上
+        let skip = if self.fill_until > span.0 { (self.fill_until - span.0) as usize * OUT_RATE as usize / 1000 } else { 0 };
+        if span.1 >= self.fill_until {
+            self.fill_until = 0;
+        }
+        (self.mic_down, self.gap_frac, self.mic_end) = (false, 0.0, span.1);
         let block = buf.len() as f64 / rate as f64;
         // 采集时碰到暂停的块整块写静音（按采集时间判断：排队到继续录之后才到、一次交付好几个包，都按它们自己的采集时间）
         let silent = self.shared.paused_during(span);
@@ -622,7 +643,7 @@ where
             let _ = tx.send(Msg::Audio(gen, data.iter().map(|&s| s.to_sample::<f32>()).collect(), rate, ch, span));
         },
         move |e| {
-            let _ = etx.send(Msg::StreamError(e.to_string()));
+            let _ = etx.send(Msg::StreamError(gen, e.to_string()));
         },
         None,
     )
@@ -1355,7 +1376,7 @@ mod tests {
         let session = Session { _awake: None, dir: dir.into(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, true), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: true, mix: SysMix::default(), sys_sq: (0.0, 0) };
         let shared = Arc::new(Shared::default());
         *shared.pauses.lock().unwrap() = vec![(0, 10_000)];
-        Rec { app: None, shared, tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, mic_gen: 0, mic_silent: false, mic_down: false, fill_until: 0, gap_frac: 0.0, sys_boost: None, sys, sys_n: 1, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
+        Rec { app: None, shared, tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, mic_gen: 0, mic_silent: false, mic_down: false, mic_end: 0, fill_until: 0, gap_frac: 0.0, sys_boost: None, sys, sys_n: 1, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
     }
 
     fn tone(n: usize) -> Vec<f32> {
@@ -1387,19 +1408,51 @@ mod tests {
     }
 
     #[test]
-    fn reopened_mic_first_block_does_not_repeat_the_filled_time() {
+    fn mic_coming_back_does_not_repeat_the_filled_time() {
         let dir = tmp("reopen");
         begin(&dir, &Lesson { id: "recReopen".into(), ..Default::default() }, "o", 1, 2).unwrap();
-        let mut r = test_rec(&dir);
-        r.mic_down = true;
-        // 新麦克风打开后、第一块到之前，电脑声音又来了 200 ms 并被替写；随后新流送来覆盖同一段时间的 200 ms
-        for i in 0..20 {
-            r.on_sys(&[0.0; 480], 48_000, at(20_000, i, 10));
+        // 先正常录 500 ms（队列里攒着 40 ms 电脑声音），然后麦克风断了：200 ms 电脑声音被替写；
+        // 麦克风回来，送来覆盖同一段时间的 200 ms：一次一大块、分成 20 小块都只算 200 ms
+        for big in [true, false] {
+            let mut r = test_rec(&dir);
+            let n = |r: &Rec| r.session.as_ref().unwrap().samples as i64;
+            for i in 0..50 {
+                r.on_sys(&[0.0; 480], 48_000, at(20_000, i, 10));
+                r.on_audio(&tone(480), 48_000, 1, at(20_000, i, 10));
+            }
+            let before = n(&r);
+            r.mic_down = true;
+            for i in 0..20 {
+                r.on_sys(&[0.0; 480], 48_000, at(20_500, i, 10));
+            }
+            if big {
+                r.on_audio(&tone(9600), 48_000, 1, (20_500, 20_700));
+            } else {
+                for i in 0..20 {
+                    r.on_audio(&tone(480), 48_000, 1, at(20_500, i, 10));
+                }
+            }
+            let added = n(&r) - before;
+            assert!((added - 3200).abs() <= 320, "大块={big}：这 200 ms 写成了 {added} 个样本");
+            // 追上以后照常写
+            let before = n(&r);
+            r.on_audio(&tone(480), 48_000, 1, at(20_700, 0, 10));
+            assert!((n(&r) - before - 160).abs() <= 16);
         }
-        let filled = r.session.as_ref().unwrap().samples as i64;
-        r.on_audio(&tone(9600), 48_000, 1, (20_000, 20_200));
-        let total = r.session.as_ref().unwrap().samples as i64;
-        assert!((total - 3200).abs() <= 160, "替写 {filled} 后，这 200 ms 一共写成了 {total} 个样本");
+    }
+
+    #[test]
+    fn span_starts_at_the_first_frame() {
+        // 设备说这块的第一帧是 100 ms 前采的、块长 100 ms：区间是 [now−100, now)
+        let (a, b) = span_of(4800, 48_000, 0.1);
+        let now = crate::engine::now_ms();
+        assert!((now - 100 - a).abs() <= 5 && b - a == 100, "{a} {b} {now}");
+        // 没有有效时间戳：当这块刚采完
+        let (a, b) = span_of(4800, 48_000, 0.0);
+        assert!((now - 100 - a).abs() <= 5 && b - a == 100);
+        // 离谱的延迟截到 0.5 秒
+        let (a, _) = span_of(480, 48_000, 120.0);
+        assert!((now - 500 - a).abs() <= 5);
     }
 
     #[test]
