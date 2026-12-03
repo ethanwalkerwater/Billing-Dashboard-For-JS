@@ -238,3 +238,12 @@ DeepSeek 按「粗俗表达、差别对待、课堂惩戒、施压言语、师�
 发布网页用 `npm run deploy:fupan -w @jingshi/classroom-recorder`，只上传独立目录。后端发布前核对现网共享函数代码与基线的 SHA-256，完成模块测试和当次新增的私有数据迁移，再通过代码更新保留云函数配置和原触发器。故障时可先下线网页入口、回退此前下载的函数代码；保留私有库中的人工判断和笔记，以便恢复。排查依次检查网站返回码、主管授权、源课/转写版本及云函数日志。
 
 完整课堂报告的「知识点用时」按章节主要知识点分摊分钟并展示占比。「课后提醒」随报告一次生成，优先取明确的作业或准备事项，也可给出基于本课具体卡点的自查建议。没有依据时整段隐藏；老师可在报告编辑模式补写或清空。历史报告直接使用原有作业和下节课记录，过滤系统占位语，无需重新生成。
+
+
+## 本机分人 + 阶跃转写（内测，分支 feat/classroom-local-diar）
+
+- **是什么**：面授课在老师 Mac（Apple Silicon）上由独立进程 `diar-worker` 边录边分出老师/学生，下课把时间线传云端；云端用阶跃文件识别（凭录音签名链接，0.45 元/小时）出逐字文字，按时间线定角色、整理碎句口水词后出报告。任何一环出问题自动走腾讯（现有流程），并飞书私信 `ADMIN_OPEN_IDS` 第一位。方案与评审记录：`data/local/asr-diar/work/council-size-ram.md`（不入 Git）。
+- **开关**：云函数环境变量 `LOCAL_DIAR=1` 打开；`LOCAL_DIAR_TEACHERS`（飞书 open_id，逗号分隔）有值时只对这些老师开；`STEPFUN_API_KEY`。建课那一刻定模式（`classroom_lessons.diar`），关开关只影响之后的新课。Windows、Intel Mac、网课、随时录制、旧客户端一律照旧走腾讯。
+- **模型包**：`scripts/build-diar-pack.sh <模型目录> <输出目录> aarch64-apple-darwin` 打包（模型在 `data/local/asr-diar/models/worker/`，不入 Git），把输出的 SHA-256 和版本写进 `src-tauri/src/diar.rs` 的常量，包上传到静态托管 `classroom-diar/<版本>/diar-mac-arm64.tar.gz`。常量为空时 App 整套功能关闭。
+- **排查**：课程记录的 `diar` 列（模式、时间线、阶跃任务、兜底原因、私信状态）；管理页课程详情可见；App 本地 `lesson.json` 的 `diar` 与课程目录下 `diar/<录制 ID>/`。
+- **数据库**：迁移 `202612040001_classroom_local_diar.sql` 新增 `diar` 列。

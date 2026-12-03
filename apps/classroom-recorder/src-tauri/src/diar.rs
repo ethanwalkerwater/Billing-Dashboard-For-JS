@@ -24,8 +24,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// 模型包版本与各平台整包 SHA-256：发版前填；空 = 功能关闭
-pub const MODEL_PACK_VERSION: &str = "";
-pub const MODEL_PACK_SHA256_MAC_ARM64: &str = "";
+pub const MODEL_PACK_VERSION: &str = "2026.12.1";
+pub const MODEL_PACK_SHA256_MAC_ARM64: &str = "3819cf84a94e426c70645a15758b9840ac802c5adbe90ca47ce00c0e04959aae";
+/// Intel Mac：ort 没有 x86_64-apple-darwin 的预编译 ORT，先不开（留空 = 这类电脑照旧走腾讯）
 pub const MODEL_PACK_SHA256_MAC_X86_64: &str = "";
 
 const DOWNLOADS: &str = "https://app.jsjy.asia/downloads/classroom-diar";
