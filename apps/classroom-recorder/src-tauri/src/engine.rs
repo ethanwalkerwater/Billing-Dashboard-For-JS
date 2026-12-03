@@ -678,6 +678,7 @@ impl Core {
         // 崩溃后续录：之前的暂停照样不算进「已录」；崩溃时正暂停着的，开流之前就接着暂停，一个样本的真声音都不录
         let (pauses, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses, lf.paused_at)).unwrap_or_default();
         let paused_ms = pauses.iter().map(|(a, b)| b - a).sum();
+        *self.shared.pauses.lock().unwrap() = pauses.iter().copied().chain(paused_at.map(|p| (p, i64::MAX))).collect();
         self.shared.paused.store(paused_at.is_some(), Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, sys: lesson.online_class, reply: tx });
@@ -719,6 +720,7 @@ impl Core {
         let (tx, rx) = std::sync::mpsc::channel();
         // 没回执（超时、录音线程没了）也当作最后一段没写成：宁可提醒老师，也不说完整
         let saved = self.rec.send(Msg::Stop { reply: tx }).is_ok() && rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false);
+        self.end_pause_span(now);
         self.shared.paused.store(false, Ordering::Relaxed);
         if let Some(dir) = self.lesson_dir(&a.lesson.id) {
             match recorder::update(&dir, |lf| {
@@ -1276,7 +1278,7 @@ impl Core {
             if a.paused_at.is_none() {
                 a.paused_at = Some(now);
                 a.nudge = Nudge::default();
-                self.shared.pause_n.fetch_add(1, Ordering::Relaxed);
+                self.shared.pauses.lock().unwrap().push((now, i64::MAX));
                 self.shared.paused.store(true, Ordering::Relaxed);
                 if let Some(dir) = self.lesson_dir(&a.lesson.id) {
                     if let Err(e) = recorder::update(&dir, |lf| lf.paused_at = Some(now)) {
@@ -1306,8 +1308,16 @@ impl Core {
         if g.toast.as_ref().is_some_and(|t| t["kind"] == "pause") {
             g.toast = None;
         }
-        // 记完账再放开：写 lesson.json 那几毫秒里采集的声音也按暂停处理
+        // 记完账再放开：暂停时段按真正的开始、结束时间交给录音线程，采集时间落在里面的声音都写静音
+        self.end_pause_span(now);
         self.shared.paused.store(false, Ordering::Relaxed);
+    }
+
+    /// 正在暂停的那段（结束是 i64::MAX）收尾
+    fn end_pause_span(&self, now: i64) {
+        if let Some(last) = self.shared.pauses.lock().unwrap().last_mut().filter(|p| p.1 == i64::MAX) {
+            last.1 = now;
+        }
     }
 
     /// 网课提醒里点了「去设置」：老师改完授权回来，录音线程十几秒后重开一次电脑声音

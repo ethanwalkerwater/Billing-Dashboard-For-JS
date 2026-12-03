@@ -5,8 +5,8 @@
 //! - Windows：cpal 的 WASAPI loopback 录系统默认输出设备；电脑没出声时不给数据（混音那边补静音），换默认设备要重开。
 #![allow(deprecated)]
 
-/// 单声道样本、采样率
-pub type Sink = Box<dyn FnMut(&[f32], u32) + Send>;
+/// 单声道样本、采样率、这块声音采集到现在过了多少秒（按采集时间对齐暂停、和麦克风交接）
+pub type Sink = Box<dyn FnMut(&[f32], u32, f64) + Send>;
 pub type OnError = Box<dyn FnMut(String) + Send>;
 
 pub use imp::{default_output, open, supported, SysAudio};
@@ -43,7 +43,7 @@ pub fn worker(make: Box<dyn Fn(u64) -> (Sink, OnError) + Send>, report: Box<dyn 
                         }
                     }
                     Cmd::Probe => {
-                        if let Ok((a, _)) = open(Box::new(|_, _| {}), Box::new(|_| {})) {
+                        if let Ok((a, _)) = open(Box::new(|_, _, _| {}), Box::new(|_| {})) {
                             std::thread::sleep(std::time::Duration::from_millis(1500));
                             drop(a);
                         }
@@ -59,6 +59,13 @@ pub fn worker(make: Box<dyn Fn(u64) -> (Sink, OnError) + Send>, report: Box<dyn 
 /// 打不开的原因里只有这一条要原样告诉老师（胶囊按它改文案）
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const OLD_OS: &str = "系统版本低于 macOS 14.2，录不了电脑声音";
+
+/// cpal 回调里这块声音采集到现在过了多少秒（WASAPI 一次唤醒交付几个包时，每个包的采集时间各不相同）
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn lag_of(info: &cpal::InputCallbackInfo) -> f64 {
+    let t = info.timestamp();
+    t.callback.duration_since(&t.capture).map_or(0.0, |d| d.as_secs_f64())
+}
 
 /// 多声道（交错）→ 单声道（Windows 用；macOS 在回调里直接按缓冲混）
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -78,10 +85,10 @@ mod imp {
         kAudioAggregateDeviceUIDKey, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey,
         kAudioTapPropertyFormat, AudioDeviceCreateIOProcID, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID, AudioDeviceStart, AudioDeviceStop,
         AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap, AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-        AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription, kAudioDevicePropertyNominalSampleRate,
+        AudioConvertHostTimeToNanos, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription, kAudioDevicePropertyNominalSampleRate,
         kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectSystemObject,
     };
-    use objc2_core_audio_types::{kAudioFormatFlagIsFloat, AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp};
+    use objc2_core_audio_types::{kAudioFormatFlagIsFloat, AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, AudioTimeStampFlags};
     use objc2_core_foundation::CFDictionary;
     use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSOperatingSystemVersion, NSProcessInfo, NSString};
     use std::ffi::{c_void, CStr};
@@ -196,9 +203,9 @@ mod imp {
 
     unsafe extern "C-unwind" fn io(
         _: AudioObjectID,
-        _: NonNull<AudioTimeStamp>,
+        now: NonNull<AudioTimeStamp>,
         input: NonNull<AudioBufferList>,
-        _: NonNull<AudioTimeStamp>,
+        input_time: NonNull<AudioTimeStamp>,
         _: NonNull<AudioBufferList>,
         _: NonNull<AudioTimeStamp>,
         ctx: *mut c_void,
@@ -228,7 +235,14 @@ mod imp {
         }
         let k = 1.0 / chans as f32;
         ctx.buf.iter_mut().for_each(|x| *x *= k);
-        (ctx.sink)(&ctx.buf, ctx.rate);
+        // 这块声音是多久之前采到的：两个主机时间都有效才算，否则当作刚采到
+        let (n, t) = (now.as_ref(), input_time.as_ref());
+        let lag = if n.mFlags.contains(AudioTimeStampFlags::HostTimeValid) && t.mFlags.contains(AudioTimeStampFlags::HostTimeValid) && n.mHostTime > t.mHostTime {
+            AudioConvertHostTimeToNanos(n.mHostTime - t.mHostTime) as f64 / 1e9
+        } else {
+            0.0
+        };
+        (ctx.sink)(&ctx.buf, ctx.rate, lag);
         0
     }
 
@@ -299,11 +313,11 @@ mod imp {
         let (mut f, mut mono) = (Vec::new(), Vec::new());
         dev.build_input_stream(
             cfg,
-            move |data: &[T], _: &cpal::InputCallbackInfo| {
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
                 f.clear();
                 f.extend(data.iter().map(|&s| s.to_sample::<f32>()));
                 downmix(&f, ch, &mut mono);
-                sink(&mono, rate);
+                sink(&mono, rate, super::lag_of(info));
             },
             move |e| on_error(e.to_string()),
             None,
@@ -329,11 +343,12 @@ mod tests {
     #[ignore]
     fn sys_capture() {
         use std::sync::{Arc, Mutex};
-        let acc = Arc::new(Mutex::new((0f64, 0usize, 0u32)));
+        let acc = Arc::new(Mutex::new((0f64, 0usize, 0u32, 0f64)));
         let a = acc.clone();
         let (tap, _) = open(
-            Box::new(move |x, rate| {
+            Box::new(move |x, rate, lag| {
                 let mut g = a.lock().unwrap();
+                g.3 = g.3.max(lag);
                 g.0 += x.iter().map(|v| (v * v) as f64).sum::<f64>();
                 g.1 += x.len();
                 g.2 = rate;
@@ -346,8 +361,8 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let mut g = acc.lock().unwrap();
             let rms = if g.1 > 0 { (g.0 / g.1 as f64).sqrt() } else { 0.0 };
-            println!("rate {} frames {} rms {:.4}", g.2, g.1, rms);
-            *g = (0.0, 0, g.2);
+            println!("rate {} frames {} rms {:.4} max lag {:.1} ms", g.2, g.1, rms, g.3 * 1000.0);
+            *g = (0.0, 0, g.2, 0.0);
         }
         drop(tap);
     }
