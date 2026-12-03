@@ -706,15 +706,26 @@ impl Core {
 
     /// 停录并落盘：等录音线程写完最后一段，再记 endedAt，然后交给上传。
     pub fn stop_session(&self, g: &mut Inner, now: i64) {
-        // 暂停着结束：暂停一直算到结束；录音线程的暂停标记不放开，停录回执之前采集的声音都写静音
-        self.close_pause(g, now);
-        let Some(a) = g.active.take() else { return };
+        let Some(mut a) = g.active.take() else { return };
+        // 暂停着结束：暂停一直算到结束。录音线程的暂停标记停录回执后才放开（这之前采集的都写静音）；
+        // 暂停区间和 endedAt 同一次写进 lesson.json，中间崩了重启也不会当成「没暂停、没结束」接着录真声音
+        let open_pause = a.paused_at.take();
+        if let Some(from) = open_pause {
+            a.paused_ms += now - from;
+        }
+        if g.toast.as_ref().is_some_and(|t| t["kind"] == "pause") {
+            g.toast = None;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         // 没回执（超时、录音线程没了）也当作最后一段没写成：宁可提醒老师，也不说完整
         let saved = self.rec.send(Msg::Stop { reply: tx }).is_ok() && rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false);
         self.shared.paused.store(false, Ordering::Relaxed);
         if let Some(dir) = self.lesson_dir(&a.lesson.id) {
             match recorder::update(&dir, |lf| {
+                if let Some(from) = open_pause {
+                    lf.pauses.push((from, now));
+                    lf.paused_at = None;
+                }
                 lf.ended_at = Some(now);
                 lf.tail_lost = !saved;
                 LocalRec::of(lf)
@@ -1277,12 +1288,6 @@ impl Core {
 
     /// 继续录（也用于收起「结束？」确认）：这段暂停记进 lesson.json，finish 时报给云端
     pub fn unpause(&self, g: &mut Inner, now: i64) {
-        self.close_pause(g, now);
-        self.shared.paused.store(false, Ordering::Relaxed);
-    }
-
-    /// 只记账（暂停时段写进 lesson.json），不动录音线程的暂停标记：暂停着结束时由 stop_session 在停录回执后才放开
-    fn close_pause(&self, g: &mut Inner, now: i64) {
         let Some(a) = g.active.as_mut() else { return };
         a.confirm = false;
         let Some(from) = a.paused_at.take() else { return };
@@ -1300,6 +1305,8 @@ impl Core {
         if g.toast.as_ref().is_some_and(|t| t["kind"] == "pause") {
             g.toast = None;
         }
+        // 记完账再放开：写 lesson.json 那几毫秒里采集的声音也按暂停处理
+        self.shared.paused.store(false, Ordering::Relaxed);
     }
 
     /// 网课提醒里点了「去设置」：老师改完授权回来，录音线程十几秒后重开一次电脑声音
