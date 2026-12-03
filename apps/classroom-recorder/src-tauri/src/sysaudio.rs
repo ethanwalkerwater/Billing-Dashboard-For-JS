@@ -12,8 +12,8 @@ pub type OnError = Box<dyn FnMut(String) + Send>;
 pub use imp::{default_output, open, supported, SysAudio};
 
 pub enum Cmd {
-    /// 关掉旧的再打开（换设备、重开都走它）
-    Open,
+    /// 关掉旧的再打开（换设备、重开都走它）；编号随回执、数据、错误带回，录音线程只认最新一次
+    Open(u64),
     Close,
     /// 开一下再关，让 macOS 弹「录制电脑音频」授权
     Probe,
@@ -21,8 +21,8 @@ pub enum Cmd {
 
 /// 电脑声音的开关放在自己的线程里：打开可能慢（第一次会等授权弹窗），不能卡住录麦克风的线程。
 /// Windows 的 cpal::Stream 不能跨线程，所以打开和关掉都在这条线程上。
-/// make 每次打开时给出新的回调；report 报打开结果：Ok(默认输出设备) / Err(原因)。
-pub fn worker(make: Box<dyn Fn() -> (Sink, OnError) + Send>, report: Box<dyn Fn(Result<String, String>) + Send>) -> std::sync::mpsc::Sender<Cmd> {
+/// make(编号) 每次打开时给出新的回调；report 报打开结果：(编号, Ok(实际打开的输出设备) / Err(原因))。
+pub fn worker(make: Box<dyn Fn(u64) -> (Sink, OnError) + Send>, report: Box<dyn Fn(u64, Result<String, String>) + Send>) -> std::sync::mpsc::Sender<Cmd> {
     let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
     std::thread::Builder::new()
         .name("sysaudio".into())
@@ -32,18 +32,18 @@ pub fn worker(make: Box<dyn Fn() -> (Sink, OnError) + Send>, report: Box<dyn Fn(
                 cur = None;
                 match cmd {
                     Cmd::Close => {}
-                    Cmd::Open => {
-                        let (sink, on_error) = make();
+                    Cmd::Open(seq) => {
+                        let (sink, on_error) = make(seq);
                         match open(sink, on_error) {
-                            Ok(a) => {
+                            Ok((a, dev)) => {
                                 cur = Some(a);
-                                report(Ok(default_output()));
+                                report(seq, Ok(dev));
                             }
-                            Err(e) => report(Err(e)),
+                            Err(e) => report(seq, Err(e)),
                         }
                     }
                     Cmd::Probe => {
-                        if let Ok(a) = open(Box::new(|_, _| {}), Box::new(|_| {})) {
+                        if let Ok((a, _)) = open(Box::new(|_, _| {}), Box::new(|_| {})) {
                             std::thread::sleep(std::time::Duration::from_millis(1500));
                             drop(a);
                         }
@@ -143,7 +143,8 @@ mod imp {
         NSDictionary::from_slices(&keys, &vals)
     }
 
-    pub fn open(sink: Sink, _on_error: OnError) -> Result<SysAudio, String> {
+    /// 返回打开的 tap 和当时的默认输出设备（全局 tap 不绑设备，记下来用于判断换没换）
+    pub fn open(sink: Sink, _on_error: OnError) -> Result<(SysAudio, String), String> {
         if !supported() || AnyClass::get(c"CATapDescription").is_none() {
             return Err(super::OLD_OS.into());
         }
@@ -190,7 +191,7 @@ mod imp {
             me.proc_id = proc_id;
             check(AudioDeviceStart(agg, proc_id), "开始录电脑声音")?;
         }
-        Ok(me)
+        Ok((me, default_output()))
     }
 
     unsafe extern "C-unwind" fn io(
@@ -272,10 +273,12 @@ mod imp {
         format!("{}@{}", d.id().map(|i| i.to_string()).unwrap_or_default(), d.default_output_config().map(|c| c.sample_rate()).unwrap_or_default())
     }
 
-    pub fn open(sink: Sink, on_error: OnError) -> Result<SysAudio, String> {
+    /// 返回打开的流和实际打开的端点（ID@采样率，和 default_output 同格式）
+    pub fn open(sink: Sink, on_error: OnError) -> Result<(SysAudio, String), String> {
         let dev = cpal::default_host().default_output_device().ok_or("没有找到扬声器")?;
         let cfg = dev.default_output_config().map_err(|e| format!("扬声器不可用：{e}"))?;
         let (rate, ch, fmt) = (cfg.sample_rate(), cfg.channels() as usize, cfg.sample_format());
+        let id = format!("{}@{rate}", dev.id().map(|i| i.to_string()).unwrap_or_default());
         let cfg: cpal::StreamConfig = cfg.into();
         // 在输出设备上开输入流 = WASAPI loopback
         let stream = match fmt {
@@ -286,7 +289,7 @@ mod imp {
             f => return Err(format!("不支持的电脑声音格式 {f:?}")),
         }?;
         stream.play().map_err(|e| format!("开始录电脑声音失败：{e}"))?;
-        Ok(SysAudio { _stream: stream })
+        Ok((SysAudio { _stream: stream }, id))
     }
 
     fn build<T: SizedSample + Send + 'static>(dev: &cpal::Device, cfg: &cpal::StreamConfig, ch: usize, rate: u32, mut sink: Sink, mut on_error: OnError) -> Result<cpal::Stream, String>
@@ -328,7 +331,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let acc = Arc::new(Mutex::new((0f64, 0usize, 0u32)));
         let a = acc.clone();
-        let tap = open(
+        let (tap, _) = open(
             Box::new(move |x, rate| {
                 let mut g = a.lock().unwrap();
                 g.0 += x.iter().map(|v| (v * v) as f64).sum::<f64>();

@@ -135,7 +135,8 @@ async fn dismiss_sys(core: St<'_>) -> R {
 
 /// 网课提醒里的「去设置」：打开 macOS「隐私与安全性 → 录屏与系统录音」，老师在那里打开菁仕课堂
 #[tauri::command]
-async fn open_sys_settings(app: AppHandle) -> R {
+async fn open_sys_settings(app: AppHandle, core: St<'_>) -> R {
+    core.retry_sys();
     app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", None::<&str>).map_err(|e| e.to_string())
 }
 

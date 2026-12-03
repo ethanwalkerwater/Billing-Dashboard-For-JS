@@ -119,23 +119,29 @@ fn stop_at_of(l: &Lesson) -> i64 {
 pub struct SysAt {
     /// 上次重新判断后第一次听到电脑声音，0 = 还没有
     pub heard: i64,
+    /// 最近一次听到电脑声音
+    pub last: i64,
     /// 上次重新判断（开录、换设备、电脑声音断了）
     pub reset: i64,
     /// 老师点「知道了」，0 = 没点
     pub ack: i64,
 }
 
-/// 网课胶囊上电脑声音的状态：on = 在录（听到过）；wait = 还没听到，先等；warn = 提醒；miss = 提醒过、老师点了「知道了」，悬停写「没录到」。
-/// 打不开（err，系统太旧等）马上提醒；打开了但一直没声音，从开课和重新判断取晚的算 5 分钟（不含暂停）才提醒，
-/// 自动开录比上课早 3 分钟、学生晚进会议不误报
-pub fn sys_state(err: bool, at: SysAt, start_at: i64, paused_ms: i64, now: i64) -> &'static str {
-    if at.heard > 0 && !err {
-        return "on";
+/// 网课胶囊上电脑声音的状态：on = 最近 5 分钟听到过（悬停写「也在录」）；wait = 还没听到先等，或很久没声音（学生一直没说话），不说在录也不提醒；
+/// warn = 提醒；miss = 提醒过、老师点了「知道了」，悬停写「没录到」。
+/// 打不开（err，系统太旧等）马上提醒；打开了但一直没声音，从开课和重新判断取晚的算 5 分钟才提醒（只扣这段时间里的暂停），
+/// 自动开录比上课早 3 分钟、学生晚进会议不误报。pauses = 结束了的暂停，paused_at = 正在暂停的开始
+pub fn sys_state(err: bool, at: SysAt, start_at: i64, pauses: &[(i64, i64)], paused_at: Option<i64>, now: i64) -> &'static str {
+    let acked = if at.ack > at.reset { "miss" } else { "warn" };
+    if err {
+        return acked;
     }
-    if !err && now - at.reset.max(start_at) - paused_ms < SYS_WARN {
-        return "wait";
+    if at.heard > 0 {
+        return if now - at.last < SYS_WARN { "on" } else { "wait" };
     }
-    if at.ack > at.reset { "miss" } else { "warn" }
+    let from = at.reset.max(start_at);
+    let paused: i64 = pauses.iter().copied().chain(paused_at.map(|p| (p, now))).map(|(a, b)| (b.min(now) - a.max(from)).max(0)).sum();
+    if now - from - paused < SYS_WARN { "wait" } else { acked }
 }
 
 /// 按声音停的时间：下课后（或最后一次说话后，取晚的）安静 3 分钟、再问 1 分钟。随时录制不按声音停。
@@ -251,6 +257,8 @@ pub struct Active {
     pub nudge: Nudge,
     /// 网课：老师点「知道了」的时间；换设备等重新判断之后又没声音还会再提醒
     pub sys_ack_at: i64,
+    /// 这节课结束了的暂停（网课提醒只扣观察时间里的暂停）
+    pub pauses: Vec<(i64, i64)>,
 }
 
 /// 一次暂停里的提醒：最多两次（满 10 分钟、听到讲课各一次），点了「还在聊」就不再提醒
@@ -668,7 +676,8 @@ impl Core {
         let (seq, started_at) = recorder::begin(&dir, &lesson, &g.owner_now(), now, stop_at_of(&lesson)).map_err(|e| format!("无法保存录音：{e}"))?;
         let stop_at = recorder::read(&dir).map(|lf| lf.stop_at).unwrap_or(stop_at_of(&lesson));
         // 崩溃后续录：之前的暂停照样不算进「已录」；崩溃时正暂停着的，开流之前就接着暂停，一个样本的真声音都不录
-        let (paused_ms, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses.iter().map(|(a, b)| b - a).sum(), lf.paused_at)).unwrap_or((0, None));
+        let (pauses, paused_at) = recorder::read(&dir).map(|lf| (lf.pauses, lf.paused_at)).unwrap_or_default();
+        let paused_ms = pauses.iter().map(|(a, b)| b - a).sum();
         self.shared.paused.store(paused_at.is_some(), Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         let _ = self.rec.send(Msg::Start { dir: dir.clone(), seq, sys: lesson.online_class, reply: tx });
@@ -691,17 +700,21 @@ impl Core {
         g.ended.remove(&lesson.id);
         g.local.remove(&lesson.id);
         g.processing_until = None;
-        g.active = Some(Active { lesson, started_at, stop_at, confirm: false, mic_since: now, paused_at, paused_ms, nudge: Nudge::default(), sys_ack_at: 0 });
+        g.active = Some(Active { lesson, started_at, stop_at, confirm: false, mic_since: now, paused_at, paused_ms, nudge: Nudge::default(), sys_ack_at: 0, pauses });
         Ok(())
     }
 
     /// 停录并落盘：等录音线程写完最后一段，再记 endedAt，然后交给上传。
     pub fn stop_session(&self, g: &mut Inner, now: i64) {
+        let was_paused = g.active.as_ref().is_some_and(|a| a.paused_at.is_some());
         self.unpause(g, now); // 暂停着结束：暂停一直算到结束
         let Some(a) = g.active.take() else { return };
+        // 暂停着结束：停录回执之前一直写静音，unpause 和 Stop 之间采集的一点真声音也不录
+        self.shared.paused.store(was_paused, Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         // 没回执（超时、录音线程没了）也当作最后一段没写成：宁可提醒老师，也不说完整
         let saved = self.rec.send(Msg::Stop { reply: tx }).is_ok() && rx.recv_timeout(Duration::from_secs(10)).unwrap_or(false);
+        self.shared.paused.store(false, Ordering::Relaxed);
         if let Some(dir) = self.lesson_dir(&a.lesson.id) {
             match recorder::update(&dir, |lf| {
                 lf.ended_at = Some(now);
@@ -951,8 +964,8 @@ impl Core {
             r.auto_stop_at = hhmm(a.stop_at);
             r.sys = if a.lesson.online_class {
                 let sh = &self.shared;
-                let at = SysAt { heard: sh.sys_heard_at.load(Ordering::Relaxed), reset: sh.sys_reset_at.load(Ordering::Relaxed), ack: a.sys_ack_at };
-                sys_state(!sh.sys_err.lock().unwrap().is_empty(), at, a.lesson.start_at, a.paused_ms + paused, now)
+                let at = SysAt { heard: sh.sys_heard_at.load(Ordering::Relaxed), last: sh.sys_last_at.load(Ordering::Relaxed), reset: sh.sys_reset_at.load(Ordering::Relaxed), ack: a.sys_ack_at };
+                sys_state(!sh.sys_err.lock().unwrap().is_empty(), at, a.lesson.start_at, &a.pauses, a.paused_at, now)
             } else {
                 ""
             };
@@ -1271,6 +1284,7 @@ impl Core {
         let Some(from) = a.paused_at.take() else { return };
         self.shared.paused.store(false, Ordering::Relaxed);
         a.paused_ms += now - from;
+        a.pauses.push((from, now));
         a.nudge = Nudge::default();
         if let Some(dir) = self.lesson_dir(&a.lesson.id) {
             if let Err(e) = recorder::update(&dir, |lf| {
@@ -1283,6 +1297,11 @@ impl Core {
         if g.toast.as_ref().is_some_and(|t| t["kind"] == "pause") {
             g.toast = None;
         }
+    }
+
+    /// 网课提醒里点了「去设置」：老师改完授权回来，录音线程十几秒后重开一次电脑声音
+    pub fn retry_sys(&self) {
+        let _ = self.rec.send(Msg::SysRetry);
     }
 
     /// 网课「没录到电脑里的声音」提醒点了「知道了」：这节课不再提醒
@@ -1551,21 +1570,26 @@ mod tests {
 
     #[test]
     fn sys_state_waits_warns_and_rewarns_after_reset() {
-        let at = |heard, reset, ack| SysAt { heard, reset, ack };
+        let at = |heard, last, reset, ack| SysAt { heard, last, reset, ack };
         let start = T0 + 3 * MIN; // 自动开录比上课早 3 分钟
         // 学生还没进会议：开课后 5 分钟内不提醒（开录到开课这 3 分钟不算）
-        assert_eq!(sys_state(false, at(0, T0, 0), start, 0, start + 4 * MIN), "wait");
-        assert_eq!(sys_state(false, at(0, T0, 0), start, 0, start + 5 * MIN), "warn");
-        // 暂停的时间不算
-        assert_eq!(sys_state(false, at(0, T0, 0), start, 2 * MIN, start + 6 * MIN), "wait");
-        // 听到过就是在录；打不开马上提醒，不等 5 分钟
-        assert_eq!(sys_state(false, at(T0 + MIN, T0, 0), start, 0, start + 30 * MIN), "on");
-        assert_eq!(sys_state(true, at(0, T0, 0), start, 0, T0 + 1000), "warn");
+        assert_eq!(sys_state(false, at(0, 0, T0, 0), start, &[], None, start + 4 * MIN), "wait");
+        assert_eq!(sys_state(false, at(0, 0, T0, 0), start, &[], None, start + 5 * MIN), "warn");
+        // 观察时间里的暂停不算（结束了的、正在暂停的都扣）
+        assert_eq!(sys_state(false, at(0, 0, T0, 0), start, &[(start + MIN, start + 3 * MIN)], None, start + 6 * MIN), "wait");
+        assert_eq!(sys_state(false, at(0, 0, T0, 0), start, &[], Some(start + 4 * MIN), start + 6 * MIN), "wait");
+        // 重新判断之前的暂停不扣：先暂停 10 分钟、恢复后换了设备，提醒照样在换设备 5 分钟后出现
+        let reset = start + 20 * MIN;
+        assert_eq!(sys_state(false, at(0, 0, reset, 0), start, &[(start, start + 10 * MIN)], None, reset + 5 * MIN), "warn");
+        // 最近 5 分钟听到过就是在录；很久没声音不说在录，也不提醒（学生可能只是没说话）
+        assert_eq!(sys_state(false, at(T0 + MIN, start + 20 * MIN, T0, 0), start, &[], None, start + 22 * MIN), "on");
+        assert_eq!(sys_state(false, at(T0 + MIN, start + 20 * MIN, T0, 0), start, &[], None, start + 26 * MIN), "wait");
+        // 打不开马上提醒，不等 5 分钟
+        assert_eq!(sys_state(true, at(0, 0, T0, 0), start, &[], None, T0 + 1000), "warn");
         // 点了「知道了」：悬停改写「没录到」；之后换设备重新判断，又没声音还会再提醒
-        assert_eq!(sys_state(false, at(0, T0, start + 6 * MIN), start, 0, start + 7 * MIN), "miss");
-        let reset = start + 10 * MIN;
-        assert_eq!(sys_state(false, at(0, reset, start + 6 * MIN), start, 0, reset + 4 * MIN), "wait");
-        assert_eq!(sys_state(false, at(0, reset, start + 6 * MIN), start, 0, reset + 5 * MIN), "warn");
+        assert_eq!(sys_state(false, at(0, 0, T0, start + 6 * MIN), start, &[], None, start + 7 * MIN), "miss");
+        assert_eq!(sys_state(false, at(0, 0, reset, start + 6 * MIN), start, &[], None, reset + 4 * MIN), "wait");
+        assert_eq!(sys_state(false, at(0, 0, reset, start + 6 * MIN), start, &[], None, reset + 5 * MIN), "warn");
     }
 
     #[test]

@@ -36,16 +36,18 @@ pub enum Msg {
     Stop { reply: Sender<bool> },
     Mic(String),
     Preview(bool),
-    /// 交错的多声道采样、采样率、声道数
-    Audio(Vec<f32>, u32, usize),
+    /// 交错的多声道采样、采样率、声道数、采集时是否在暂停（在回调里就记下：排队到「继续录」之后才处理的暂停时声音也写静音）
+    Audio(Vec<f32>, u32, usize, bool),
     StreamError(String),
-    /// 电脑声音：单声道样本、采样率
-    Sys(Vec<f32>, u32),
-    SysError(String),
-    /// worker 线程打开电脑声音的结果：Ok(默认输出设备) / Err(原因)
-    SysOpened(Result<String, String>),
+    /// 电脑声音：第几次打开、单声道样本、采样率、采集时是否在暂停
+    Sys(u64, Vec<f32>, u32, bool),
+    SysError(u64, String),
+    /// worker 线程打开电脑声音的结果：第几次打开、Ok(实际打开的输出设备) / Err(原因)
+    SysOpened(u64, Result<String, String>),
     /// 课表里第一次出现网课：先开一下电脑声音再关，让 macOS 在上课前就弹「录制电脑音频」授权
     SysProbe,
+    /// 老师点了提醒里的「去设置」：去系统设置里改完授权回来，十几秒后重开一次
+    SysRetry,
 }
 
 /// 录音线程与引擎共享的少量状态（不经过 Inner 锁，避免互相等待）。
@@ -58,9 +60,11 @@ pub struct Shared {
     pub paused: AtomicBool,
     pub mic: Mutex<String>, // 实际打开的设备名
     pub kick_upload: tokio::sync::Notify,
-    /// 网课：上次重新判断（开录、换设备、电脑声音断了重开）之后第一次听到电脑里声音的时间，0 = 还没听到
-    /// （没授权 / 会议不在这台电脑上，胶囊提醒）
+    /// 网课：上次重新判断（开录、换设备、电脑声音断了）之后第一次听到电脑里声音的时间，0 = 还没听到
+    /// （没授权 / 会议不在这台电脑上，胶囊提醒）。暂停时的声音不算
     pub sys_heard_at: AtomicI64,
+    /// 网课：最近一次听到电脑里的声音（很久没有就不说「也在录」）
+    pub sys_last_at: AtomicI64,
     /// 网课：上次重新判断的时间
     pub sys_reset_at: AtomicI64,
     /// 网课：电脑声音打不开的原因（系统太旧等），空 = 正常
@@ -83,16 +87,17 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>, mic: String) -> Sender<Msg> {
     std::thread::Builder::new()
         .name("recorder".into())
         .spawn(move || {
-            let (stx, otx) = (me.clone(), me.clone());
+            let (stx, otx, sh) = (me.clone(), me.clone(), shared.clone());
             let worker = sysaudio::worker(
-                Box::new(move || {
-                    let (tx, etx) = (stx.clone(), stx.clone());
-                    (Box::new(move |x: &[f32], rate: u32| drop(tx.send(Msg::Sys(x.to_vec(), rate)))), Box::new(move |e| drop(etx.send(Msg::SysError(e)))))
+                Box::new(move |n| {
+                    let (tx, etx, sh) = (stx.clone(), stx.clone(), sh.clone());
+                    let sink = move |x: &[f32], rate: u32| drop(tx.send(Msg::Sys(n, x.to_vec(), rate, sh.paused.load(Ordering::Relaxed))));
+                    (Box::new(sink), Box::new(move |e| drop(etx.send(Msg::SysError(n, e)))))
                 }),
-                Box::new(move |r| drop(otx.send(Msg::SysOpened(r)))),
+                Box::new(move |n, r| drop(otx.send(Msg::SysOpened(n, r)))),
             );
             let now = Instant::now();
-            Rec { app: Some(app), shared, tx: me, mic, stream: None, session: None, preview: false, lvl: (0.0, 0), voiced: 0, last_mic: now, sys: worker, sys_state: SysState::Off, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }.run(rx)
+            Rec { app: Some(app), shared, tx: me, mic, stream: None, session: None, preview: false, lvl: (0.0, 0), voiced: 0, mic_paused: false, sys_since_mic: 0.0, gap_frac: 0.0, sys: worker, sys_n: 0, sys_state: SysState::Off, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }.run(rx)
         })
         .expect("spawn recorder thread");
     tx
@@ -130,10 +135,17 @@ struct Rec {
     preview: bool,
     lvl: (f64, usize),
     voiced: u32,
-    /// 麦克风最近一次送来数据：断了（拔耳机、重开）时由电脑声音推着时间轴走，学生的话不丢
-    last_mic: Instant,
+    /// 上一块麦克风声音采集时是否在暂停：变了就丢掉不满 10 ms 的尾巴，暂停时的声音不跨过边界
+    mic_paused: bool,
+    /// 上一块麦克风声音之后收到了多少秒电脑声音：超过 150 ms = 麦克风断了（拔耳机、重开），由电脑声音推着时间轴写盘，学生的话不丢。
+    /// 按样本数算、不按墙钟：录音线程自己卡一下（写盘慢）时，排队的两路消息还是交替到，不会误判
+    sys_since_mic: f64,
+    /// 麦克风断开、又在暂停时补静音，16 kHz 样本数的小数部分
+    gap_frac: f64,
     /// 开关电脑声音的线程（打开可能卡在授权弹窗上）
     sys: std::sync::mpsc::Sender<sysaudio::Cmd>,
+    /// 第几次打开电脑声音：旧的回执、数据、错误（上一节课、上一次打开的）一律不认
+    sys_n: u64,
     sys_state: SysState,
     /// 打开电脑声音时的默认输出设备和采样率（变了就重开）
     sys_dev: String,
@@ -169,8 +181,9 @@ impl Rec {
                         self.session = None;
                     }
                     let _ = reply.send(r);
-                    self.last_mic = Instant::now();
+                    (self.sys_since_mic, self.gap_frac, self.mic_paused) = (0.0, 0.0, self.shared.paused.load(Ordering::Relaxed));
                     self.shared.sys_err.lock().unwrap().clear();
+                    self.sys_at = None; // 上一节的打开失败不拖累这节开场
                     self.sys_reset();
                     self.sync_sys();
                 }
@@ -201,7 +214,7 @@ impl Rec {
                     self.preview = on;
                     let _ = self.sync_stream();
                 }
-                Ok(Msg::Audio(buf, rate, ch)) => self.on_audio(&buf, rate, ch),
+                Ok(Msg::Audio(buf, rate, ch, paused)) => self.on_audio(&buf, rate, ch, paused),
                 Ok(Msg::StreamError(e)) => {
                     // 设备断开等：丢掉旧流，按名字重开，找不到就落到系统默认麦克风，录音会话不中断。
                     eprintln!("[recorder] stream error: {e}");
@@ -209,15 +222,20 @@ impl Rec {
                     std::thread::sleep(Duration::from_millis(300));
                     let _ = self.sync_stream();
                 }
-                Ok(Msg::Sys(buf, rate)) => self.on_sys(&buf, rate),
-                Ok(Msg::SysError(e)) => {
+                Ok(Msg::Sys(n, buf, rate, paused)) if n == self.sys_n => self.on_sys(&buf, rate, paused),
+                Ok(Msg::Sys(..)) => {}
+                Ok(Msg::SysError(n, e)) => {
                     eprintln!("[recorder] sys stream error: {e}");
-                    if self.sys_state == SysState::Open {
+                    if n == self.sys_n && self.sys_state == SysState::Open {
                         (self.sys_state, self.sys_at) = (SysState::Off, None); // 下一个 2 秒重开，重新判断有没有声音
                         self.sys_reset();
                     }
                 }
-                Ok(Msg::SysOpened(r)) => self.on_sys_opened(r),
+                Ok(Msg::SysOpened(n, r)) => self.on_sys_opened(n, r),
+                Ok(Msg::SysRetry) => {
+                    self.sys_retries = 0;
+                    self.sys_at = Instant::now().checked_sub(Duration::from_secs(45)); // 「一直没声音」60 秒、「打不开」30 秒的重试都提前到十几秒后
+                }
                 Ok(Msg::SysProbe) => {
                     if self.session.is_none() && self.sys_state == SysState::Off {
                         let _ = self.sys.send(sysaudio::Cmd::Probe);
@@ -239,8 +257,8 @@ impl Rec {
     }
 
     /// 网课录电脑声音（打开、关掉都交给 worker 线程，这里只发命令）：没开就开，失败 30 秒后再试；
-    /// 默认输出设备或采样率变了、macOS 上 5 秒没收到声音（tap 断了）就重开并重新判断有没有声音；
-    /// 开着 1 分钟都没听到声音（刚在系统设置里给了授权、会议刚开）就重开，最多 2 次。失败只记原因，不影响录麦克风。
+    /// 默认输出设备或采样率变了就重开并重新判断有没有声音；macOS 上 5 秒没收到回调（tap 断了）重开，最多 30 秒一次，不重算提醒；
+    /// 开着一直没听到声音（刚在系统设置里给了授权、会议刚开）按 1、2、4 分钟……最长 5 分钟的间隔重开。失败只记原因，不影响录麦克风。
     fn sync_sys(&mut self) {
         if !self.session.as_ref().is_some_and(|s| s.sys) {
             if self.sys_state != SysState::Off {
@@ -256,25 +274,26 @@ impl Rec {
             SysState::Off => {}
             SysState::Open => {
                 let moved = sysaudio::default_output() != self.sys_dev;
-                let dead = cfg!(target_os = "macos") && self.sys_msg_at.elapsed() >= Duration::from_secs(5);
-                let quiet = self.shared.sys_heard_at.load(Ordering::Relaxed) == 0 && since.is_some_and(|d| d >= Duration::from_secs(60)) && self.sys_retries < 2;
-                if moved || dead {
-                    self.sys_reset();
-                } else if quiet {
-                    self.sys_retries += 1;
-                } else {
-                    return;
+                let long = |d: Duration| since.is_none_or(|s| s >= d);
+                let dead = cfg!(target_os = "macos") && self.sys_msg_at.elapsed() >= Duration::from_secs(5) && long(Duration::from_secs(30));
+                let quiet = self.shared.sys_heard_at.load(Ordering::Relaxed) == 0 && long(Duration::from_secs((60u64 << self.sys_retries.min(3)).min(300)));
+                match (moved, dead, quiet) {
+                    (true, ..) => self.sys_reset(),
+                    (_, true, _) => {} // tap 断了：重开，但提醒照原来的起点算
+                    (_, _, true) => self.sys_retries += 1,
+                    _ => return,
                 }
             }
         }
         self.sys_at = Some(Instant::now());
         self.sys_state = SysState::Opening;
-        let _ = self.sys.send(sysaudio::Cmd::Open);
+        self.sys_n += 1;
+        let _ = self.sys.send(sysaudio::Cmd::Open(self.sys_n));
     }
 
-    fn on_sys_opened(&mut self, r: Result<String, String>) {
-        if self.sys_state != SysState::Opening {
-            return; // 已经不要了（课结束了），worker 收到 Close 会关掉
+    fn on_sys_opened(&mut self, n: u64, r: Result<String, String>) {
+        if self.sys_state != SysState::Opening || n != self.sys_n {
+            return; // 已经不要了（课结束了、又重开了），worker 按后来的命令关掉或换掉
         }
         match r {
             Ok(dev) => {
@@ -292,43 +311,52 @@ impl Rec {
     /// 重新判断「有没有电脑声音」：开录、换设备、电脑声音断了的时候
     fn sys_reset(&mut self) {
         self.shared.sys_heard_at.store(0, Ordering::Relaxed);
+        self.shared.sys_last_at.store(0, Ordering::Relaxed);
         self.shared.sys_reset_at.store(crate::engine::now_ms(), Ordering::Relaxed);
         self.sys_retries = 0;
     }
 
-    /// 电脑声音：喂给回声消除当参考、排进混音队列。暂停时不排队（继续录后不能冒出暂停时的声音）。
+    /// 电脑声音：喂给回声消除当参考、排进混音队列。采集时在暂停的不排队（继续录后不能冒出暂停时的声音）。
     /// 电脑里的声音不算「还在上课」（voice_at 只看麦克风）：按声音停只在下课后起作用，下课后电脑里放视频、开下一个会不能拖着不停。
-    /// 麦克风断了（拔耳机、重开）超过 150 ms，就用电脑声音推着时间轴写盘，麦克风那路补静音。
-    fn on_sys(&mut self, x: &[f32], rate: u32) {
-        let paused = self.shared.paused.load(Ordering::Relaxed);
+    /// 麦克风断了（上一块麦克风之后已经来了 150 ms 以上电脑声音），就用电脑声音推着时间轴写盘：在录写混音，暂停写等长静音。
+    fn on_sys(&mut self, x: &[f32], rate: u32, paused: bool) {
         let Some(s) = self.session.as_mut().filter(|s| s.sys) else { return };
         self.sys_msg_at = Instant::now();
         let sq: f64 = x.iter().map(|&v| (v * v) as f64).sum();
-        s.sys_sq = (s.sys_sq.0 + sq, s.sys_sq.1 + x.len() as u64);
         s.clean.render(x, rate);
         if paused {
             s.mix.clear();
         } else {
+            s.sys_sq = (s.sys_sq.0 + sq, s.sys_sq.1 + x.len() as u64);
             s.mix.push(x, rate);
         }
-        let stalled = self.last_mic.elapsed() >= Duration::from_millis(150);
-        let n = s.mix.backlog();
         self.sys_lvl = (self.sys_lvl.0 + sq, self.sys_lvl.1 + x.len());
         if self.sys_lvl.1 >= (rate / 8) as usize {
             let rms = (self.sys_lvl.0 / self.sys_lvl.1 as f64).sqrt() as f32;
             self.sys_lvl = (0.0, 0);
-            let now = crate::engine::now_ms();
-            if rms >= HEARD_RMS && self.shared.sys_heard_at.load(Ordering::Relaxed) == 0 {
-                self.shared.sys_heard_at.store(now, Ordering::Relaxed);
+            if rms >= HEARD_RMS && !paused {
+                let now = crate::engine::now_ms();
+                self.shared.sys_last_at.store(now, Ordering::Relaxed);
+                let _ = self.shared.sys_heard_at.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
             }
         }
-        if stalled && n > 0 {
-            let mut out = vec![0.0; n];
-            if let Some(s) = self.session.as_mut() {
-                s.mix.mix_into(&mut out);
-            }
-            self.write(out);
+        self.sys_since_mic += x.len() as f64 / rate as f64;
+        if paused {
+            self.gap_frac += x.len() as f64 * OUT_RATE as f64 / rate as f64; // 麦克风真断了才写，没断由麦克风那路写
         }
+        if self.sys_since_mic < 0.15 {
+            return;
+        }
+        let out = if paused {
+            let n = self.gap_frac as usize;
+            self.gap_frac -= n as f64;
+            vec![0.0; n]
+        } else {
+            let mut out = vec![0.0; s.mix.backlog()];
+            s.mix.mix_into(&mut out);
+            out
+        };
+        self.write(out, paused);
     }
 
     fn sync_stream(&mut self) -> Result<(), String> {
@@ -340,13 +368,13 @@ impl Rec {
         if self.stream.is_some() {
             return Ok(());
         }
-        let (stream, name) = open_stream(&self.mic, self.tx.clone())?;
+        let (stream, name) = open_stream(&self.mic, self.tx.clone(), self.shared.clone())?;
         self.stream = Some(stream);
         *self.shared.mic.lock().unwrap() = name;
         Ok(())
     }
 
-    fn on_audio(&mut self, raw: &[f32], rate: u32, ch: usize) {
+    fn on_audio(&mut self, raw: &[f32], rate: u32, ch: usize, paused: bool) {
         let buf: Vec<f32> = raw.chunks(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect();
         // 电平：约 8 Hz 发一次 level，同时记录「听到声音」。看的是处理前的原始音量，自动结束、空录音判断不受增益影响。
         for &x in &buf {
@@ -367,20 +395,23 @@ impl Rec {
                 let _ = app.emit("level", level_of(rms));
             }
         }
-        self.last_mic = Instant::now();
+        (self.sys_since_mic, self.gap_frac) = (0.0, 0.0);
         let Some(s) = self.session.as_mut() else { return };
         s.probe.add(raw, rate, ch);
+        if paused != self.mic_paused {
+            s.clean.drop_pending(); // 暂停 / 继续的边界：上一块没处理完的尾巴不跨过去
+            self.mic_paused = paused;
+        }
         let mut out = Vec::with_capacity(buf.len() * OUT_RATE as usize / rate as usize + 160);
         s.clean.process(&buf, rate, &mut out);
         if s.sys {
             s.mix.mix_into(&mut out);
         }
-        self.write(out);
+        self.write(out, paused);
     }
 
-    /// 处理好的 16 kHz 样本写进 MP3（暂停时写静音），满 30 秒切一段
-    fn write(&mut self, mut out: Vec<f32>) {
-        let paused = self.shared.paused.load(Ordering::Relaxed);
+    /// 处理好的 16 kHz 样本写进 MP3（采集时在暂停就写静音），满 30 秒切一段
+    fn write(&mut self, mut out: Vec<f32>, paused: bool) {
         let Some(s) = self.session.as_mut() else { return };
         if paused {
             out.fill(0.0);
@@ -475,7 +506,7 @@ fn level_of(rms: f32) -> f32 {
     ((20.0 * rms.log10() + 60.0) / 50.0).clamp(0.0, 1.0) // -60 dBFS → 0，-10 dBFS → 1
 }
 
-fn open_stream(mic: &str, tx: Sender<Msg>) -> Result<(cpal::Stream, String), String> {
+fn open_stream(mic: &str, tx: Sender<Msg>, shared: Arc<Shared>) -> Result<(cpal::Stream, String), String> {
     let host = cpal::default_host();
     let found = if mic.is_empty() {
         None
@@ -488,10 +519,10 @@ fn open_stream(mic: &str, tx: Sender<Msg>) -> Result<(cpal::Stream, String), Str
     let (rate, ch, fmt) = (cfg.sample_rate(), cfg.channels() as usize, cfg.sample_format());
     let cfg: cpal::StreamConfig = cfg.into();
     let stream = match fmt {
-        SampleFormat::F32 => build::<f32>(&dev, &cfg, ch, rate, tx),
-        SampleFormat::I16 => build::<i16>(&dev, &cfg, ch, rate, tx),
-        SampleFormat::U16 => build::<u16>(&dev, &cfg, ch, rate, tx),
-        SampleFormat::I32 => build::<i32>(&dev, &cfg, ch, rate, tx),
+        SampleFormat::F32 => build::<f32>(&dev, &cfg, ch, rate, tx, shared),
+        SampleFormat::I16 => build::<i16>(&dev, &cfg, ch, rate, tx, shared),
+        SampleFormat::U16 => build::<u16>(&dev, &cfg, ch, rate, tx, shared),
+        SampleFormat::I32 => build::<i32>(&dev, &cfg, ch, rate, tx, shared),
         f => return Err(format!("不支持的采样格式 {f:?}")),
     }?;
     stream.play().map_err(|e| format!("麦克风启动失败：{e}"))?;
@@ -504,6 +535,7 @@ fn build<T: SizedSample + Send + 'static>(
     ch: usize,
     rate: u32,
     tx: Sender<Msg>,
+    shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String>
 where
     f32: FromSample<T>,
@@ -512,7 +544,8 @@ where
     dev.build_input_stream(
         cfg,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            let _ = tx.send(Msg::Audio(data.iter().map(|&s| s.to_sample::<f32>()).collect(), rate, ch));
+            let paused = shared.paused.load(Ordering::Relaxed);
+            let _ = tx.send(Msg::Audio(data.iter().map(|&s| s.to_sample::<f32>()).collect(), rate, ch, paused));
         },
         move |e| {
             let _ = etx.send(Msg::StreamError(e.to_string()));
@@ -589,6 +622,11 @@ impl Cleaner {
             done += n;
         }
         self.cap.pend.drain(..done);
+    }
+
+    /// 丢掉不满 10 ms、还没处理的麦克风尾巴
+    pub fn drop_pending(&mut self) {
+        self.cap.pend.clear();
     }
 
     /// 回声消除的参考信号：电脑声音一到就喂（比麦克风录到的回声早），AEC3 自己估延迟
@@ -1169,11 +1207,20 @@ mod tests {
         for (name, mic, aec, file) in [("外放 不开回声消除", &speaker, false, "mix-speaker-noaec.wav"), ("外放 开回声消除", &speaker, true, "mix-speaker-aec.wav"), ("戴耳机 开回声消除", &near, true, "mix-headphone-aec.wav")] {
             let (mic_out, mix) = run(mic, aec);
             save(file, &mix);
+            // 两人同时说：把麦克风那路投影到「老师单独走同一条链路」的输出上（先对齐延迟），
+            // g = 老师的声音还剩多少；余量 = 残留回声 + 失真。分开看，不混成一个数
+            let (s0, s1) = (13 * 16_000, 18 * 16_000);
+            let dot = |l: usize| (s0..s1).map(|i| (mic_out.get(i + l).copied().unwrap_or(0.0) * teacher_ref[i]) as f64).sum::<f64>();
+            let lag = (0..400usize).max_by(|&x, &y| dot(x).total_cmp(&dot(y))).unwrap();
+            let rr = (s0..s1).map(|i| (teacher_ref[i] * teacher_ref[i]) as f64).sum::<f64>();
+            let g = dot(lag) / rr;
+            let res: f64 = (s0..s1).map(|i| { let d = mic_out.get(i + lag).copied().unwrap_or(0.0) as f64 - g * teacher_ref[i] as f64; d * d }).sum();
             println!(
-                "{name}：学生单说时麦克风那路比电脑那路的学生声低 {:.1} dB；老师单说音量 {:+.1} dB；两人同时说老师那路音量 {:+.1} dB（和老师单独走麦克风链路比）",
+                "{name}：学生单说时麦克风那路比电脑那路的学生声低 {:.1} dB；老师单说音量 {:+.1} dB；两人同时说：老师的声音 {:+.1} dB，比残留（回声 + 失真）高 {:.1} dB",
                 db(e(&sys_only, 3, 6) / e(&mic_out, 3, 6)),
                 db(e(&mic_out, 7, 12) / e(&teacher_ref, 7, 12)),
-                db(e(&mic_out, 13, 18) / e(&teacher_ref, 13, 18)),
+                20.0 * g.abs().max(1e-6).log10(),
+                db(g * g * rr / res.max(1e-12)),
             );
         }
     }
@@ -1213,7 +1260,7 @@ mod tests {
         let (sys, _) = std::sync::mpsc::channel();
         let now = Instant::now();
         let session = Session { _awake: None, dir: dir.into(), seq: 1, enc: new_encoder().unwrap(), mp3: vec![], samples: 0, clean: Cleaner::with(true, true), probe: Probe::default(), lv: vec![], peak: (0.0, 0), sys: true, mix: SysMix::default(), sys_sq: (0.0, 0) };
-        Rec { app: None, shared: Arc::default(), tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, last_mic: now, sys, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
+        Rec { app: None, shared: Arc::default(), tx, mic: String::new(), stream: None, session: Some(session), preview: false, lvl: (0.0, 0), voiced: 0, mic_paused: false, sys_since_mic: 0.0, gap_frac: 0.0, sys, sys_n: 1, sys_state: SysState::Open, sys_dev: String::new(), sys_at: None, sys_msg_at: now, sys_retries: 0, sys_lvl: (0.0, 0) }
     }
 
     #[test]
@@ -1221,28 +1268,70 @@ mod tests {
         let dir = tmp("micgap");
         begin(&dir, &Lesson { id: "recGap".into(), ..Default::default() }, "o", 1, 2).unwrap();
         let mut r = test_rec(&dir);
-        r.last_mic = Instant::now() - Duration::from_secs(1); // 拔了耳机，麦克风在重开
+        // 拔了耳机，麦克风在重开：电脑里学生连续说了 2 秒
         for _ in 0..200 {
-            r.on_sys(&[0.1; 480], 48_000); // 电脑里学生连续说了 2 秒
+            r.on_sys(&[0.1; 480], 48_000, false);
         }
         let written = r.session.as_ref().unwrap().samples;
         assert!(written >= 2 * OUT_RATE as usize - MIX_PRIME - 480, "麦克风断开的 2 秒只写了 {written} 个样本");
         // 麦克风回来了：之后时间轴又由麦克风推，电脑声音只排队
-        r.on_audio(&[0.0; 480], 48_000, 1);
+        r.on_audio(&[0.0; 480], 48_000, 1, false);
         let before = r.session.as_ref().unwrap().samples;
-        r.on_sys(&[0.1; 480], 48_000);
+        r.on_sys(&[0.1; 480], 48_000, false);
         assert_eq!(r.session.as_ref().unwrap().samples, before);
+    }
+
+    #[test]
+    fn mic_gap_while_paused_keeps_the_timeline() {
+        let dir = tmp("pausegap");
+        begin(&dir, &Lesson { id: "recPauseGap".into(), ..Default::default() }, "o", 1, 2).unwrap();
+        let mut r = test_rec(&dir);
+        // 暂停中麦克风断了 2 秒：时间轴照样往前走（写静音），恢复后录音不比课堂短
+        for _ in 0..200 {
+            r.on_sys(&[0.3; 480], 48_000, true);
+        }
+        let s = r.session.as_mut().unwrap();
+        assert!((s.samples as i64 - 2 * OUT_RATE as i64).abs() <= 16, "暂停中断麦 2 秒写了 {} 个样本", s.samples);
+        s.flush_level();
+        assert!(s.lv.iter().all(|&l| l == 0), "暂停时写进了声音：{:?}", s.lv);
+    }
+
+    #[test]
+    fn audio_captured_while_paused_stays_silent_even_if_handled_after_resume() {
+        let dir = tmp("pausetag");
+        begin(&dir, &Lesson { id: "recPauseTag".into(), ..Default::default() }, "o", 1, 2).unwrap();
+        let mut r = test_rec(&dir);
+        // 老师已经点了「继续录」（shared.paused = false），但排队里还有暂停时采集的麦克风和电脑声音
+        for _ in 0..50 {
+            r.on_sys(&[0.3; 480], 48_000, true);
+            r.on_audio(&[0.3; 480], 48_000, 1, true);
+        }
+        let s = r.session.as_mut().unwrap();
+        assert!(s.samples > 0);
+        assert_eq!(s.mix.backlog(), 0);
+        s.flush_level();
+        assert!(s.lv.iter().all(|&l| l == 0), "暂停时采集的声音写进了录音：{:?}", s.lv);
+    }
+
+    #[test]
+    fn stale_open_reply_from_previous_lesson_is_ignored() {
+        let dir = tmp("stale");
+        let mut r = test_rec(&dir);
+        (r.sys_state, r.sys_n) = (SysState::Opening, 2);
+        r.on_sys_opened(1, Ok("old".into())); // 上一节课那次打开的回执晚到了
+        assert!(r.sys_state == SysState::Opening && r.sys_dev.is_empty());
+        r.on_sys_opened(2, Err("boom".into()));
+        assert!(r.sys_state == SysState::Off && *r.shared.sys_err.lock().unwrap() == "boom");
     }
 
     #[test]
     fn computer_audio_during_pause_never_reaches_the_file() {
         let dir = tmp("syspause");
         let mut r = test_rec(&dir);
-        r.shared.paused.store(true, Ordering::Relaxed);
         for _ in 0..20 {
-            r.on_sys(&[0.3; 480], 48_000);
+            r.on_sys(&[0.3; 480], 48_000, true);
         }
-        r.shared.paused.store(false, Ordering::Relaxed); // 点了「继续录」
+        // 点了「继续录」
         assert_eq!(r.session.as_ref().unwrap().mix.backlog(), 0);
         let mut out = vec![0.0f32; 160];
         r.session.as_mut().unwrap().mix.mix_into(&mut out);
