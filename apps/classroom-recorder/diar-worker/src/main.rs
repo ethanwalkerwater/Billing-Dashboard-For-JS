@@ -114,6 +114,10 @@ fn run(args: &[String]) -> Result<(), String> {
             proto::Frame::End => break,
         }
     }
+    // 一段都没收到（开录马上停、全部写盘失败）：没有可分的声音，按「时间线为空」交回，App 转腾讯
+    if n_samples < 16000 {
+        return Err("时间线为空".into());
+    }
     feed(&[], true, &mut bitmap)?;
     drop(feed);
     if bitmap.len() as u64 != 1 + n_samples / 160 {

@@ -1,0 +1,16 @@
+菁仕课堂本机分人模型包（diar-worker）随附的第三方模型与软件：
+
+1. Nemotron-3-Diarization（NVIDIA）
+   来源：https://huggingface.co/nvidia/Nemotron-3-Diarization
+   许可：OpenMDW License Agreement, version 1.1（全文见 OpenMDW-1.1.txt）
+   本包使用的是非官方 ONNX 转换（Olicorne/Nemotron-3-Diarization-web-onnx，同为 OpenMDW-1.1，
+   "This is an unofficial conversion: all credit for the model goes to NVIDIA"），
+   并由菁仕教育转换为 ONNX Runtime 的 .ort 格式（数值未改动）。
+   Copyright (c) NVIDIA Corporation. All rights reserved.
+
+2. CAM++ 说话人嵌入模型（3D-Speaker，zh_en 16k common advanced）
+   来源：https://github.com/modelscope/3D-Speaker
+   许可：Apache License 2.0（全文见 Apache-2.0.txt）；已转换为 .ort 格式。
+
+3. ONNX Runtime 1.23（Microsoft），静态链接在 diar-worker 中
+   许可：MIT（见 onnxruntime-LICENSE.txt），第三方声明见 onnxruntime-ThirdPartyNotices.txt。
