@@ -11,7 +11,7 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use mp3lame_encoder::{Bitrate, Builder, Encoder, FlushNoGap, MonoPcm, Quality};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sonora::config::{GainController2, HighPassFilter, NoiseSuppression, NoiseSuppressionLevel};
+use sonora::config::{EchoCanceller, GainController2, HighPassFilter, NoiseSuppression, NoiseSuppressionLevel};
 use sonora::{AudioProcessing, Config, StreamConfig};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -129,7 +129,7 @@ impl Rec {
             match rx.recv_timeout(Duration::from_secs(2)) {
                 Ok(Msg::Start { dir, seq, sys, reply }) => {
                     let awake = keepawake::Builder::default().idle(true).reason("正在录制课堂").app_name("菁仕课堂").app_reverse_domain("asia.jsjy.classroom").create();
-                    let r = new_encoder().map(|enc| Session { _awake: awake.ok(), dir, seq, enc, mp3: Vec::new(), samples: 0, clean: Cleaner::new(), probe: Probe::default(), lv: Vec::new(), peak: (0.0, 0), sys, mix: SysMix::default(), sys_sq: (0.0, 0) });
+                    let r = new_encoder().map(|enc| Session { _awake: awake.ok(), dir, seq, enc, mp3: Vec::new(), samples: 0, clean: Cleaner::with(true, sys), probe: Probe::default(), lv: Vec::new(), peak: (0.0, 0), sys, mix: SysMix::default(), sys_sq: (0.0, 0) });
                     let r = r.and_then(|s| {
                         self.session = Some(s);
                         self.sync_stream()
@@ -247,6 +247,7 @@ impl Rec {
         let Some(s) = self.session.as_mut().filter(|s| s.sys) else { return };
         let sq: f64 = x.iter().map(|&v| (v * v) as f64).sum();
         s.sys_sq = (s.sys_sq.0 + sq, s.sys_sq.1 + x.len() as u64);
+        s.clean.render(x, rate);
         s.mix.push(x, rate);
         self.sys_lvl = (self.sys_lvl.0 + sq, self.sys_lvl.1 + x.len());
         if self.sys_lvl.1 >= (rate / 8) as usize {
@@ -448,53 +449,86 @@ where
 /// 每节课新建一个，增益从头适应。
 pub struct Cleaner {
     apm: AudioProcessing,
+    cap: Frames,
+    /// 网课回声消除的参考：电脑正在放的声音
+    render: Frames,
+    rout: Vec<f32>,
+}
+
+/// 把任意大小的块攒成 APM 要的 10 ms 一帧。
+/// 采样率不是 100 的整数倍（如 22050）时，10 ms 凑不成整数个采样，先线性降到 16 kHz 再处理
+#[derive(Default)]
+struct Frames {
     rate: u32,
-    /// 采样率不是 100 的整数倍（如 22050）时，10 ms 凑不成整数个采样，先线性降到 16 kHz 再处理
     pre: Option<Resampler>,
     pend: Vec<f32>,
 }
 
-impl Cleaner {
-    pub fn new() -> Self {
-        Self::with(true)
-    }
-
-    /// mic = false：电脑声音（会议软件已经降过噪）只做自动增益和降采样（APM 自带的重采样有抗混叠，比线性插值干净）
-    fn with(mic: bool) -> Self {
-        let config = Config {
-            high_pass_filter: mic.then(HighPassFilter::default),
-            noise_suppression: mic.then(|| NoiseSuppression { level: NoiseSuppressionLevel::Low, ..Default::default() }),
-            gain_controller2: Some(GainController2 { adaptive_digital: Some(Default::default()), ..Default::default() }),
-            ..Default::default()
-        };
-        let apm = AudioProcessing::builder().config(config).capture_config(StreamConfig::new(OUT_RATE, 1)).build();
-        Self { apm, rate: 0, pre: None, pend: Vec::new() }
-    }
-
-    /// 单声道 `rate` Hz 进，处理好的 16 kHz 出（追加到 out）；不满 10 ms 的尾巴留到下一次。
-    pub fn process(&mut self, input: &[f32], rate: u32, out: &mut Vec<f32>) {
+impl Frames {
+    /// 追加样本，返回攒出来的帧的格式和每帧样本数
+    fn push(&mut self, input: &[f32], rate: u32) -> (StreamConfig, usize) {
         if rate != self.rate {
-            self.rate = rate;
-            self.pend.clear();
-            self.pre = (rate % 100 != 0).then(|| Resampler::new(rate, OUT_RATE));
+            *self = Frames { rate, pre: (rate % 100 != 0).then(|| Resampler::new(rate, OUT_RATE)), pend: Vec::new() };
         }
         match &mut self.pre {
             Some(r) => r.process(input, &mut self.pend),
             None => self.pend.extend_from_slice(input),
         }
-        let in_cfg = StreamConfig::new(if self.pre.is_some() { OUT_RATE } else { rate }, 1);
+        let cfg = StreamConfig::new(if self.pre.is_some() { OUT_RATE } else { rate }, 1);
+        (cfg, cfg.num_frames())
+    }
+}
+
+impl Cleaner {
+    pub fn new() -> Self {
+        Self::with(true, false)
+    }
+
+    /// mic = false：电脑声音（会议软件已经降过噪）只做自动增益和降采样（APM 自带的重采样有抗混叠，比线性插值干净）。
+    /// aec = true：网课的麦克风开回声消除（WebRTC AEC3），参考信号由 render() 喂电脑正在放的声音：
+    /// 外放时学生的声音会被麦克风再录一遍，和电脑声音那路叠成回声。合成测试（aec_experiment）：只有学生说话时回声压掉 36–56 dB，
+    /// 老师单说不受影响；戴耳机没有回声时两人同时说老师的声音有轻微损伤（SNR 约 13 dB），外放同时说时残留回声和损伤约 3 dB
+    fn with(mic: bool, aec: bool) -> Self {
+        let config = Config {
+            high_pass_filter: mic.then(HighPassFilter::default),
+            echo_canceller: aec.then(EchoCanceller::default),
+            noise_suppression: mic.then(|| NoiseSuppression { level: NoiseSuppressionLevel::Low, ..Default::default() }),
+            gain_controller2: Some(GainController2 { adaptive_digital: Some(Default::default()), ..Default::default() }),
+            ..Default::default()
+        };
+        let apm = AudioProcessing::builder().config(config).capture_config(StreamConfig::new(OUT_RATE, 1)).render_config(StreamConfig::new(OUT_RATE, 1)).build();
+        Self { apm, cap: Frames::default(), render: Frames::default(), rout: Vec::new() }
+    }
+
+    /// 单声道 `rate` Hz 进，处理好的 16 kHz 出（追加到 out）；不满 10 ms 的尾巴留到下一次。
+    pub fn process(&mut self, input: &[f32], rate: u32, out: &mut Vec<f32>) {
+        let (in_cfg, n) = self.cap.push(input, rate);
         let out_cfg = StreamConfig::new(OUT_RATE, 1);
-        let (n, m) = (in_cfg.num_frames(), out_cfg.num_frames());
+        let m = out_cfg.num_frames();
         let mut done = 0;
-        while self.pend.len() - done >= n {
+        while self.cap.pend.len() - done >= n {
             let at = out.len();
             out.resize(at + m, 0.0);
-            if let Err(e) = self.apm.process_capture_f32_with_config(&[&self.pend[done..done + n]], &in_cfg, &out_cfg, &mut [&mut out[at..]]) {
+            if let Err(e) = self.apm.process_capture_f32_with_config(&[&self.cap.pend[done..done + n]], &in_cfg, &out_cfg, &mut [&mut out[at..]]) {
                 eprintln!("[recorder] apm: {e}");
             }
             done += n;
         }
-        self.pend.drain(..done);
+        self.cap.pend.drain(..done);
+    }
+
+    /// 回声消除的参考信号：电脑声音一到就喂（比麦克风录到的回声早），AEC3 自己估延迟
+    pub fn render(&mut self, input: &[f32], rate: u32) {
+        let (cfg, n) = self.render.push(input, rate);
+        self.rout.resize(n, 0.0);
+        let mut done = 0;
+        while self.render.pend.len() - done >= n {
+            if let Err(e) = self.apm.process_render_f32_with_config(&[&self.render.pend[done..done + n]], &cfg, &cfg, &mut [&mut self.rout[..]]) {
+                eprintln!("[recorder] apm render: {e}");
+            }
+            done += n;
+        }
+        self.render.pend.drain(..done);
     }
 }
 
@@ -513,7 +547,7 @@ const MIX_MAX: usize = OUT_RATE as usize / 2;
 
 impl Default for SysMix {
     fn default() -> Self {
-        Self { clean: Cleaner::with(false), q: VecDeque::new(), tmp: Vec::new(), primed: false }
+        Self { clean: Cleaner::with(false, false), q: VecDeque::new(), tmp: Vec::new(), primed: false }
     }
 }
 
@@ -978,6 +1012,90 @@ mod tests {
             }
             println!("sec {sec}: out {n} samples, mixed rms {:.4}, sys peak-block rms {raw:.4}, queue max {most}", (sq / n.max(1) as f64).sqrt());
         }
+    }
+
+    /// 回声消除实验（手动跑）：AEC_DIR 里 a.wav = 学生（电脑放出来的）、b.wav = 老师，48 kHz 单声道 f32。
+    /// 0–6 秒只有学生，6–12 秒只有老师，12–18 秒两人同时说。外放：麦克风 = 老师 + 学生延迟 40 ms 的回声；戴耳机：麦克风 = 老师。
+    #[test]
+    #[ignore]
+    fn aec_experiment() {
+        let dir = std::env::var("AEC_DIR").expect("AEC_DIR");
+        let wav = |n: &str| -> Vec<f32> {
+            let b = std::fs::read(format!("{dir}/{n}")).unwrap();
+            let at = b.windows(4).position(|w| w == b"data").unwrap() + 8;
+            b[at..].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+        };
+        let (a, b) = (wav("a.wav"), wav("b.wav"));
+        let sr = 48_000usize;
+        // LEAD：前面再加几秒「学生单说 + 老师单说」交替，看收敛久了以后的表现
+        let lead: usize = std::env::var("LEAD").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let len = 18 * sr;
+        let at = |v: &Vec<f32>, i: isize| if i >= 0 && (i as usize) < v.len() { v[i as usize] * 0.5 } else { 0.0 };
+        let render0: Vec<f32> = (0..len).map(|i| if i < 6 * sr || i >= 12 * sr { at(&a, (if i < 6 * sr { i } else { i - 6 * sr }) as isize) } else { 0.0 }).collect();
+        let near0: Vec<f32> = (0..len).map(|i| if i >= 6 * sr { at(&b, (if i < 12 * sr { i - 6 * sr } else { i - 12 * sr + 6 * sr }) as isize) } else { 0.0 }).collect();
+        let pre = |v: &Vec<f32>| -> Vec<f32> { (0..lead).flat_map(|_| v[..12 * sr].iter().copied()).chain(v.iter().copied()).collect() };
+        let (render, near) = (pre(&render0), pre(&near0));
+        let off = lead * 12; // 统计区间整体后移的秒数
+        let len = render.len();
+        let (d1, d2) = (40 * sr / 1000, 90 * sr / 1000);
+        let mut lp = 0.0f32;
+        let echo: Vec<f32> = (0..len).map(|i| {
+            let x = if i >= d1 { render[i - d1] } else { 0.0 } * 0.6 + if i >= d2 { render[i - d2] } else { 0.0 } * 0.25;
+            lp += 0.5 * (x - lp); // 扬声器 + 房间的一点低通
+            lp
+        }).collect();
+        let run = |mic: &[f32], aec: bool| -> Vec<f32> {
+            let config = Config { high_pass_filter: Some(HighPassFilter::default()), echo_canceller: aec.then(EchoCanceller::default), ..Default::default() };
+            let mut apm = AudioProcessing::builder().config(config).capture_config(StreamConfig::new(48_000, 1)).render_config(StreamConfig::new(48_000, 1)).build();
+            let (ci, ro) = (StreamConfig::new(48_000, 1), StreamConfig::new(16_000, 1));
+            let mut out = vec![0.0f32; len / 3];
+            let mut rd = vec![0.0f32; 480];
+            for f in 0..len / 480 {
+                let r = &render[f * 480..f * 480 + 480];
+                apm.process_render_f32_with_config(&[r], &ci, &ci, &mut [&mut rd[..]]).unwrap();
+                apm.process_capture_f32_with_config(&[&mic[f * 480..f * 480 + 480]], &ci, &ro, &mut [&mut out[f * 160..f * 160 + 160]]).unwrap();
+            }
+            out
+        };
+        let speaker: Vec<f32> = near.iter().zip(&echo).map(|(n, e)| n + e).collect();
+        let nref = run(&near, false); // 老师的声音过同样的高通，当基准
+        let e = |v: &[f32], s: usize, t: usize| v[s * 16_000..t * 16_000].iter().map(|&x| (x * x) as f64).sum::<f64>().max(1e-12);
+        // AEC 会让输出晚几毫秒：先在老师单说那段找对齐的偏移，再按偏移算 SNR（误差 = 回声残留 + 对老师声音的损伤）
+        let snr = |out: &[f32], s: usize, t: usize| {
+            let lag = (0..400usize).max_by(|&x, &y| {
+                let c = |l: usize| ((off + 7) * 16_000..(off + 12) * 16_000).map(|i| (out[i + l] * nref[i]) as f64).sum::<f64>();
+                c(x).total_cmp(&c(y))
+            }).unwrap();
+            let err: Vec<f32> = (0..nref.len()).map(|i| out.get(i + lag).copied().unwrap_or(0.0) - nref[i]).collect();
+            (10.0 * (e(&nref, s, t) / e(&err, s, t)).log10(), lag)
+        };
+        for (name, mic, aec) in [("外放 无AEC", &speaker, false), ("外放 AEC", &speaker, true), ("耳机 无AEC", &near, false), ("耳机 AEC", &near, true)] {
+            let out = run(mic, aec);
+            let erle = 10.0 * (e(&run(mic, false), off + 3, off + 6) / e(&out, off + 3, off + 6)).log10();
+            let ((solo, lag), (both, _)) = (snr(&out, off + 7, off + 12), snr(&out, off + 13, off + 18));
+            println!("{name}: 只有学生时回声压掉 {erle:.1} dB；老师单说 SNR {solo:.1} dB；两人同时说 SNR {both:.1} dB（偏移 {lag}）");
+        }
+    }
+
+    #[test]
+    fn online_cleaner_cancels_speaker_echo() {
+        // 电脑放白噪声，麦克风录到它延迟 30 ms、减半的回声；按 10 ms 交替喂参考和麦克风（块大小故意不齐），后 2 秒看压掉多少
+        let mut x = 12345u32;
+        let noise: Vec<f32> = (0..48_000 * 5).map(|_| { x ^= x << 13; x ^= x >> 17; x ^= x << 5; (x as f32 / u32::MAX as f32 - 0.5) * 0.4 }).collect();
+        let mic: Vec<f32> = (0..noise.len()).map(|i| if i >= 1440 { noise[i - 1440] * 0.5 } else { 0.0 }).collect();
+        let energy = |aec: bool| {
+            let mut c = Cleaner::with(true, aec);
+            let mut out = Vec::new();
+            for (r, m) in noise.chunks(512).zip(mic.chunks(512)) {
+                if aec {
+                    c.render(r, 48_000);
+                }
+                c.process(m, 48_000, &mut out);
+            }
+            out[out.len() - 32_000..].iter().map(|&v| (v * v) as f64).sum::<f64>()
+        };
+        let (plain, aec) = (energy(false), energy(true));
+        assert!(plain > 0.0 && aec < plain / 100.0, "回声只压掉 {:.1} dB", 10.0 * (plain / aec.max(1e-12)).log10());
     }
 
     #[test]

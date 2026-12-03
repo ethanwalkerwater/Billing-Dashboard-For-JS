@@ -24,7 +24,7 @@ function render() {
   pill.classList.toggle('paused', rec.mode === 'paused');
   const adhoc = Boolean(l?.kind);
   let h = '';
-  if (rec.mode === 'pre') h = `<span class="col"><span class="t1">${esc(l?.start)} ${title}</span><span class="t2">${esc(rec.autoStartAt)} 自动开始录制 · ${l?.onlineClass ? '网课请戴耳机' : '麦克风正常'}</span></span>${WAVE('green')}<button class="btn" data-act="start">现在开始</button>`;
+  if (rec.mode === 'pre') h = `<span class="col"><span class="t1">${esc(l?.start)} ${title}</span><span class="t2">${esc(rec.autoStartAt)} 自动开始录制 · ${l?.onlineClass ? '网课建议戴耳机' : '麦克风正常'}</span></span>${WAVE('green')}<button class="btn" data-act="start">现在开始</button>`;
   // 网课开录 3 分钟没听到电脑里的声音：多半是没授权或会议开在手机上，录音照常继续
   // 系统太旧就直说；其他打不开的原因（多半是没授权）对老师没用，统一给做法，原因随 finish 报给云端
   else if (sysSilent) {
