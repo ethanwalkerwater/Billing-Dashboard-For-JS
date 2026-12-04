@@ -891,6 +891,8 @@ mod tests {
         let (a, sha) = tar("b.tar.gz");
         let pack = install(&models, "v1", &sha, &sha.to_uppercase(), &a).unwrap();
         assert!(pack_ready(&pack) && verify_worker(&pack).is_ok() && !a.exists());
+        use std::os::unix::fs::PermissionsExt;
+        assert_ne!(std::fs::metadata(pack.join(WORKER)).unwrap().permissions().mode() & 0o111, 0, "解压后 worker 仍可执行");
         clean_models(&models, "v1", false);
         let mut left: Vec<_> = std::fs::read_dir(&models).unwrap().flatten().map(|e| e.file_name()).collect();
         left.sort();
