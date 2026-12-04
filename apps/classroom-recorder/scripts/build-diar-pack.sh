@@ -20,6 +20,7 @@ case "$target" in
   x86_64-pc-windows-msvc)
     plat=win-x64; ext=onnx
     cp "${WORKER_EXE:?给 CI 编好的 diar-worker.exe 路径}" "$stage/diar-worker.exe"
+    cp "$(dirname "$WORKER_EXE")"/*.dll "$stage/"   # CI 一起给的 VC++ 运行库（msvcp140 等 4 个）
     ;;
   *) echo "不支持的目标 $target" >&2; exit 1 ;;
 esac
