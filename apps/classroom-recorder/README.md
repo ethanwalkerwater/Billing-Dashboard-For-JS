@@ -189,8 +189,8 @@ npm run app:build -w @jingshi/classroom-recorder   # 本机打包
 
 1. 改 `src-tauri/tauri.conf.json` 和 `src-tauri/Cargo.toml` 的 `version`（例如 0.1.3），提交。
 2. `git tag classroom-v0.1.3 && git push origin classroom-v0.1.3`：GitHub Actions 打 macOS（通用版）+ Windows 安装包，用 `TAURI_SIGNING_PRIVATE_KEY` 给更新包签名，产物留在这次构建里。此时老师端什么都不会发生。
-3. 构建成功后 `node apps/classroom-recorder/scripts/publish-release.mjs classroom-v0.1.3`（gh 要登录仓库管理员账号）：把安装包传到 CloudBase 静态托管 `https://app.jsjy.asia/downloads/classroom/`，最后传 `latest.json`（上线开关），再在 GitHub 建 Release 留档。
-4. 老师打开 App 时（启动、从菜单栏 / 托盘打开主窗口，24 小时最多一次）查 `latest.json`，有新版就在后台下载好，标题栏出现「新版本 x · 重启更新」，老师点了才装（录课中不能装）；设置里也能手动「检查更新」（`src-tauri/src/update.rs`）。`latest.json` 是静态文件，不花云函数资源点。0.1.3 / 0.1.4 还是每小时自动检查并静默安装，会自动升到下一个发布的版本。
+3. 构建成功后 `node apps/classroom-recorder/scripts/publish-release.mjs classroom-v0.1.3 更新内容.txt`（gh 要登录仓库管理员账号；更新内容一行一条、2–3 条老师看得懂的话，写进 `latest.json` 的 `notes`，显示在新版本弹窗里，先给用户确认）：把安装包传到 CloudBase 静态托管 `https://app.jsjy.asia/downloads/classroom/`，最后传 `latest.json`（上线开关），再在 GitHub 建 Release 留档。
+4. 老师打开 App 时（启动、从菜单栏 / 托盘打开主窗口，24 小时最多一次）和每天早上 7 点拉课表时查 `latest.json`，有新版就在后台下载好。0.1.21 起：老师空闲时屏幕中间弹窗「菁仕课堂有新版本 x」（立即更新 / 稍后），空闲 = 没在录、填主题、上传、本机分人，且不在任何一节课的「开课前 30 分钟～下课后 40 分钟」里（录没录都算，拖堂了录音停了也不打扰）（`engine.rs` 的 `update_idle`）；课堂总结通知在显示时排在它后面；点「稍后」到下一节课下课 40 分钟后再弹，今天没课了就明早 7 点（App 重启会提前再弹）。标题栏实心按钮「更新到 x」、菜单栏「更新到 x」随时可点，上课时变灰写「下课后可更新到 x」。装完重启后右上角提示「已更新到 x」。0.1.20 及以前的 App 还是标题栏小标签「新版本 x · 重启更新」，升到 0.1.21 要靠它。设置里也能手动「检查更新」（`src-tauri/src/update.rs`）。`latest.json` 是静态文件，不花云函数资源点。0.1.3 / 0.1.4 还是每小时自动检查并静默安装，会自动升到下一个发布的版本。
 
 首次安装链接：`https://app.jsjy.asia/downloads/classroom/jingshi-classroom-mac.dmg`、`…/jingshi-classroom-windows-setup.exe`。
 签名私钥和密码在发版电脑的 `~/.tauri/jingshi-classroom.key(.password)`，同时存在 GitHub Secrets；**丢了私钥，已装的 App 就再也收不到更新**，只能让老师手动重装。

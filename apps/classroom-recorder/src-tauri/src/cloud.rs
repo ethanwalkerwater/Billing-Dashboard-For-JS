@@ -216,7 +216,13 @@ pub async fn fetch_loop(core: Arc<Core>) {
         let due = last == 0 || now >= crate::engine::next_morning(last);
         if (with_status || due) && core.lock().cfg.token.is_some() {
             match fetch_lessons(&core, with_status).await {
-                Ok(()) => discard_pending(&core).await,
+                Ok(()) => {
+                    discard_pending(&core).await;
+                    // 每天早上拉到课表时顺便查一次新版本（静态文件，不花资源点）；拉失败 5 分钟重试时不跟着查
+                    if due {
+                        crate::update::daily(&core);
+                    }
+                }
                 Err(e) => eprintln!("[lessons] {e}"),
             }
             let c = core.clone();

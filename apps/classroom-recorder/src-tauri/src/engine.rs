@@ -20,6 +20,9 @@ const PRE: i64 = 10 * MIN; // 开课前 10 分钟出胶囊
 const AUTO_START: i64 = 3 * MIN; // 开课前 3 分钟自动开录
 const MANUAL_EARLY: i64 = 30 * MIN; // 最早提前 30 分钟手动开录
 const LATE_START: i64 = 10 * MIN; // 下课后 10 分钟内还能自动开录（崩溃 / 晚开 App）
+// 新版本弹窗避开上课：课前 30 分钟起（Mac 更新后可能要重新允许麦克风，留出时间）到下课后 40 分钟（拖堂了但没在录也不打扰）
+const UPDATE_BEFORE: i64 = 30 * MIN;
+const UPDATE_AFTER: i64 = 40 * MIN;
 const CAP: i64 = 30 * MIN; // 拖堂最多录到下课后 30 分钟
 const QUIET: i64 = 3 * MIN; // 下课后连续 3 分钟没人说话 → 胶囊问「是否结束」
 const ASK: i64 = MIN; // 问了 1 分钟没人理就停；到上限前也提前 1 分钟倒计时
@@ -203,6 +206,28 @@ pub fn pre_lesson<'a>(now: i64, lessons: &'a [Lesson], ended: &HashSet<String>) 
 
 const HOUR: i64 = 60 * MIN;
 
+/// 这节课挡不挡新版本弹窗：课表里的课不管录没录、录完没有都算（拖堂时录音可能已经停了），临时取消的不算
+fn blocks_update(l: &Lesson) -> bool {
+    l.status != "cancelled" && !is_adhoc(&l.id) && !is_merged(&l.id)
+}
+
+/// 能不能弹新版本：没在录、填主题、上传（mode 是 idle / gone），分人没在跑，
+/// 也不在任何一节课的 [开课前 30 分钟, 下课后 40 分钟) 里（连堂课间也算在内）
+pub fn update_idle(now: i64, lessons: &[Lesson], mode: &str, diar_busy: bool) -> bool {
+    matches!(mode, "idle" | "gone") && !diar_busy && !lessons.iter().any(|l| blocks_update(l) && now >= l.start_at - UPDATE_BEFORE && now < l.end_at + UPDATE_AFTER)
+}
+
+/// 新版本弹窗（已下载好时）：安装中一直在；没装成功的空闲时一直在（等老师重试或稍后）；
+/// 否则空闲、过了「稍后」、没有别的通知在显示（课堂总结优先）才弹
+pub fn show_update(phase: &str, idle: bool, snooze_over: bool, toast: bool) -> bool {
+    phase == "installing" || (idle && (phase == "failed" || (snooze_over && !toast)))
+}
+
+/// 点了「稍后」：下一节课下课 40 分钟后再弹；今天没有课了就明早 7 点（老师打开电脑时）
+pub fn snooze_until(now: i64, lessons: &[Lesson]) -> i64 {
+    lessons.iter().filter(|l| blocks_update(l) && l.end_at > now).map(|l| l.end_at + UPDATE_AFTER).fold(next_morning(now), i64::min)
+}
+
 /// t 之后的第一个北京时间早上 7 点（每天自动拉一次课表的时间点）
 pub fn next_morning(t: i64) -> i64 {
     const DAY: i64 = 24 * HOUR;
@@ -242,6 +267,8 @@ pub struct Config {
     pub session_nonce: String,
     /// 课表里第一次出现网课时已经让 macOS 弹过「录制电脑音频」授权
     pub sys_asked: bool,
+    /// 点「立即更新」时记下的（新版本, 更新内容）：重启后正是这个版本就提示「已更新到 x」，然后清掉
+    pub just_updated: Option<(String, Vec<String>)>,
 }
 
 pub struct Active {
@@ -349,6 +376,12 @@ pub struct Inner {
     preview_on: bool,
     /// 已下载好、等老师点「重启更新」的新版本号
     pub update_ready: Option<String>,
+    /// 新版本的更新内容（latest.json 的 notes，一行一条）
+    pub update_notes: Vec<String>,
+    /// 点了「稍后」：到这个时间之前不弹。shortcut: 只在内存里，App 重启后会提前再弹；老师反馈烦再存进 config.json
+    pub update_snooze: i64,
+    /// "" / "installing" / "failed"：安装中弹窗一直在，没装成功的空闲时一直在
+    pub update_phase: &'static str,
     retry_at: i64,
     last_tick: i64,
     last_json: String,
@@ -501,6 +534,9 @@ struct View {
     naming: bool,
     fab: bool,
     toast: bool,
+    update: bool,
+    /// 菜单里的「更新到 x」：(文字, 能不能点)；没有新版本时为 None
+    update_item: Option<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -514,6 +550,8 @@ struct TrayUi {
     naming: bool,
     fab: bool,
     toast: bool,
+    update: bool,
+    update_item: Option<(String, bool)>,
 }
 
 pub struct Core {
@@ -1004,7 +1042,7 @@ impl Core {
         r
     }
 
-    fn state_json(&self, g: &Inner, r: &RecView) -> Value {
+    fn state_json(&self, g: &Inner, r: &RecView, now: i64) -> Value {
         let saved = r
             .lesson_id
             .as_deref()
@@ -1046,13 +1084,29 @@ impl Core {
             "selectedLessonId": g.selected,
             "version": self.app.package_info().version.to_string(),
             "updateReady": g.update_ready,
+            "updateNotes": g.update_notes,
+            "updatePhase": g.update_phase,
+            "updateIdle": self.update_idle(g, r, now),
         })
     }
 
     pub fn state_now(&self) -> Value {
         let g = self.lock();
-        let r = self.rec_view(&g, now_ms());
-        self.state_json(&g, &r)
+        let now = now_ms();
+        let r = self.rec_view(&g, now);
+        self.state_json(&g, &r, now)
+    }
+
+    fn update_idle(&self, g: &Inner, r: &RecView, now: i64) -> bool {
+        update_idle(now, &g.lessons, r.mode, crate::diar::busy(now))
+    }
+
+    /// 「立即更新」前的检查，和弹窗、按钮变灰用同一条规则
+    pub fn can_update_now(&self) -> bool {
+        let g = self.lock();
+        let now = now_ms();
+        let r = self.rec_view(&g, now);
+        self.update_idle(&g, &r, now)
     }
 
     fn tray_status(&self, g: &Inner, r: &RecView, now: i64) -> String {
@@ -1083,7 +1137,8 @@ impl Core {
             g.preview_on = preview;
             let _ = self.rec.send(Msg::Preview(preview));
         }
-        let state = self.state_json(g, &r);
+        let state = self.state_json(g, &r, now);
+        let idle = self.update_idle(g, &r, now);
         // 计时由 Web 端从上次快照本地累加，秒数变化本身不推送，否则录音时每秒整份快照重发、三个窗口整页重绘
         let mut key = state.clone();
         if let Some(rec) = key.get_mut("rec").and_then(Value::as_object_mut) {
@@ -1107,6 +1162,8 @@ impl Core {
             // 有胶囊时胶囊就是入口，悬浮按钮让位
             fab: g.cfg.token.is_some() && !g.cfg.hide_fab && !pill,
             toast: g.toast.is_some(),
+            update: g.update_ready.is_some() && show_update(g.update_phase, idle, now >= g.update_snooze, g.toast.is_some()),
+            update_item: g.update_ready.as_ref().map(|v| if idle { (format!("更新到 {v}"), true) } else { (format!("下课后可更新到 {v}"), false) }),
         }
     }
 
@@ -1125,13 +1182,14 @@ impl Core {
         }
         let mut ui = self.ui.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tray) = self.app.tray_by_id("main") {
-            if ui.status_item.is_none() || ui.recording != v.recording || ui.paused != v.paused {
-                match build_menu(&self.app, &v.status, v.recording, v.paused) {
+            if ui.status_item.is_none() || ui.recording != v.recording || ui.paused != v.paused || ui.update_item != v.update_item {
+                match build_menu(&self.app, &v.status, v.recording, v.paused, v.update_item.as_ref()) {
                     Ok((menu, item)) => {
                         let _ = tray.set_menu(Some(menu));
                         ui.status_item = Some(item);
                         ui.recording = v.recording;
                         ui.paused = v.paused;
+                        ui.update_item = v.update_item.clone();
                         ui.status = v.status.clone();
                     }
                     Err(e) => eprintln!("[tray] menu: {e}"),
@@ -1183,6 +1241,12 @@ impl Core {
             ui.toast = v.toast;
             if let Some(w) = self.app.get_webview_window("toast") {
                 let _ = if v.toast { w.show() } else { w.hide() };
+            }
+        }
+        if v.update != ui.update {
+            ui.update = v.update;
+            if let Some(w) = self.app.get_webview_window("update") {
+                let _ = if v.update { w.center().and_then(|_| w.show()) } else { w.hide() };
             }
         }
     }
@@ -1565,8 +1629,10 @@ fn clear_auth(g: &mut Inner) {
     g.login_gen += 1;
 }
 
-fn build_menu(app: &AppHandle, status: &str, recording: bool, paused: bool) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>)> {
+fn build_menu(app: &AppHandle, status: &str, recording: bool, paused: bool, update: Option<&(String, bool)>) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>)> {
     let status = MenuItem::with_id(app, "status", status, false, None::<&str>)?;
+    let up = update.map(|(text, on)| MenuItem::with_id(app, "install", text, *on, None::<&str>)).transpose()?;
+    let s0 = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open", "打开菁仕课堂", true, None::<&str>)?;
     let pause = if paused { MenuItem::with_id(app, "resume", "继续录制", true, None::<&str>)? } else { MenuItem::with_id(app, "pause", "暂停录制", true, None::<&str>)? };
     let stop = MenuItem::with_id(app, "stop", "结束录制…", true, None::<&str>)?;
@@ -1574,7 +1640,11 @@ fn build_menu(app: &AppHandle, status: &str, recording: bool, paused: bool) -> t
     let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let (s1, s2) = (PredefinedMenuItem::separator(app)?, PredefinedMenuItem::separator(app)?);
-    let mut items: Vec<&dyn IsMenuItem<Wry>> = vec![&status, &s1, &open];
+    let mut items: Vec<&dyn IsMenuItem<Wry>> = vec![&status, &s1];
+    if let Some(up) = &up {
+        items.extend([up as &dyn IsMenuItem<Wry>, &s0]);
+    }
+    items.push(&open);
     if recording {
         items.extend([&pause as &dyn IsMenuItem<Wry>, &stop]);
     } else {
@@ -1961,5 +2031,36 @@ mod tests {
         std::fs::write(dir.join("lesson.json"), b"{oops").unwrap();
         assert!(recorder::update(&dir, |_| ()).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn update_prompt_waits_for_idle_and_snoozes_to_next_class_end() {
+        let ls = vec![lesson("a", T0 + 60 * MIN, 90, "upcoming")]; // 17:00–18:30
+        assert!(update_idle(T0, &ls, "idle", false));
+        assert!(update_idle(T0, &ls, "gone", false));
+        assert!(!update_idle(T0 + 31 * MIN, &ls, "idle", false), "课前 30 分钟内不弹");
+        for mode in ["pre", "recording", "paused", "processing", "naming"] {
+            assert!(!update_idle(T0, &ls, mode, false), "{mode}");
+        }
+        assert!(!update_idle(T0, &ls, "idle", true), "分人在跑");
+        assert!(!update_idle(T0 + 185 * MIN, &ls, "idle", false), "下课后 40 分钟内");
+        assert!(update_idle(T0 + 190 * MIN, &ls, "idle", false));
+        let done = [lesson("a", T0 + 60 * MIN, 90, "done")];
+        assert!(!update_idle(T0 + 170 * MIN, &done, "idle", false), "录音已经停了、拖堂也不弹");
+        assert!(update_idle(T0 + 100 * MIN, &[lesson("a", T0 + 60 * MIN, 90, "cancelled")], "idle", false), "临时取消的课不挡");
+        // 稍后：下一节课下课后 40 分钟；今天没课了就明早 7 点
+        assert_eq!(snooze_until(T0, &ls), T0 + 190 * MIN);
+        assert_eq!(snooze_until(T0 + 200 * MIN, &ls), T0 + 15 * HOUR);
+    }
+
+    #[test]
+    fn update_popup_rules() {
+        assert!(show_update("", true, true, false));
+        assert!(!show_update("", false, true, false), "上课时不弹");
+        assert!(!show_update("", true, false, false), "稍后还没到");
+        assert!(!show_update("", true, true, true), "课堂总结通知在前");
+        assert!(show_update("installing", false, false, true), "安装中一直在");
+        assert!(show_update("failed", true, false, true), "没装成功：空闲时一直在");
+        assert!(!show_update("failed", false, true, false), "没装成功也不在上课时弹");
     }
 }

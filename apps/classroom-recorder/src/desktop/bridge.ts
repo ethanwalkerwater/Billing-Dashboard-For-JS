@@ -54,12 +54,18 @@ export interface AppState {
   /** 设置里「悬浮录制按钮」开着 */
   fab: boolean;
   /** kind = pause：暂停满 10 分钟的提醒，按钮换成「继续录」 */
-  toast: { lessonId: string; title: string; body: string; kind?: 'pause' } | null;
+  toast: { lessonId: string; title: string; body: string; kind?: 'pause' | 'updated' } | null;
   selectedLessonId: string | null;
   /** App 版本号（设置里显示） */
   version?: string;
-  /** 已下载好、等老师点「重启更新」的新版本号 */
+  /** 已下载好、等老师点「立即更新」的新版本号 */
   updateReady?: string | null;
+  /** 新版本的更新内容，一行一条（发版时写进 latest.json 的 notes） */
+  updateNotes?: string[];
+  /** installing / failed：新版本弹窗一直在 */
+  updatePhase?: '' | 'installing' | 'failed';
+  /** 现在能更新：不在课前 30 分钟到下课后 40 分钟之间，没在录、传、填主题；0.1.20 及以前没有这个字段 */
+  updateIdle?: boolean;
 }
 
 export interface Backend {

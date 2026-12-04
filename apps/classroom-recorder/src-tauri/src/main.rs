@@ -44,10 +44,26 @@ async fn check_update(core: St<'_>) -> R<String> {
     update::check(core.inner()).await
 }
 
-/// 「重启更新」
+/// 「立即更新」
 #[tauri::command]
 async fn install_update(core: St<'_>) -> R {
     update::install(core.inner())
+}
+
+/// 新版本弹窗里的「稍后」
+#[tauri::command]
+async fn snooze_update(core: St<'_>) -> R {
+    update::snooze(core.inner());
+    Ok(())
+}
+
+/// 新版本弹窗按内容定高，保持在屏幕中间
+#[tauri::command]
+async fn fit_update(app: AppHandle, height: f64) -> R {
+    let w = app.get_webview_window("update").ok_or("没有更新窗口")?;
+    let e = |e: tauri::Error| e.to_string();
+    w.set_size(LogicalSize::new(w.inner_size().map_err(e)?.to_logical::<f64>(w.scale_factor().map_err(e)?).width, height)).map_err(e)?;
+    w.center().map_err(e)
 }
 
 /// 手动刷新课表
@@ -374,6 +390,11 @@ fn on_menu(app: AppHandle, id: String) {
             show_main(&app);
             let _ = app.emit("open-settings", ());
         }
+        "install" => {
+            if let Err(e) = update::install(&core) {
+                eprintln!("[menu] install: {e}");
+            }
+        }
         "quit" => confirm_quit(&app),
         _ => {}
     }
@@ -454,6 +475,8 @@ fn main() {
             refresh_lessons,
             check_update,
             install_update,
+            snooze_update,
+            fit_update,
             delete_lesson,
             start_recording,
             start_adhoc,
@@ -487,6 +510,7 @@ fn main() {
         .setup(|app| {
             let core = Core::new(app.handle().clone())?;
             app.manage(core.clone());
+            update::after_restart(&core);
 
             // 首次运行默认开机自启（开发构建不注册，免得把 debug 二进制加进登录项）
             let al = app.autolaunch();
