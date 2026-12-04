@@ -27,6 +27,8 @@ export interface Lesson {
   localSec?: number;
   /** 本机录音不完整：tail = 最后一段没写成；gap = 中间有中断 */
   localNote?: '' | 'tail' | 'gap' | 'bad';
+  /** 课表上课地点是「网课」：麦克风之外再录电脑声音 */
+  onlineClass?: boolean;
 }
 /** 还差几分钟没传到云端（向上取整） */
 export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) - (l?.cloudSec ?? 0)) / 60);
@@ -42,9 +44,13 @@ export interface AppState {
     paused: boolean; pausedSec: number; nudge: '' | 'long' | 'voice';
     /** 上课时每 5 分钟传一块、下课后补传最后一块；uploading = 刚结束的那节还在上传 */
     savedSegments: number; uploading: boolean; online: boolean;
+    /** 网课：on = 在录电脑声音；wait = 还没听到，先等；warn = 胶囊提醒；miss = 提醒过老师点了「知道了」。sysErr = 打不开的原因（系统太旧等） */
+    sys?: '' | 'on' | 'wait' | 'warn' | 'miss'; sysErr?: string;
   };
   mics: string[]; mic: string;
   autostart: boolean;
+  /** 这台电脑能录电脑声音（macOS 14.2 以下不能）；旧版没有这个字段 */
+  sysOk?: boolean;
   /** 设置里「悬浮录制按钮」开着 */
   fab: boolean;
   /** kind = pause：暂停满 10 分钟的提醒，按钮换成「继续录」 */

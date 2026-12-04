@@ -16,6 +16,8 @@ const KEEP_LOCAL: i64 = 7 * 24 * 60 * MIN;
 tokio::task_local! {
     /// 上传一节课时的登录代数：途中退出 / 换了账号，后面的请求一律不发（不能用新账号的 token 认领上一位老师的录音）
     static UPLOAD_GEN: u32;
+    /// 本机分人：这节课开录时定下的 x-diar（1 = 模型包就绪，0 = 支持但没就绪）；功能关着录的课没有，不带头
+    static DIAR_HINT: Option<&'static str>;
 }
 
 pub enum ApiError {
@@ -53,7 +55,12 @@ impl Core {
             }
             (g.cfg.token.clone().ok_or(ApiError::Auth)?, g.cfg.device.clone())
         };
-        let res = f(self.http.request(method, format!("{}{path}", self.api)).bearer_auth(&token).header("x-device", device).header("x-classroom-signed-session", "1")).send().await;
+        let rb = self.http.request(method, format!("{}{path}", self.api)).bearer_auth(&token).header("x-device", device).header("x-classroom-signed-session", "1");
+        let rb = match DIAR_HINT.try_with(|h| *h).ok().flatten() {
+            Some(h) => rb.header("x-diar", h),
+            None => rb,
+        };
+        let res = f(rb).send().await;
         self.set_online(matches!(&res, Ok(r) if r.status().as_u16() < 500));
         let res = res.map_err(|_| ApiError::Net)?;
         match res.status().as_u16() {
@@ -261,7 +268,9 @@ pub async fn upload_loop(core: Arc<Core>) {
                     continue;
                 }
                 let gen = core.lock().login_gen;
-                let res = UPLOAD_GEN.scope(gen, upload_lesson(&core, &dir, &id)).await;
+                // 本机分人的请求头只在功能开着时去读（关着时与原来一样，不多读文件）
+                let hint = if crate::diar::enabled() { recorder::read(&dir).ok().and_then(|lf| crate::diar::hint(&lf)) } else { None };
+                let res = UPLOAD_GEN.scope(gen, DIAR_HINT.scope(hint, upload_lesson(&core, &dir, &id))).await;
                 if let Ok(lf) = recorder::read(&dir) {
                     core.set_progress(&id, recorder::cloud_bytes(&lf));
                 }
@@ -386,6 +395,14 @@ async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), Api
             return Ok(()); // 正在等的那段由 tick 按默认填，下一轮再提交
         }
     }
+    // 本机分人收尾中（下课 60 秒内）：先不交 finish，worker 交回时间线或到了截止再交；过了截止还没结果就记失败照常交
+    if let Some(d) = lf.diar.clone().filter(|d| direct && d.state == "pending") {
+        if crate::diar::waiting(&d, ended_at, now_ms()) {
+            return Ok(());
+        }
+        crate::diar::expire(dir, id, &d);
+        lf = recorder::read(dir).map_err(local)?;
+    }
     let mut body = json!({ "startedAt": iso(lf.started_at), "endedAt": iso(ended_at) });
     match (&lf.audio, direct) {
         (Some(a), true) => body["audio"] = json!({ "sha256": a.sha256, "bytes": a.bytes }),
@@ -396,6 +413,13 @@ async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), Api
             body["parts"] = json!(recorder::ready_parts(&lf).iter().map(|&n| json!({ "n": n, "bytes": recorder::part_bytes(&lf, n) })).collect::<Vec<_>>());
         }
         _ => body["segments"] = json!(lf.segments.iter().map(|s| json!({ "seq": s.seq, "sha256": s.sha256, "bytes": s.bytes })).collect::<Vec<_>>()),
+    }
+    // 本机分人：时间线先传到签名地址，finish 只带它的 sha256 和字节数；传不上或本节失败带原因
+    if let (Some(d), Some(sha)) = (lf.diar.clone(), body["audio"]["sha256"].as_str().map(str::to_owned)) {
+        let up = if d.state == "done" { put_timeline(core, dir, id, &d, &sha).await? } else { Some(Err(crate::diar::NOT_UPLOADED)) };
+        if let Some(v) = up.and_then(|up| crate::diar::finish_value(&d, up.as_deref().map_err(|e| *e))) {
+            body["diar"] = v;
+        }
     }
     if let Some(m) = &lf.mic {
         body["mic"] = json!(m);
@@ -435,9 +459,39 @@ async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), Api
     }
     if done {
         core.sent(id, true);
+        crate::diar::maybe_download(core); // 传完了：模型包还没下好就趁空补下
     }
     core.publish();
     Ok(())
+}
+
+/// 本机分人的时间线（state = done）：要签名地址（按整段录音的 sha256）、PUT 上去，共试 3 次。
+/// Ok(None) = 云端说这节不走本机分人（finish 不带 diar）；Ok(Some(Err(原因))) = 没传上，finish 照发
+async fn put_timeline(core: &Arc<Core>, dir: &Path, id: &str, d: &crate::diar::Diar, sha: &str) -> Result<Option<Result<Vec<u8>, &'static str>>, ApiError> {
+    let bytes = match std::fs::read(dir.join(&d.file)) {
+        Ok(b) if b.is_empty() => return Ok(Some(Err(crate::diar::EMPTY))),
+        Ok(b) => b,
+        Err(_) => return Ok(Some(Err(crate::diar::NOT_UPLOADED))),
+    };
+    for attempt in 0..3u64 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_secs(2 * attempt)).await;
+        }
+        let v: Value = match core.call(Method::POST, &format!("/lessons/{id}/diar-url?sha={sha}"), |rb| rb).await {
+            Ok(res) => res.json().await.unwrap_or_default(),
+            // 登录失效、不是这位老师的课：交给上传循环按原规则处理
+            Err(e @ (ApiError::Auth | ApiError::Status(403 | 404 | 409, _))) => return Err(e),
+            Err(_) => continue,
+        };
+        if v["done"].as_bool() == Some(true) {
+            return Ok(None);
+        }
+        let Some(url) = v["url"].as_str() else { continue };
+        if send_audio(core, url, bytes.clone(), Duration::from_secs(60), "diar").await.is_none() {
+            return Ok(Some(Ok(bytes)));
+        }
+    }
+    Ok(Some(Err(crate::diar::NOT_UPLOADED)))
 }
 
 /// 传第 n 块：要一个签名地址（服务端固定 60 秒内开始传，实测慢速传 100 秒也收），直连存储，连不上再走系统代理。

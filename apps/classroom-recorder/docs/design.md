@@ -127,21 +127,26 @@ interface AppState {
     savedSegments: number;
     uploading: boolean;
     online: boolean;
+    sys: "" | "on" | "wait" | "warn" | "miss"; // 网课（0.1.18）：on = 听到过电脑声音；wait = 还没听到先等；warn = 胶囊提醒（打不开马上、没声音开课 5 分钟后）；miss = 提醒后点了「知道了」
+    sysErr: string;                        // 网课：电脑声音打不开的原因（系统太旧等）
   };
   mics: string[]; mic: string;             // 当前麦克风
   autostart: boolean;
+  sysOk: boolean;                          // 0.1.18：这台电脑能录电脑声音（macOS 14.2 以下不能）
   fab: boolean;                            // 设置里「悬浮录制按钮」开着
   toast: { lessonId: string; title: string; body: string; kind?: "pause" } | null; // pause = 暂停满 10 分钟的提醒
   selectedLessonId: string | null;         // 托盘/通知「查看」时让主窗口选中
 }
 // Lesson（0.1.16 起多的字段）：phase（云端整理到哪一步）、recorded（云端有当前老师的录课记录）、localSec / localNote（本机能回听多少秒、哪里不完整）
+// Lesson（0.1.18）：onlineClass = 课表上课地点是「网课」，麦克风之外再录电脑声音
+// Commands（0.1.18）：dismiss_sys（网课提醒「知道了」）、open_sys_settings（macOS 打开「录屏与系统录音」设置）
 ```
 
 Commands（`invoke(name, args)`）：
 `get_state`、`login`、`logout`、`start_recording { lessonId }`、`request_stop`（菜单栏「结束录制…」→ 胶囊 confirm）、`resume_recording`（收起确认 / 暂停后继续）、`cancel_stop`（暂停着收起确认）、
 `pause_recording`、`still_chatting`（暂停提醒里点「还在聊」）、`merge_lessons { mergeId, lessonIds }`（合并反馈，完了重拉课表）、
 `end_recording`、`keep_recording`（问「是否结束」时继续录）、`switch_mic { name }`、`save_summary { lessonId, text }`、
-`copy_summary { lessonId, text }`（写剪贴板 + 保存 + 标记已复制）、`open_report { lessonId }`（系统浏览器）、
+`copy_summary { lessonId, text }`（写剪贴板，末尾附「完整报告：链接」，和飞书私信一样；保存的总结不带链接 + 保存 + 标记已复制）、`open_report { lessonId }`（系统浏览器）、
 `open_main { lessonId? }`、`local_audio { lessonId }`（本机整节 MP3，二进制）、`local_info { lessonId }`（可播秒数、每秒电平、坏段、不完整类型、暂停时段）、`peek_status`（点开整理中的课：30 秒节流地拉一次）、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
 
 ## 录制规则（来自产品方案）

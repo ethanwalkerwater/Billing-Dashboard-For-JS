@@ -131,6 +131,15 @@ function setScene() {
   if (scene === 'voice') { startRec('xiaoyu', 49 * 60); pause('voice', 4 * 60); }
   if (scene === 'long') { startRec('xiaoyu', 49 * 60); pause('long', 10 * 60); }
   if (scene === 'confirm') { startRec('xiaoyu', 49 * 60); s.rec = rec('confirm'); }
+  // 网课：录电脑声音（悬停看说明）；开录 3 分钟没听到电脑里的声音的提醒
+  // 网课：开录前（oldpre = 系统太旧）、在录（悬停看说明）、上课 5 分钟没听到电脑声音、系统太旧、提醒后点了「知道了」
+  if (['onlinepre', 'oldpre'].includes(scene)) { s.lessons = setLesson('xiaoyu', { onlineClass: true, topic: '网课' }); s.rec = { ...s.rec, mode: 'pre' }; s.sysOk = scene !== 'oldpre'; }
+  if (['online', 'sysmute', 'sysold', 'sysmiss'].includes(scene)) {
+    s.lessons = setLesson('xiaoyu', { onlineClass: true, topic: '网课' });
+    startRec('xiaoyu', scene === 'online' ? 12 * 60 : 6 * 60);
+    const sys = ({ online: 'on', sysmute: 'warn', sysold: 'warn', sysmiss: 'miss' } as const)[scene as 'online'];
+    s.rec = { ...s.rec, sys, sysErr: scene === 'sysold' ? '系统版本低于 macOS 14.2，录不了电脑声音' : '' };
+  }
   if (scene === 'adhoc') { startAdhoc(22 * 60 + 14); endAdhoc(); }
   // 随时录制的课也能合并反馈（不限学生）
   if (scene === 'mergeadhoc') {
@@ -175,6 +184,8 @@ const commands: Record<string, (a: Record<string, string & boolean>) => unknown>
   name_adhoc: a => nameAdhoc(a.lessonId, a.topic, a.kind),
   set_fab: a => patch({ fab: a.enabled }),
   keep_recording: () => patch({ rec: rec('recording') }),
+  dismiss_sys: () => patch({ rec: { ...s.rec, sys: 'miss' } }),
+  open_sys_settings: () => {},
   switch_mic: a => patch({ mic: a.name, rec: s.rec.mode === 'warn' ? rec('recording') : s.rec }),
   save_summary: a => patch({ lessons: setLesson(a.lessonId, { summary: a.text }) }),
   copy_summary: async a => {

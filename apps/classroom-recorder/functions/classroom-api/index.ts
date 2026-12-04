@@ -25,6 +25,7 @@ import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common
 import { FeishuClient } from "../../../course-feedback-tracker/src/server/feishu/client";
 import { parseTeacher, TEACHER_FIELDS } from "../../../teacher-birthday/src/domain/records";
 import * as L from "../../src/server/logic";
+import * as D from "../../src/server/local-diar";
 import type { LessonDoc, Stage } from "../../src/server/logic";
 import { formRoute, workbenchRoute } from "./workbench";
 import { issueSession, readSession, SESSION_RENEW_MS, type Session } from "./session";
@@ -214,7 +215,7 @@ const LEASE_MS = 6 * 60_000; // > 函数超时 300 s，进程被杀后 6 分钟�
 
 export interface HttpEvent {
   httpMethod?: string; path?: string; headers?: Record<string, string>; queryStringParameters?: Record<string, string>;
-  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
+  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; window?: number; taskId?: string; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
 }
 
 
@@ -390,7 +391,7 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
 }
 
 /** 第一次碰到某节课时回查课表，确认是这位老师的课再建档；之后只比对 teacherOpenId */
-async function ownLesson(id: string, session: Session, device = "", withSegments = true): Promise<LessonDoc | string> {
+async function ownLesson(id: string, session: Session, device = "", withSegments = true, diarHint = ""): Promise<LessonDoc | string> {
   const existing = await getLesson(id, withSegments);
   if (existing) return existing.teacherOpenId !== session.openId ? "NOT_YOUR_LESSON" : await claimDevice(existing, device);
   const now = Date.now();
@@ -402,6 +403,9 @@ async function ownLesson(id: string, session: Session, device = "", withSegments
   const { segments, ...row }: LessonDoc = {
     _id: id, teacherOpenId: session.openId, teacherName: session.name, kind: "lesson", ...lesson,
     stage: "recording", attempts: 0, lockedUntil: 0, segments: {}, copied: false, createdAt: now, updatedAt: now,
+    // 本机分人：App 在请求头 x-diar 报「1 = 模型包就绪 / 0 = 支持但没就绪」，老客户端不带；建课时按服务端开关和面授地点定下本节模式
+    diar: diarHint === "1" || diarHint === "0"
+      ? { mode: D.diarModeFor(localDiarOn(session.openId), true, lesson.location), modelReady: diarHint === "1" } : null,
   };
   // 并发上传同时建档：冲突时忽略，以已建好的那行为准
   await pg("POST", LESSONS, "on_conflict=_id", [row], "resolution=ignore-duplicates,return=minimal");
@@ -444,7 +448,7 @@ async function uploadSegment(event: HttpEvent, session: Session, id: string, seq
 
 async function signUpload(event: HttpEvent, session: Session, id: string, kind: string) {
   if (kind !== "final" && (kind !== "early" || L.isAdhocId(id))) return fail(400, "BAD_KIND", "kind 只能是 final，课表课另有 early");
-  const lesson = await ownLesson(id, session, header(event, "x-device"), false);
+  const lesson = await ownLesson(id, session, header(event, "x-device"), false, header(event, "x-diar"));
   if (typeof lesson === "string") return ownFail(lesson);
   // 云端已经开始出报告时，晚到的完整录音沿用旧版的补传规则。
   if (!L.acceptsAudio(lesson) || lesson.finish || (kind === "early" && lesson.finalUploadAt)) return json(200, { done: true });
@@ -456,6 +460,15 @@ async function signUpload(event: HttpEvent, session: Session, id: string, kind: 
   return json(200, { url: await uploadUrl(`${id}/${kind === "final" ? L.AUDIO_FILE : L.EARLY_FILE}`) });
 }
 
+/** 本机分人时间线的上传地址：按录音版本（整段 sha256）放在这节课目录里，finish 时只交它的 sha256 和字节数 */
+async function signDiarUpload(event: HttpEvent, session: Session, id: string, sha: string) {
+  if (!/^[0-9a-f]{64}$/.test(sha)) return fail(400, "BAD_SHA", "需要录音的 sha256");
+  const lesson = await ownLesson(id, session, header(event, "x-device"), false, header(event, "x-diar"));
+  if (typeof lesson === "string") return ownFail(lesson);
+  if (lesson.diar?.mode !== "local" || lesson.transcript) return json(200, { done: true });
+  return json(200, { url: await uploadUrl(diarObject(id, sha)) });
+}
+
 /**
  * 分块上传地址（0.1.14 起，上课时每 5 分钟一块）。第一块（first=1）查库：认课、认电脑、记 partsAt，App 没回来时云端靠它收尾；
  * 之后的块只验签名令牌、不碰数据库（数据库按「有访问的 5 分钟」计费，每块都查会让它整节课都在计费）。
@@ -465,7 +478,7 @@ async function signPart(event: HttpEvent, session: Session, id: string, n: numbe
   if (!Number.isInteger(n) || n < 0 || n > 999) return fail(400, "BAD_PART", "块序号无效");
   const device = header(event, "x-device");
   if (first) {
-    const lesson = await ownLesson(id, session, device, false);
+    const lesson = await ownLesson(id, session, device, false, header(event, "x-diar"));
     if (typeof lesson === "string") return ownFail(lesson);
     if (!L.acceptsAudio(lesson) || lesson.finish) return json(200, { done: true });
     if (!lesson.partsAt) await pg("PATCH", LESSONS, `_id=${eq(id)}&partsAt=is.null`, { partsAt: Date.now() }, "return=minimal");
@@ -474,12 +487,12 @@ async function signPart(event: HttpEvent, session: Session, id: string, n: numbe
 }
 
 /** 分块课的 finish：核对云端每一块的大小，缺的让 App 补传；齐了马上拼起来转写，缺块的等 2 小时（见 L.planParts） */
-async function finishParts(id: string, lesson: LessonDoc, finish: NonNullable<LessonDoc["finish"]>, adhoc: Record<string, unknown>) {
+async function finishParts(id: string, lesson: LessonDoc, finish: NonNullable<LessonDoc["finish"]>, adhoc: Record<string, unknown>, diarPatch: Record<string, unknown> = {}) {
   if (!L.acceptsAudio(lesson) && lesson.stage !== "queued") return json(200, { missing: [] });
   const stored = await listParts(partDir(id, lesson.teacherOpenId, lesson.device ?? ""));
   const missing = L.planParts(finish.parts, new Map([...stored].map(([n, p]) => [n, p.size])), Date.now(), Date.now()).missing;
   const updated = await pg("PATCH", LESSONS, `_id=${eq(id)}&stage=in.(recording,queued,empty)&transcript=is.null&lockedUntil=lt.${Date.now()}&select=_id`,
-    { finish, stage: "queued", partsAt: lesson.partsAt ?? Date.now(), ...adhoc, updatedAt: Date.now() });
+    { finish, stage: "queued", partsAt: lesson.partsAt ?? Date.now(), ...adhoc, ...diarPatch, updatedAt: Date.now() });
   if (!updated.length) return fail(503, "UPLOAD_BUSY", "正在确认录音，请稍后重试");
   if (!missing.length) await processLesson(id, Date.now() + 40_000);
   return json(200, { missing });
@@ -500,7 +513,7 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
     segments?.every((s: any) => Number.isInteger(s?.seq) && s.seq >= 0 && /^[0-9a-f]{64}$/.test(String(s.sha256))) &&
     Number.isFinite(Date.parse(body.startedAt)) && Number.isFinite(Date.parse(body.endedAt));
   if (!segments || !valid || parts === null) return fail(400, "BAD_BODY", "需要 startedAt、endedAt 和 segments[{seq, sha256, bytes}] 或 audio{sha256, bytes}（分块时另带 parts[{n, bytes}]）");
-  const lesson = await ownLesson(id, session, header(event, "x-device"), !audio);
+  const lesson = await ownLesson(id, session, header(event, "x-device"), !audio, header(event, "x-diar"));
   if (typeof lesson === "string") return ownFail(lesson);
   // 老师点暂停的时段（0.1.9 起的 App 才有），出档案时标成「暂停」
   const pauses = (Array.isArray(body.pauses) ? body.pauses : [])
@@ -513,7 +526,19 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
     name: String(m.name ?? "").slice(0, 80), os: String(m.os ?? "").slice(0, 16), rate: Number(m.rate) || 0,
     chDb: (Array.isArray(m.chDb) ? m.chDb : []).slice(0, 16).map(Number).filter(Number.isFinite),
     ...(Number.isFinite(m.corr) ? { corr: m.corr } : {}),
+    // 网课（0.1.18 起）：电脑声音平均音量，-120 = 一直没声音（没授权 / 会议不在这台电脑上）；打不开的原因
+    ...(Number.isFinite(m.sysDb) ? { sysDb: m.sysDb } : {}),
+    ...(m.sysErr ? { sysErr: String(m.sysErr).slice(0, 80) } : {}),
   };
+  // 本机分人的收尾结果（与录音一起交）：成功带时间线对象的 sha256 和字节数（对象先经 diar-url 传好），失败带原因
+  const d = body.diar && typeof body.diar === "object" ? body.diar : null;
+  const diarFinish = lesson.diar?.mode === "local" && audio ? {
+    ...lesson.diar, audioSha256: String(audio.sha256),
+    timeline: d && /^[0-9a-f]{64}$/.test(String(d.sha256)) && Number.isSafeInteger(d.bytes) && d.bytes > 0 && d.bytes <= 2_000_000
+      ? { object: diarObject(id, String(audio.sha256)), sha256: String(d.sha256), bytes: d.bytes } : null,
+    appFailed: d?.failed ? (D.APP_FAILURES.includes(String(d.failed)) ? String(d.failed) : "分人程序崩溃或超时") : null,
+  } : undefined;
+  const diarPatch = diarFinish ? { diar: diarFinish } : {};
   const finish = {
     startedAt: String(body.startedAt), endedAt: String(body.endedAt),
     segments: segments.map((s: any) => ({ seq: s.seq, sha256: String(s.sha256), bytes: Number(s.bytes) || 0 })),
@@ -526,7 +551,7 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
   const adhoc = L.isAdhocId(id)
     ? { course: String(body.topic ?? "").trim().slice(0, 30) || "随时录制", kind: body.kind === "meeting" ? "meeting" : "adhoc", startAt: Date.parse(finish.startedAt), endAt: Date.parse(finish.endedAt) }
     : {};
-  if (parts) return await finishParts(id, lesson, finish, adhoc);
+  if (parts) return await finishParts(id, lesson, finish, adhoc, diarPatch);
   if (audio) {
     if (!L.acceptsAudio(lesson) || lesson.finish) return json(200, { missing: [] });
     if (!lesson.finalUploadAt || (await objectSize(`${id}/${L.AUDIO_FILE}`)) !== audio.bytes) {
@@ -535,7 +560,7 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
     const now = Date.now();
     const updated = await pg("PATCH", LESSONS,
       `_id=${eq(id)}&stage=in.(recording,empty)&transcript=is.null&finish=is.null&lockedUntil=lt.${now}&updatedAt=${eq(lesson.updatedAt)}&select=_id`,
-      { finish, stage: "queued", ...adhoc, updatedAt: now });
+      { finish, stage: "queued", ...adhoc, ...diarPatch, updatedAt: now });
     if (!updated.length) return fail(503, "UPLOAD_BUSY", "正在确认录音，请稍后重试");
     await processLesson(id, now + 20_000);
     return json(200, { missing: [] });
@@ -796,6 +821,292 @@ async function submitAsr(doc: LessonDoc, fileID: string) {
   return { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: task.Data.TaskId };
 }
 
+// ---------- 本机分人 + 阶跃转写（内测；服务端开关 LOCAL_DIAR=1，方案见 data/local/asr-diar/work/council-size-ram.md） ----------
+
+/** 服务端总开关；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开，用于发版后先小范围实测 */
+const localDiarOn = (openId: string) => process.env.LOCAL_DIAR === "1" &&
+  (!process.env.LOCAL_DIAR_TEACHERS?.trim() || process.env.LOCAL_DIAR_TEACHERS.split(",").map((x) => x.trim()).includes(openId));
+const STEP_API = "https://api.stepfun.com/v1/audio/asr/file";
+/** 时间线对象：放在这节课的目录里，跟录音一起过期清理；按录音版本区分 */
+const diarObject = (id: string, sha: string) => `${id}/diar-${sha.slice(0, 16)}.bin`;
+
+async function stepCall(path: "submit" | "query", body: unknown, until = hardStop): Promise<any> {
+  const response = await fetch(`${STEP_API}/${path}`, {
+    method: "POST", headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(Math.max(1_000, Math.min(20_000, until - Date.now()))),
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || !data || typeof data !== "object") throw new Error(`阶跃 ${path} ${response.status}：${JSON.stringify(data).slice(0, 200)}`);
+  return data;
+}
+
+async function getObjectBytes(name: string, maxBytes: number): Promise<Buffer | null> {
+  const response = await fetch(`${STORAGE()}/object/authenticated/${BUCKET}/${name}`, { headers: storageAuth() });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`读取时间线失败：${response.status}`);
+  if (Number(response.headers.get("content-length") ?? 0) > maxBytes) return null;
+  const bytes = Buffer.from(await response.arrayBuffer());
+  return bytes.length > maxBytes ? null : bytes;
+}
+
+/** 读出并核对本节时间线，对到实际拼成的 MP3 上；对不上返回兜底原因 */
+async function loadTimeline(doc: LessonDoc): Promise<D.Timeline | D.FallbackReason> {
+  const diar = doc.diar!;
+  if (!diar.timeline) return diar.appFailed ? (diar.appFailed as D.FallbackReason) : "时间线没传上";
+  const bytes = await getObjectBytes(diar.timeline.object, D.TIMELINE_MAX_BYTES);
+  if (!bytes || bytes.length !== diar.timeline.bytes || sha256(bytes) !== diar.timeline.sha256) return "时间线没传上";
+  let t: D.Timeline;
+  try { t = D.parseTimeline(bytes); } catch { return "时间线与录音对不上"; }
+  // 分块课逐块核对：时间线里每块的段字节之和 = App 报的块大小（等长的错时间线也拦得住）
+  if (doc.finish?.parts && !D.partsMatch(t, doc.finish.parts)) return "时间线与录音对不上";
+  const aligned = D.alignTimeline(t, diar.audioBytes ?? 0, diar.usedParts ?? null);
+  if (!aligned) return "时间线与录音对不上";
+  return aligned.turns.length ? aligned : "时间线为空";
+}
+
+/** 兜底课删句用的静音：时间线核对通过时用八轨全静音区间，否则用能可靠换算的暂停（墙钟换成录音秒） */
+async function fallbackSilences(doc: LessonDoc): Promise<{ start: number; end: number }[]> {
+  if (doc.diar?.timeline && doc.diar.audioBytes) {
+    const t = await loadTimeline(doc).catch(() => null);
+    if (t && typeof t !== "string") return t.silences;
+  }
+  return pausesOf(doc).map(([start, end]) => ({ start, end }));
+}
+
+/** 本周（北京时间周一起）兜底节数和本机成功节数，发兜底私信时现查一次 */
+async function weekCounts(now: number) {
+  const rows = await pg<Pick<LessonDoc, "stage" | "diar">>("GET", LESSONS, `createdAt=gte.${D.weekStartShanghai(now)}&diar->>mode=eq.local&select=stage,diar&limit=2000`);
+  return {
+    fallback: rows.filter((r) => r.diar?.fallback).length,
+    local: rows.filter((r) => !r.diar?.fallback && (r.stage === "summarizing" || r.stage === "done")).length,
+  };
+}
+
+/** 兜底私信：只发给创建者本人（ADMIN_OPEN_IDS 第一个）；同一 uuid 重发飞书只出一条；50 分钟内没确认送达就转「待核对」 */
+/**
+ * 发一次兜底私信。收件人在登记时就定死（dm.to），同一 uuid 重发飞书只出一条；
+ * 写回时重新读库、只改 dm，不用旧的整份 diar 覆盖别的字段。返回写库后的 diar。
+ */
+async function sendFallbackDm(id: string): Promise<D.DiarState | null> {
+  const read = async () => (await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(id)}&select=diar`))[0]?.diar ?? null;
+  const diar = await read();
+  const dm = diar?.dm;
+  if (!diar || !dm || dm.status !== "pending" || !dm.to) return diar;
+  const mark = async (status: "sent" | "review") => {
+    const latest = (await read()) ?? diar;
+    const next = { ...latest, dm: { ...latest.dm!, status } };
+    await pg("PATCH", LESSONS, `_id=${eq(id)}&diar->dm->>uuid=eq.${encodeURIComponent(dm.uuid)}&diar->dm->>status=eq.pending`, { diar: next }, "return=minimal");
+    return next;
+  };
+  if (Date.now() - dm.firstAt > 50 * 60_000) {
+    // 50 分钟内没确认送达：同一 uuid 再发会变成第二条，转管理员核对（只此一次）
+    await notifyAdmins(`兜底私信没能确认送达，请到后台核对。课程编号 ${id}\n${dm.text}`);
+    return mark("review");
+  }
+  try {
+    await feishu().sendMessage({ receiveIdType: "open_id", receiveId: dm.to, msgType: "text", content: { text: dm.text }, uuid: dm.uuid });
+    return await mark("sent");
+  } catch (error) {
+    console.error("兜底私信没能确认送达", id, error instanceof Error ? error.message : error);
+    return diar;
+  }
+}
+
+const pendingFallbackDms = (now: number) =>
+  pg<{ _id: string }>("GET", LESSONS, `diar->dm->>status=eq.pending&lockedUntil=lt.${now}&select=_id&limit=10`);
+async function sendPendingFallbackDms() {
+  for (const { _id } of await pendingFallbackDms(Date.now())) await sendFallbackDm(_id);
+}
+
+/**
+ * 转腾讯兜底：先把原因、待发私信、「腾讯提交中」和录音对象写库，再提交腾讯（可能已收单却没拿到任务号时不自动重提，见 D.stepAction）。
+ * 阶段保持 transcribing：不回 queued、不重拼、不重发缺块提醒、不计重试次数。
+ */
+async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.FallbackReason, extra: Partial<LessonDoc> = {}): Promise<Partial<LessonDoc>> {
+  const now = Date.now();
+  let diar: D.DiarState = { ...(doc.diar ?? { mode: "local" }) };
+  if (!diar.fallback) {
+    const week = await weekCounts(now).catch(() => ({ fallback: 0, local: 0 }));
+    const text = D.fallbackText({ teacher: doc.teacherName, course: doc.course, student: doc.student, monthDay: L.shMonthDay(doc.startAt), reason, weekFallback: week.fallback + 1, weekLocal: week.local, id: doc._id });
+    const to = adminOpenIds()[0] ?? "";
+    diar = { ...diar, fallback: { reason, at: now }, dm: { uuid: `cls-fb-${doc._id}-${randomBytes(4).toString("hex")}`, text, to, status: "pending", firstAt: now } };
+  }
+  diar = { ...diar, tencentSubmit: "started" };
+  // 已经兜底过（fallback 不为空）的课沿用原来的原因和私信；这里整体写回（持有租约时只有本实例在写）
+  const base = { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: null, ...extra };
+  await updateLesson(doc._id, { ...base, diar });
+  // processLesson 失败时按 doc.stage 记 failedStage：同步成 transcribing，重试直接重提腾讯，不回 queued 重拼
+  Object.assign(doc, base, { diar });
+  // 先发私信再提交腾讯：腾讯提交出问题也不耽误用户知道
+  diar = (await sendFallbackDm(doc._id)) ?? diar;
+  Object.assign(doc, { diar });
+  let asrTaskId: number;
+  try {
+    ({ asrTaskId } = await submitAsr(doc, fileID));
+  } catch (error) {
+    // 腾讯明确拒单（带错误码）才自动重提；连接断开、超时可能已收单，留「started」交管理员核对，不重复付费
+    const rejected = typeof (error as { code?: unknown })?.code === "string";
+    diar = { ...diar, tencentSubmit: rejected ? "failed" : "started" };
+    await updateLesson(doc._id, { diar });
+    Object.assign(doc, { diar });
+    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到后台核对后点「重试」。课程编号 ${doc._id}`);
+    throw error;
+  }
+  diar = { ...diar, tencentSubmit: "ok" };
+  await updateLesson(doc._id, { asrTaskId, diar });
+  Object.assign(doc, { asrTaskId, diar });
+  return { ...base, asrTaskId, diar };
+}
+
+/**
+ * 录音就绪后的转写提交：本机分人课交给阶跃（签名链接，阶跃自己拉音频），其余照旧腾讯。
+ * 提交前先写库（录音对象、时长、「阶跃提交中」），拿到任务号后马上落库；之后由 stepPoll 专门查询。
+ */
+async function submitAudio(doc: LessonDoc, fileID: string, bytes: number, extra: { audioSec: number; gapMinutes: number }, usedParts: number[] | null): Promise<Partial<LessonDoc>> {
+  const diar = doc.diar;
+  if (diar?.mode !== "local") return { ...(await submitAsr(doc, fileID)), ...extra };
+  if (!doc.finish) return fallbackToTencent(doc, fileID, "未收到录音收尾信息", extra);
+  if (diar.modelReady === false) return fallbackToTencent(doc, fileID, "模型包没下好", extra);
+  if (bytes >= D.STEP_MAX_BYTES) return fallbackToTencent(doc, fileID, "录音超过 100 MB", extra);
+  // 直接改 doc（processLesson 持有同一个对象）：失败时按 doc.stage 记 failedStage
+  const withAudio = Object.assign(doc, { diar: { ...diar, audioBytes: bytes, usedParts } });
+  const timeline = await loadTimeline(withAudio).catch((error) => { console.error("读取时间线失败", doc._id, error); return "时间线没传上" as const; });
+  if (typeof timeline === "string") return fallbackToTencent(withAudio, fileID, timeline, extra);
+  const started = { ...withAudio.diar!, step: { submit: "started" as const, polls: 0 } };
+  await updateLesson(doc._id, { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: started });
+  // 之后任何一步抛错，processLesson 都按 transcribing 记 failedStage：重试走 poll（「阶跃提交结果未知」兜底），不回 queued 重拼、不重提阶跃
+  Object.assign(doc, { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: started });
+  let taskId: string;
+  try {
+    const data = await stepCall("submit", { audio: { format: "mp3", url: await signedUrl(fileID, 6 * 3600) }, request: { model_name: "stepaudio-2.5-asr", show_utterances: true, enable_speaker_info: false } });
+    taskId = String(data.task_id ?? "");
+    if (!taskId) throw new Error("阶跃没有返回任务号");
+  } catch (error) {
+    console.error("阶跃提交失败", doc._id, error instanceof Error ? error.message : error);
+    return fallbackToTencent(Object.assign(withAudio, { diar: started }), fileID, "阶跃提交结果未知", extra);
+  }
+  const diarOk = { ...started, step: { submit: "ok" as const, taskId, submittedAt: Date.now(), polls: 0 } };
+  await updateLesson(doc._id, { diar: diarOk });
+  Object.assign(doc, { diar: diarOk });
+  return { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: diarOk };
+}
+
+/** 阶跃成功结果 → 转写；不可用转腾讯 */
+async function consumeStep(doc: LessonDoc, result: D.StepResult): Promise<Partial<LessonDoc>> {
+  const timeline = await loadTimeline(doc);
+  if (typeof timeline === "string") return fallbackToTencent(doc, doc.mergedFileId!, timeline);
+  const transcript = D.localTranscript(result, timeline, doc.audioSec ?? 0);
+  if (transcript === null) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃结果不可用");
+  const diar = { ...doc.diar!, naming: String(timeline.header.naming ?? "") || null };
+  if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript, diar };
+  return { stage: "summarizing", transcript, diar };
+}
+
+/** 查一次阶跃（通用路径：ride、定时器、tick、重试都只查一次）。null = 还在跑 */
+async function stepQueryOnce(doc: LessonDoc, until = hardStop): Promise<Partial<LessonDoc> | null> {
+  const diar = doc.diar!;
+  const expired = D.stepExpired(diar, Date.now());
+  let data: any;
+  try {
+    data = await stepCall("query", { task_id: diar.step!.taskId }, until);
+  } catch (error) {
+    if (expired) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃查询失败");
+    await updateLesson(doc._id, { diar: { ...diar, step: { ...diar.step!, queryErrorAt: Date.now() } } });
+    console.warn("阶跃查询暂时出错", doc._id, error instanceof Error ? error.message : error);
+    return null;
+  }
+  const status = D.stepStatus(data);
+  if (status === "failed") return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
+  if (status === "pending") return expired ? fallbackToTencent(doc, doc.mergedFileId!, "阶跃 2 小时未完成") : null;
+  return consumeStep(doc, data as D.StepResult);
+}
+
+function stepPollSignature(id: string, issuedAt: number, window: number, taskId: string) {
+  return createHmac("sha256", requireEnv("CLOUDBASE_API_KEY")).update(`classroom-step/2/${issuedAt}/${id}/${window}/${taskId}`).digest("hex");
+}
+
+/** 投递一次专门的阶跃查询（第 window 个 170 秒窗口，最多 4 个）。拿不到运行角色凭据就交给顺带推进和定时器 */
+async function dispatchStepPoll(id: string, window: number, taskId: string) {
+  if (window > D.STEP_POLL_WINDOWS) return;
+  const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
+  if (!secretId || !secretKey || !token) { console.warn("阶跃查询未获运行角色凭据", id); return; }
+  try {
+    const issuedAt = Date.now();
+    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
+    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event",
+      ClientContext: JSON.stringify({ action: "stepPoll", lessonId: id, window, taskId, issuedAt, signature: stepPollSignature(id, issuedAt, window, taskId) }) });
+  } catch (error) {
+    console.error("阶跃查询投递失败", id, error instanceof Error ? error.message : error);
+  }
+}
+
+async function dispatchTick(id: string) {
+  const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
+  if (!secretId || !secretKey || !token) return;
+  try {
+    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
+    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify({ action: "tick", lessonId: id }) });
+  } catch (error) {
+    console.error("总结投递失败", id, error instanceof Error ? error.message : error);
+  }
+}
+
+/** 阶跃课该不该再开一个专门查询窗口（stepPolls 写在课记录里，最多 4 个） */
+const needsStepPoll = (doc: Partial<LessonDoc>) =>
+  doc.stage === "transcribing" && doc.diar?.mode === "local" && !doc.diar.fallback && !!doc.diar.step?.taskId && doc.diar.step.polls < D.STEP_POLL_WINDOWS;
+
+/**
+ * 专门的阶跃查询：等锁（12×5 秒）→ 认领第 window 个窗口（条件写入 polls = window-1 → window）→ 本次调用起 170 秒内每 5 秒查一次。
+ * 查到结果只写转写、进 summarizing（或兜底），总结交给新的 tick；没查到且还有窗口就再投递一次。
+ */
+async function stepPoll(id: string, window: number, taskId: string) {
+  const deadline = Date.now() + 170_000;
+  // 旧任务、已被认领的窗口：等锁之前就退出
+  const current = (d: LessonDoc | undefined) => !!d && needsStepPoll(d) && d.diar!.step!.taskId === taskId && d.diar!.step!.polls === window - 1;
+  let doc: LessonDoc | undefined;
+  for (let i = 0; i < 12; i++) {
+    doc = await getLesson(id, false);
+    if (!current(doc) || doc!.lockedUntil < Date.now()) break;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  if (!current(doc)) return { ok: true, skipped: true };
+  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
+  if (!leased.length) return { ok: true, skipped: true };
+  let next: Partial<LessonDoc> | null = null;
+  try {
+    doc = (await getLesson(id))!;
+    if (!current(doc)) return { ok: true, skipped: true };
+    const diar = { ...doc.diar!, step: { ...doc.diar!.step!, polls: window } };
+    const claimed = await pg("PATCH", LESSONS, `_id=${eq(id)}&diar->step->>taskId=eq.${encodeURIComponent(taskId)}&diar->step->>polls=eq.${window - 1}`, { diar, updatedAt: Date.now() });
+    if (!claimed.length) return { ok: true, skipped: true };
+    doc = { ...doc, diar };
+    while (Date.now() < deadline - 5000) {
+      const patch = await stepQueryOnce(doc, deadline);
+      if (patch) { next = patch; break; }
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+    if (next) {
+      await updateLesson(id, next);
+      if (next.transcript !== undefined) await afterTranscript(doc, next);
+    }
+  } catch (error) {
+    console.error("阶跃查询失败", id, error);
+  } finally {
+    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+  }
+  if (next?.stage === "summarizing") await dispatchTick(id);
+  else if (!next && window < D.STEP_POLL_WINDOWS) await dispatchStepPoll(id, window + 1, taskId);
+  return { ok: true };
+}
+
+/** 转写入库后：投递复盘，删掉不再需要的分段、early.mp3 和分块（与 processLesson 里原来的做法一致） */
+async function afterTranscript(doc: LessonDoc, patch: Partial<LessonDoc>) {
+  if (doc.kind !== "meeting" && doc.kind !== "merged" && patch.stage !== "empty") await sendReview(doc._id);
+  const early = `${doc._id}/${L.EARLY_FILE}`;
+  const unusedEarly = doc.earlyAt && (patch.mergedFileId ?? doc.mergedFileId) !== early ? [early] : [];
+  await removeObjects([...Object.values(doc.segments ?? {}).map((s) => s.fileId), ...unusedEarly, ...(await partFiles(doc))]);
+}
+
 /** 执行一步，返回要写回的字段；null = 外部还没好（转写进行中），本轮结束 */
 async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc> | null> {
   if (step.action === "retry") return { stage: step.stage };
@@ -803,7 +1114,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     for (const file of step.files) {
       const name = `${doc._id}/${file}`;
       const bytes = await objectSize(name);
-      if (bytes) return { ...(await submitAsr(doc, name)), gapMinutes: 0, audioSec: Math.round(bytes / L.AUDIO_BYTES_PER_SEC) };
+      if (bytes) return await submitAudio(doc, name, bytes, { gapMinutes: 0, audioSec: Math.round(bytes / L.AUDIO_BYTES_PER_SEC) }, null);
     }
     if (doc.finish) throw new Error("没有找到上传的录音");
     return { stage: "empty", audioSec: 0 }; // App 没回来、也没传上任何录音：先算没录到；之后 App 传上整段还会接着处理（L.acceptsAudio）
@@ -825,14 +1136,14 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     const dir = partDir(doc._id, doc.teacherOpenId, doc.device ?? "");
     const bytes = await concatObjects(fileID, plan.use.map((n) => partName(dir, n)), "audio/mpeg", complete ? doc.finish?.audio?.sha256 : undefined);
     const audioSec = Math.round(bytes / L.AUDIO_BYTES_PER_SEC);
-    const asrFields = await submitAsr(doc, fileID);
     if (!complete) {
       const name = `${[doc.course, doc.student].filter(Boolean).join(" · ")}（${L.shMonthDay(doc.startAt)}）`;
       const total = doc.finish?.parts ? Math.round(doc.finish.parts.reduce((s, p) => s + p.bytes, 0) / L.AUDIO_BYTES_PER_SEC / 60) : 0;
       await notifyAdmins(`${doc.teacherName} 的 ${name}下课 2 小时录音还没传完，已用云端收到的 ${Math.round(audioSec / 60)}${total ? `/${total}` : ""} 分钟先出报告` +
         `${doc.finish ? "" : "（App 一直没回来，不知道整节多长）"}。\n课程编号 ${doc._id}，上传失败原因：tcb logs search -q 'logType:accesslog AND "${doc._id}"'`);
     }
-    return { ...asrFields, gapMinutes: plan.gapMinutes, audioSec };
+    const asrFields = await submitAudio(doc, fileID, bytes, { gapMinutes: plan.gapMinutes, audioSec }, plan.use);
+    return asrFields;
   }
   if (step.action === "merge") {
     if (!step.seqs.length) return { stage: "empty", audioSec: 0 }; // 一段都没收到：不算录制
@@ -840,18 +1151,31 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     const fileID = `${doc._id}/${L.AUDIO_FILE}`;
     const bytes = await concatObjects(fileID, step.seqs.map((seq) => doc.segments[String(seq)].fileId));
     const audioSec = Math.round(bytes / L.AUDIO_BYTES_PER_SEC);
-    return { ...(await submitAsr(doc, fileID)), gapMinutes: step.gapMinutes, audioSec };
+    // 旧逐段上传只有旧客户端会走：一律腾讯（不算兜底、不发私信）
+    return { ...(await submitAsr(doc, fileID)), gapMinutes: step.gapMinutes, audioSec, ...(doc.diar?.mode === "local" ? { diar: { ...doc.diar, mode: "tencent" as const } } : {}) };
   }
   if (step.action === "poll") {
+    const act = D.stepAction(doc.diar, Date.now(), !!doc.asrTaskId);
+    if (act.do === "review") return null; // 腾讯可能已收单却没拿到任务号：不自动重复付费提交，管理页「腾讯提交待核对」
+    if (act.do === "fallback") return await fallbackToTencent(doc, doc.mergedFileId!, act.reason);
+    if (act.do === "query") return await stepQueryOnce(doc);
+    if (doc.diar?.fallback && !doc.asrTaskId) return await fallbackToTencent(doc, doc.mergedFileId!, doc.diar.fallback.reason); // 上次腾讯提交抛错：重提，不回 queued
     if (!doc.asrTaskId) return { stage: "queued" };
     const status = await asrApi().DescribeTaskStatus({ TaskId: doc.asrTaskId });
     const data = status.Data;
     if (data?.Status === 3) {
+      if (doc.diar?.fallback) {
+        // 兜底课：清掉腾讯任务号、保持 transcribing，重试时直接重提腾讯，不回 queued 重拼
+        await updateLesson(doc._id, { asrTaskId: null, diar: { ...doc.diar, tencentSubmit: "failed" } });
+        throw new Error(`腾讯云录音识别失败：${data.ErrorMsg ?? ""}`);
+      }
       doc.stage = doc.finish ? "queued" : "recording"; // 没有 finish 的课也要重新提交已有的录音
       throw new Error(`腾讯云录音识别失败：${data.ErrorMsg ?? ""}`);
     }
     if (data?.Status !== 2) return null;
-    const transcript = L.formatTranscript(data.ResultDetail, data.Result ?? "");
+    // 本机分人失败转腾讯的课：截整秒前按句整理（口水词、单字应答、同人合段），删落在长静音里的整句；其余课不动
+    const detail = doc.diar?.fallback && data.ResultDetail?.length ? D.cleanTencent(data.ResultDetail, await fallbackSilences(doc)) : data.ResultDetail;
+    const transcript = L.formatTranscript(detail, detail === data.ResultDetail ? data.Result ?? "" : "");
     // 录音很短又几乎没人说话：不算录制，不调模型、不发通知，App 里当作没录
     if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript };
     return { stage: "summarizing", transcript: doc.kind === "meeting" ? transcript : await withRoles(transcript) };
@@ -985,6 +1309,8 @@ async function processLesson(id: string, deadline: number) {
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
+  // 阶跃没有回调：刚提交（或通用路径查了一次还没好）就开一个专门的查询窗口；释放租约之后再投递
+  if (needsStepPoll(doc)) await dispatchStepPoll(id, doc.diar!.step!.polls + 1, doc.diar!.step!.taskId!);
 }
 
 /**
@@ -1012,12 +1338,13 @@ async function asrCallback(query: Record<string, string>) {
 
 /** 录音保留 30 天：删分段和 merged.mp3，转写、总结、报告保留。每分钟最多处理 20 节，远大于每天新增的课数 */
 async function expireAudio() {
-  const rows = await pg<Pick<LessonDoc, "_id" | "mergedFileId" | "earlyAt" | "finalUploadAt" | "partsAt" | "teacherOpenId" | "device">>("GET", LESSONS,
-    `audioDeletedAt=is.null&startAt=lt.${Date.now() - L.AUDIO_KEEP_MS}&stage=neq.recording&select=_id,mergedFileId,earlyAt,finalUploadAt,partsAt,teacherOpenId,device&order=startAt.asc&limit=20`);
+  const rows = await pg<Pick<LessonDoc, "_id" | "mergedFileId" | "earlyAt" | "finalUploadAt" | "partsAt" | "teacherOpenId" | "device" | "diar">>("GET", LESSONS,
+    `audioDeletedAt=is.null&startAt=lt.${Date.now() - L.AUDIO_KEEP_MS}&stage=neq.recording&select=_id,mergedFileId,earlyAt,finalUploadAt,partsAt,teacherOpenId,device,diar&order=startAt.asc&limit=20`);
   for (const row of rows) {
     const names = new Set([...(row.mergedFileId ? [row.mergedFileId] : []), ...(await partFiles(row))]);
     if (row.earlyAt) names.add(`${row._id}/${L.EARLY_FILE}`);
     if (row.finalUploadAt) names.add(`${row._id}/${L.AUDIO_FILE}`);
+    if (row.diar?.timeline) names.add(row.diar.timeline.object);
     const segments = await pg<{ fileId: string }>("GET", SEGMENTS, `lessonId=${eq(row._id)}&select=fileId`);
     for (const segment of segments) names.add(segment.fileId);
     if (await removeObjects([...names])) await updateLesson(row._id, { mergedFileId: null, audioDeletedAt: Date.now() });
@@ -1054,7 +1381,7 @@ function pendingLessons(now: number, limit: number, exclude?: string) {
     ? `and(stage.eq.queued,or(finalUploadAt.not.is.null,updatedAt.lte.${now - L.MISSING_GRACE_MS}))`
     : "stage.eq.queued";
   return pg<{ _id: string }>("GET", LESSONS,
-    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS}))` +
+    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS}),and(stage.eq.transcribing,diar->step->>taskId.not.is.null,diar->fallback.is.null))` +
       `&select=_id&order=updatedAt.asc&limit=${limit}${exclude ? `&_id=not.${eq(exclude)}` : ""}`,
     undefined, "return=representation", exclude ? AbortSignal.timeout(1200) : undefined);
 }
@@ -1093,14 +1420,14 @@ async function piggyback(exclude: string) {
     return;
   }
   try {
-    const [rows, notices] = await Promise.all([pendingLessons(now, PIGGYBACK_BATCH, exclude), pendingNotices(now)]);
-    if (!rows.length && !notices.length) return;
+    const [rows, notices, dms] = await Promise.all([pendingLessons(now, PIGGYBACK_BATCH, exclude), pendingNotices(now), pendingFallbackDms(now)]);
+    if (!rows.length && !notices.length && !dms.length) return;
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", {
       region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } },
     });
     const result = await client.request("Invoke", {
       FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event",
-      ClientContext: JSON.stringify({ action: "ride", lessonIds: rows.map(({ _id }) => _id), notices: notices.length > 0 }),
+      ClientContext: JSON.stringify({ action: "ride", lessonIds: rows.map(({ _id }) => _id), notices: notices.length > 0 || dms.length > 0 }),
     });
     console.info("课堂兜底已投递", result.RequestId, rows.length);
   } catch (error) {
@@ -1122,6 +1449,7 @@ async function runPipeline(lessonId?: string) {
   const rows = await pendingLessons(Date.now(), 50);
   await processPending(rows.map(({ _id }) => _id));
   await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
+  await sendPendingFallbackDms().catch((error) => console.error("补发兜底私信失败", error));
 }
 
 // ---------- 后台（/classroom/admin/）----------
@@ -1286,7 +1614,7 @@ async function adminPeople(admin: AdminSession) {
 
 async function adminLesson(id: string, admin: AdminSession) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,stage,attempts,error,finish,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,stage,attempts,error,finish,diar,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
   const sourceLessons = doc.sources?.length
@@ -1562,6 +1890,9 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
     const [doc] = await pg<{ teacherOpenId: string }>("GET", LESSONS, `_id=${eq(m[1])}&select=teacherOpenId`);
     if (!doc || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
     await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed`, { attempts: 0 }, "return=minimal");
+    // 腾讯提交结果不明、管理员核对过没收单：标成 failed，下一步重提腾讯（条件写入，重复点只生效一次）
+    const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(m[1])}&select=diar&stage=eq.transcribing&asrTaskId=is.null&diar->>tencentSubmit=eq.started`);
+    if (row?.diar) await pg("PATCH", LESSONS, `_id=${eq(m[1])}&diar->>tencentSubmit=eq.started`, { diar: { ...row.diar, tencentSubmit: "failed" } }, "return=minimal");
     await processLesson(m[1], Date.now() + 40_000); // 从失败的那一步立刻重跑；没跑完的交给回调 / 定时器
     return json(200, { ok: true });
   }
@@ -1603,12 +1934,23 @@ export async function main(event: HttpEvent) {
       const result = await processReview(lessonId);
       return { ok: true, status: result.status };
     }
+    if (event.action === "stepPoll") {
+      const { lessonId, issuedAt, signature } = event;
+      const window = Number(event.window), taskId = String(event.taskId ?? "");
+      if (!lessonId || !RECORDING_ID.test(lessonId) || typeof issuedAt !== "number" || Math.abs(Date.now() - issuedAt) > 600_000 ||
+          !Number.isInteger(window) || window < 1 || window > D.STEP_POLL_WINDOWS || typeof signature !== "string" || !/^[a-f0-9]{64}$/.test(signature) ||
+          !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(stepPollSignature(lessonId, issuedAt, window, taskId), "hex"))) return { ok: false, error: "UNAUTHORIZED" };
+      return await stepPoll(lessonId, window, taskId);
+    }
     if (event.action === "rebuild" && event.lessonId) return await rebuild(event.lessonId, readPrompts(event.prompts) ?? undefined);
     if (event.action === "ride" && Array.isArray(event.lessonIds)) {
       const ids = event.lessonIds.filter((id): id is string =>
         typeof id === "string" && (RECORDING_ID.test(id) || L.isMergedId(id)));
       await processPending([...new Set(ids)].slice(0, PIGGYBACK_BATCH));
-      if (event.notices) await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
+      if (event.notices) {
+        await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
+        await sendPendingFallbackDms().catch((error) => console.error("补发兜底私信失败", error));
+      }
       return { ok: true };
     }
     if (event.Type === "Timer" || event.TriggerName || event.action === "tick") {
@@ -1661,7 +2003,7 @@ async function desktopRoute(method: string, path: string, event: HttpEvent, quer
   const merge = path.match(/^\/merges\/(merged-[0-9a-f]{16})$/);
   if (merge && method === "POST") return await saveMerge(event, session, merge[1]);
 
-  const match = path.match(/^\/lessons\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16})\/(segments\/(\d{1,5})|finish|upload-url|part-url|summary|copied|discard)$/);
+  const match = path.match(/^\/lessons\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16})\/(segments\/(\d{1,5})|finish|upload-url|part-url|diar-url|summary|copied|discard)$/);
   if (match) {
     const [, id, action, seq] = match;
     if (L.isMergedId(id) && (seq !== undefined || action === "finish" || action === "upload-url" || action === "part-url")) return fail(404, "NOT_FOUND", "接口不存在"); // 合并反馈没有录音
@@ -1672,6 +2014,7 @@ async function desktopRoute(method: string, path: string, event: HttpEvent, quer
       if (first && response.statusCode === 200) await piggyback(id); // 只在本来就查了库的第一块顺带推进待办
       return response;
     }
+    if (method === "POST" && action === "diar-url") return await signDiarUpload(event, session, id, query.sha ?? "");
     if (method === "POST" && (action === "upload-url" || action === "finish")) {
       const response = action === "upload-url" ? await signUpload(event, session, id, query.kind ?? "") : await finishLesson(event, session, id);
       if (response.statusCode === 200) await piggyback(id);

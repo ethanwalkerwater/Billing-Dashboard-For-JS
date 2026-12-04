@@ -34,6 +34,10 @@ test("课表记录 → Lesson：学生取自老师课程ID，下课时间优先�
   assert.equal(cancelled.endAt, START + 2 * L.HOUR);
   assert.equal(cancelled.student, "小雨");
   assert.equal(L.toLesson(cancelled, undefined, "").status, "cancelled");
+  // 上课地点是「网课」才录电脑声音；面授、空着的都不录
+  assert.equal(lesson.onlineClass, undefined);
+  assert.equal(L.toLesson({ ...parsed, location: " 网课 " }, undefined, "").onlineClass, true);
+  assert.equal(L.toLesson({ ...parsed, location: "" }, undefined, "").onlineClass, undefined);
   assert.equal(L.studentFromLabel("20:00｜例会｜"), "");
   assert.equal(L.parseScheduleRecord(record({ 上课时间: null })), null);
 });

@@ -10,21 +10,34 @@ let S: AppState | null = null;
 let at = 0;
 let html = '';
 let size = '';
+const MAC = navigator.userAgent.includes('Mac');
+/** 和 sysaudio.rs OLD_OS 一致：只有这条原因要换文案 */
+const OLD_OS = '系统版本低于 macOS 14.2，录不了电脑声音';
 
 function render() {
   const { rec, lessons } = S!;
   const l = lessons.find(x => x.id === rec.lessonId);
   const title = esc(l?.title);
   pill.classList.toggle('hidden', rec.mode === 'idle' || rec.mode === 'gone');
-  pill.classList.toggle('warn', rec.mode === 'warn' || rec.mode === 'quiet');
+  const sysWarn = rec.mode === 'recording' && rec.sys === 'warn';
+  pill.classList.toggle('warn', rec.mode === 'warn' || rec.mode === 'quiet' || sysWarn);
   pill.classList.toggle('form', rec.mode === 'naming');
   pill.classList.toggle('confirm', rec.mode === 'confirm');
   pill.classList.toggle('paused', rec.mode === 'paused');
   const adhoc = Boolean(l?.kind);
   let h = '';
-  if (rec.mode === 'pre') h = `<span class="col"><span class="t1">${esc(l?.start)} ${title}</span><span class="t2">${esc(rec.autoStartAt)} 自动开始录制 · 麦克风正常</span></span>${WAVE('green')}<button class="btn" data-act="start">现在开始</button>`;
+  if (rec.mode === 'pre') h = `<span class="col"><span class="t1">${esc(l?.start)} ${title}</span><span class="t2">${esc(rec.autoStartAt)} 自动开始录制 · 麦克风正常${l?.onlineClass ? (S!.sysOk === false ? ' · 这台电脑请外放上课' : ' · 建议戴耳机') : ''}</span></span>${WAVE('green')}<button class="btn" data-act="start">现在开始</button>`;
+  // 网课录不到电脑声音：打不开（系统太旧等）马上提醒、请外放；打开了但上课 5 分钟没声音，多半是没授权或会议开在手机上。
+  // 计时和暂停、结束都留着（悬停展开），录音照常继续；打不开的具体原因随 finish 报给云端
+  else if (sysWarn) {
+    const old = rec.sysErr === OLD_OS;
+    const [t1, t2] = rec.sysErr
+      ? ['这台电脑录不了电脑声音', old ? '需要 macOS 14.2 以上 · 这节请外放上课' : '这节请外放上课']
+      : ['没录到电脑里的声音', MAC ? '会议要在这台电脑上开，并允许录制电脑音频' : '会议要在这台电脑上开，扬声器选系统默认'];
+    h = `<span class="dot"></span><span class="timer num" data-sec></span><span>⚠</span><span class="col"><span class="t1">${t1}</span><span class="t2">${t2}</span></span>${MAC && !old ? '<button class="btn white" data-act="sysfix">去设置</button>' : ''}<button class="btn soft" data-act="sysok">知道了</button><span class="more"><button class="btn pause" data-act="pause">暂停</button><button class="btn soft" data-act="stop">结束</button></span>`;
+  }
   // 「暂停」是实心按钮，「结束」是不显眼的文字按钮；结束要在确认卡片上按住 1 秒
-  else if (rec.mode === 'recording') h = `<span class="dot"></span><span class="timer num" data-sec></span>${WAVE('red')}<span class="more"><span class="t2">${adhoc ? '随时录制' : `${title} · 拖堂会接着录`}</span><button class="btn pause" data-act="pause">暂停</button><button class="btn soft" data-act="stop">结束</button></span>`;
+  else if (rec.mode === 'recording') h = `<span class="dot"></span><span class="timer num" data-sec></span>${WAVE('red')}<span class="more"><span class="t2">${adhoc ? '随时录制' : `${title} · ${rec.sys === 'on' ? '网课，电脑声音也在录' : rec.sys === 'miss' ? '网课，没录到电脑声音' : '拖堂会接着录'}`}</span><button class="btn pause" data-act="pause">暂停</button><button class="btn soft" data-act="stop">结束</button></span>`;
   else if (rec.mode === 'paused' && rec.nudge === 'long') h = '<span class="pz"></span><span class="col"><span class="t1">已经暂停 <span class="num" data-pz></span> 了</span><span class="t2">回来上课记得点继续，暂停的这段不会录音</span></span><button class="btn white" data-act="resume">继续录</button>';
   else if (rec.mode === 'paused' && rec.nudge === 'voice') h = `<span class="pz"></span><span class="col"><span class="t1">好像开始讲课了？还在暂停中</span><span class="t2">只听了音量，没有录音</span></span>${WAVE('amber')}<button class="btn white" data-act="resume">继续录</button><button class="btn soft" data-act="still">还在聊</button>`;
   else if (rec.mode === 'paused') h = '<span class="pz"></span><span class="col"><span class="t1 num">已暂停 <span data-pz></span></span><span class="t2 num">这段不录音 · 已录 <span data-sec></span></span></span><button class="btn white" data-act="resume">继续录</button><button class="btn soft" data-act="stop">结束</button>';
@@ -86,6 +99,8 @@ pill.addEventListener('click', e => {
   else if (act === 'cancel') void call('cancel_stop');
   else if (act === 'end') void call('end_recording');
   else if (act === 'keep') void call('keep_recording');
+  else if (act === 'sysfix') void call('open_sys_settings');
+  else if (act === 'sysok') void call('dismiss_sys');
 });
 holdToEnd(pill, () => void call('end_recording'));
 // 填主题：回车或「完成」；类型取当前选中的那个

@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cloud;
+mod diar;
 mod engine;
 mod recorder;
+mod sysaudio;
 mod update;
 
 use engine::Core;
@@ -125,6 +127,20 @@ async fn pause_recording(core: St<'_>) -> R {
     Ok(())
 }
 
+/// 网课「没录到电脑里的声音」提醒点了「知道了」
+#[tauri::command]
+async fn dismiss_sys(core: St<'_>) -> R {
+    core.with_active(|c, g, _| c.dismiss_sys(g));
+    Ok(())
+}
+
+/// 网课提醒里的「去设置」：打开 macOS「隐私与安全性 → 录屏与系统录音」，老师在那里打开菁仕课堂
+#[tauri::command]
+async fn open_sys_settings(app: AppHandle, core: St<'_>) -> R {
+    core.retry_sys();
+    app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", None::<&str>).map_err(|e| e.to_string())
+}
+
 /// 暂停提醒里点了「还在聊」
 #[tauri::command]
 async fn still_chatting(core: St<'_>) -> R {
@@ -164,7 +180,8 @@ async fn save_summary(core: St<'_>, lesson_id: String, text: String) -> R {
 /// 先写剪贴板并在本地标记已复制（立即生效），再同步到云端；云端失败会返回错误，但剪贴板已经有内容。
 #[tauri::command]
 async fn copy_summary(app: AppHandle, core: St<'_>, lesson_id: String, text: String) -> R {
-    app.clipboard().write_text(text.clone()).map_err(|e| e.to_string())?;
+    let url = core.lock().lessons.iter().find(|l| l.id == lesson_id).and_then(|l| l.report_url.clone());
+    app.clipboard().write_text(with_report_link(&text, url.as_deref())).map_err(|e| e.to_string())?;
     {
         let mut g = core.lock();
         g.lessons.iter_mut().filter(|l| l.id == lesson_id).for_each(|l| {
@@ -175,6 +192,23 @@ async fn copy_summary(app: AppHandle, core: St<'_>, lesson_id: String, text: Str
     core.publish();
     cloud::save_summary(core.inner(), &lesson_id, &text).await?;
     cloud::mark_copied(core.inner(), &lesson_id).await
+}
+
+/// 剪贴板里的文字和飞书私信一样，末尾带完整报告链接，老师复制后直接发家长；保存的总结本身不带链接
+fn with_report_link(text: &str, url: Option<&str>) -> String {
+    match url {
+        Some(u) if !text.contains(u) => format!("{}\n\n完整报告：{u}", text.trim_end()),
+        _ => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn report_link_appended_once() {
+    let u = "https://app.jsjy.asia/classroom/report.html?t=abc";
+    assert_eq!(with_report_link("总结\n", Some(u)), format!("总结\n\n完整报告：{u}"));
+    assert_eq!(with_report_link(&format!("总结 {u}"), Some(u)), format!("总结 {u}"));
+    assert_eq!(with_report_link("总结", None), "总结");
 }
 
 #[tauri::command]
@@ -298,6 +332,7 @@ fn show_main(app: &AppHandle) {
             core.request_status();
         }
         update::on_open(core.inner());
+        diar::maybe_download(core.inner());
     }
 }
 
@@ -430,6 +465,8 @@ fn main() {
             pause_recording,
             cancel_stop,
             still_chatting,
+            dismiss_sys,
+            open_sys_settings,
             merge_lessons,
             end_recording,
             keep_recording,
@@ -499,6 +536,14 @@ fn main() {
             });
             tauri::async_runtime::spawn(cloud::fetch_loop(core.clone()));
             tauri::async_runtime::spawn(update::on_start(core.clone()));
+            // 本机分人模型包：启动 1 分钟后补下一次（功能关着时什么都不做）；之后只在打开主窗口、一节课传完时再试
+            if diar::enabled() {
+                let c = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    diar::maybe_download(&c);
+                });
+            }
             tauri::async_runtime::spawn(cloud::fetch_teacher_id(core.clone()));
             tauri::async_runtime::spawn(cloud::upload_loop(core));
             Ok(())
