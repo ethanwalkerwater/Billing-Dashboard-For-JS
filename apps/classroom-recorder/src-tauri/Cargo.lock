@@ -764,6 +764,7 @@ version = "0.1.19"
 dependencies = [
  "chrono",
  "cpal",
+ "flate2",
  "keepawake",
  "mp3lame-encoder",
  "objc2",
@@ -776,6 +777,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sonora",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

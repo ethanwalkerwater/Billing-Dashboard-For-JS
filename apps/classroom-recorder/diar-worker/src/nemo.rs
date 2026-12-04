@@ -16,19 +16,22 @@ pub const DIM: usize = 512;
 pub type Model = Box<dyn std::ops::DerefMut<Target = Session>>;
 
 /// Loads `<models>/<stem>.ort` (mmap, zero-copy) when present, else `<stem>.onnx`.
+/// The macOS pack ships `.ort` (converted on arm64 at the "extended" level); the Windows pack ships `.onnx`, optimized at the
+/// same level on the teacher's own x64 CPU (int8 graph rewrites depend on the CPU architecture, so arm64 `.ort` files are not reused).
+/// Prepacking stays on (default): it matches the prototype's frames; the user lifted the 360 MB memory cap for it.
 pub fn session(models: &Path, stem: &str) -> Result<Model, String> {
     let ort_path = models.join(format!("{stem}.ort"));
     let path = if ort_path.exists() { ort_path } else { models.join(format!("{stem}.onnx")) };
     let e = |x: ort::Error| format!("{}: {x}", path.display());
     let builder = Session::builder()
         .map_err(e)?
+        .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level2)
+        .map_err(|x| e(x.into()))?
         .with_intra_threads(1)
         .map_err(|x| e(x.into()))?
         .with_inter_threads(1)
         .map_err(|x| e(x.into()))?
         .with_parallel_execution(false)
-        .map_err(|x| e(x.into()))?
-        .with_config_entry("session.disable_prepacking", "1")
         .map_err(|x| e(x.into()))?
         // Measured on a 10-min lesson (.ort, extended): arena on + memory pattern off has the lowest peak RSS.
         .with_memory_pattern(false)

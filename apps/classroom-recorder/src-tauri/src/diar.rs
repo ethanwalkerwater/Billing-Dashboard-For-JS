@@ -1,8 +1,8 @@
-//! 本机分人（内测，只在 macOS 开）：面对面课录音时把每段 16 kHz PCM 交给独立进程 diar-worker，下课收尾拿到时间线文件，
+//! 本机分人（Apple Silicon Mac 与 Windows x64；Intel Mac 没有预编译 ORT，不开）：面对面课录音时把每段 16 kHz PCM 交给独立进程 diar-worker，下课收尾拿到时间线文件，
 //! 上传后随 finish 交给云端（云端见 functions/classroom-api 的 diar-url、finish.diar、请求头 x-diar）。
 //! 版本或 SHA-256 常量为空 = 整套功能关闭：lesson.json 不写 diar、请求不带 x-diar、finish 不带 diar、不起进程、不下载，与 0.1.19 逐字节一致。
 //!
-//! 模型包：`app_data_dir/models/<版本>/`，tar.gz 解开后根目录就是包根：`diar-worker` 可执行文件、模型文件、`manifest.json`
+//! 模型包：`app_data_dir/models/<版本>/`，tar.gz 解开后根目录就是包根：`diar-worker`（Windows 为 `diar-worker.exe`）可执行文件、模型文件、`manifest.json`
 //! （`{"files": {"<相对路径>": "<sha256 小写十六进制>", ...}}`，必须含 `diar-worker`）。整包的 SHA-256 写死在下面，清单由它担保；
 //! 下载时全量校验、每次拉起 worker 前再校验 worker 本身。
 //!
@@ -28,6 +28,7 @@ pub const MODEL_PACK_VERSION: &str = "2026.12.1";
 pub const MODEL_PACK_SHA256_MAC_ARM64: &str = "3819cf84a94e426c70645a15758b9840ac802c5adbe90ca47ce00c0e04959aae";
 /// Intel Mac：ort 没有 x86_64-apple-darwin 的预编译 ORT，先不开（留空 = 这类电脑照旧走腾讯）
 pub const MODEL_PACK_SHA256_MAC_X86_64: &str = "";
+pub const MODEL_PACK_SHA256_WIN_X64: &str = "";
 
 const DOWNLOADS: &str = "https://app.jsjy.asia/downloads/classroom-diar";
 /// 收尾截止 = 下课 + 60 秒
@@ -35,7 +36,7 @@ pub const WAIT: i64 = 60_000;
 const MIN_FREE: u64 = 1 << 30;
 const MAX_PACK: u64 = 1 << 30;
 const QUEUE: usize = 2;
-const WORKER: &str = "diar-worker";
+const WORKER: &str = if cfg!(windows) { "diar-worker.exe" } else { "diar-worker" };
 const SEG_SAMPLES: usize = 30 * 16_000;
 /// 下载失败后多久再试（只在启动、打开主窗口、一节课传完时才会试，不另加定时器）
 const RETRY: i64 = 30 * 60_000;
@@ -50,16 +51,18 @@ pub const EMPTY: &str = "时间线为空";
 const REASONS: [&str; 6] = [NOT_READY, TOO_SLOW, CRASHED, EXITED, NOT_UPLOADED, EMPTY];
 
 fn platform() -> (&'static str, &'static str) {
-    if cfg!(target_arch = "aarch64") {
+    if cfg!(windows) {
+        ("win-x64", MODEL_PACK_SHA256_WIN_X64) // Windows 只发 x64 安装包（ARM 电脑走系统转译）
+    } else if cfg!(target_arch = "aarch64") {
         ("mac-arm64", MODEL_PACK_SHA256_MAC_ARM64)
     } else {
         ("mac-x86_64", MODEL_PACK_SHA256_MAC_X86_64)
     }
 }
 
-/// macOS 且常量都填了（Windows 先不开：不带 x-diar，云端照旧走腾讯）
+/// macOS / Windows 且本平台的常量填了（没填的平台不带 x-diar，云端照旧走腾讯，不算兜底）
 pub fn enabled() -> bool {
-    cfg!(target_os = "macos") && !MODEL_PACK_VERSION.is_empty() && !platform().1.is_empty()
+    (cfg!(target_os = "macos") || cfg!(windows)) && !MODEL_PACK_VERSION.is_empty() && !platform().1.is_empty()
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -372,9 +375,7 @@ fn run_pipe(proc: &Arc<Proc>, rx: Receiver<Seg>, pack: &Path, dir: &Path, shared
             return Err(CRASHED);
         }
         // 低优先级、独立进程；stderr 不接（不读的管道会把它堵住）
-        let mut child = Command::new("/usr/bin/nice")
-            .args(["-n", "10"])
-            .arg(&worker)
+        let mut child = low_priority(&worker)
             .arg("run")
             .arg("--models")
             .arg(pack)
@@ -417,6 +418,24 @@ fn run_pipe(proc: &Arc<Proc>, rx: Receiver<Seg>, pack: &Path, dir: &Path, shared
 }
 
 /// 读 worker 的 JSON 行：只认 END 之后的 done，时间线只认我们给的输出目录里的那个文件
+/// macOS 用 nice；Windows 用低于正常的优先级，并且不弹黑色命令行窗口
+#[cfg(unix)]
+fn low_priority(worker: &Path) -> Command {
+    let mut c = Command::new("/usr/bin/nice");
+    c.args(["-n", "10"]).arg(worker);
+    c
+}
+
+#[cfg(windows)]
+fn low_priority(worker: &Path) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    let mut c = Command::new(worker);
+    c.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    c
+}
+
 fn read_out(proc: Arc<Proc>, stdout: ChildStdout, dir: PathBuf, out: PathBuf, rel: String, shared: Arc<Shared>) {
     let mut result: Result<String, &str> = Err(CRASHED);
     for line in BufReader::new(stdout).lines() {
@@ -503,7 +522,8 @@ pub fn install(models: &Path, ver: &str, got: &str, want: &str, archive: &Path) 
         let tmp = models.join(format!(".tmp-{ver}"));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        let ok = Command::new("/usr/bin/tar").arg("-xzf").arg(archive).arg("-C").arg(&tmp).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        // 进程内解压（不依赖系统 tar；tar 库会跳过越出目标目录的条目）
+        let ok = std::fs::File::open(archive).and_then(|f| tar::Archive::new(flate2::read::GzDecoder::new(f)).unpack(&tmp)).is_ok();
         if let Err(e) = if ok { verify_all(&tmp) } else { Err("模型包解压失败".into()) } {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(e);
@@ -529,13 +549,28 @@ fn clean_models(models: &Path, ver: &str, old: bool) {
 }
 
 /// `df -Pk` 第二行第 4 列 = 可用 KB
+#[cfg(any(unix, test))]
 fn parse_df(s: &str) -> Option<u64> {
     s.lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
 }
 
+#[cfg(unix)]
 fn free_bytes(path: &Path) -> Option<u64> {
     let out = Command::new("/bin/df").arg("-Pk").arg(path).output().ok()?;
     parse_df(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(windows)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, avail: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let w: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut avail = 0u64;
+    // SAFETY: w 以 0 结尾；只写 avail，另两个出参传空（API 允许）
+    (unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) } != 0).then_some(avail)
 }
 
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
