@@ -53,7 +53,7 @@ def main():
         tgz = out / "pack.tar.gz"
         urllib.request.urlretrieve(a.pack_url, tgz)
         with tarfile.open(tgz) as t:
-            t.extractall(pack, filter="data")
+            t.extractall(pack, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
         exe = "diar-worker.exe" if os.name == "nt" else "diar-worker"
         a.worker, a.models = str(pack / exe), str(pack)
     pcm = array("h", gzip.decompress((HERE.parent / "tests/fixtures/smoke-2voices.s16le.gz").read_bytes()))
