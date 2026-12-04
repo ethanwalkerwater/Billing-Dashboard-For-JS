@@ -29,6 +29,8 @@ let pick: { mergeId: string | null; student: string; current: string | null; pic
 let merging: { id: string; ids: string[] } | null = null;
 let updMsg = ''; // 设置里「检查更新」的结果
 let installing = false;
+const updating = () => installing || S?.updatePhase === 'installing';
+const UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 let refreshing = false;
 let topErr = ''; // 刷新 / 删除失败的原因，在标题栏显示 5 秒
 const showErr = (text: string) => {
@@ -81,7 +83,7 @@ function render() {
     }</div></div>`);
     return;
   }
-  if (swap('shell', app, `${titlebar(`<span class="who" data-tauri-drag-region>${esc(s.teacher.name)} · 飞书已登录</span><button class="upchip hidden" data-act="install"></button><button class="recbtn" data-act="rec" title="不在课表里的课、会议也能随时录"><i></i><span>开始录制</span></button><button class="iconbtn" data-act="refresh" title="刷新课表" aria-label="刷新课表">${REFRESH}</button><button class="iconbtn" data-act="settings" title="设置" aria-label="设置">${GEAR}</button>`)}
+  if (swap('shell', app, `${titlebar(`<span class="who" data-tauri-drag-region>${esc(s.teacher.name)} · 飞书已登录</span><button class="upbtn hidden" data-act="install"></button><button class="recbtn" data-act="rec" title="不在课表里的课、会议也能随时录"><i></i><span>开始录制</span></button><button class="iconbtn" data-act="refresh" title="刷新课表" aria-label="刷新课表">${REFRESH}</button><button class="iconbtn" data-act="settings" title="设置" aria-label="设置">${GEAR}</button>`)}
     <div class="body"><div class="list" id="list"></div><div class="detail" id="detail"></div></div><div class="sheet hidden" id="sheet"></div><div class="sheet hidden" id="ask"></div>`)) {
     last.list = last.detail = last.sheet = last.ask = '';
   }
@@ -100,10 +102,10 @@ function render() {
   who?.classList.toggle('err', !!topErr);
   const up = $<HTMLButtonElement>('[data-act="install"]');
   if (up) {
+    const v = esc(s.updateReady ?? '');
     up.classList.toggle('hidden', !s.updateReady);
-    up.disabled = recording() || installing;
-    up.textContent = installing ? '正在更新…' : recording() ? `新版本 ${s.updateReady} · 录完后可更新` : `新版本 ${s.updateReady} · 重启更新`;
-    up.title = '新版本已下载好，点一下 App 会重启（约 5 秒）';
+    up.disabled = updating() || !s.updateIdle;
+    up.innerHTML = updating() ? '正在更新…' : s.updateIdle ? `${UP}更新到 ${v}` : `下课后可更新到 ${v}`;
   }
   const recBtn = $('[data-act="rec"]');
   if (recBtn) {
@@ -294,8 +296,8 @@ function renderSheet() {
       <select data-act="mic" aria-label="麦克风">${s.mics.map(m => `<option value="${esc(m)}"${m === s.mic ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
     <div class="set"><div class="lab"><b>悬浮录制按钮</b><span>不在课表里的会议、试讲也能随时录</span></div><button class="switch${s.fab ? '' : ' off'}" data-act="fab" role="switch" aria-checked="${s.fab}" aria-label="悬浮录制按钮"></button></div>
     <div class="set"><div class="lab"><b>开机自动启动</b><span>关掉后，没打开 App 就不会自动录课</span></div><button class="switch${s.autostart ? '' : ' off'}" data-act="autostart" role="switch" aria-checked="${s.autostart}" aria-label="开机自动启动"></button></div>
-    <div class="set"><div class="lab"><b>版本 ${esc(s.version ?? '')}</b><span>${esc(updMsg || '打开 App 时会自动检查，有新版本会提示你重启更新')}</span></div>${s.updateReady
-      ? `<button class="primary sm" data-act="install"${recording() || installing ? ' disabled' : ''}>重启更新到 ${esc(s.updateReady)}</button>`
+    <div class="set"><div class="lab"><b>版本 ${esc(s.version ?? '')}</b><span>${esc(updMsg || '每天自动检查，有新版本会在下课后提示你')}</span></div>${s.updateReady
+      ? `<button class="primary sm" data-act="install"${updating() || !s.updateIdle ? ' disabled' : ''}>${s.updateIdle ? '' : '下课后可'}更新到 ${esc(s.updateReady)}</button>`
       : `<button class="ghost sm" data-act="update"${updMsg === '正在检查…' ? ' disabled' : ''}>检查更新</button>`}</div>
     <div class="set"><div class="lab"><b>${esc(s.teacher!.name)}</b><span>飞书账号</span></div><button class="logout" data-act="logout">退出登录</button></div>
     <div class="foot"><button class="ghost" data-act="close-settings">完成</button></div>

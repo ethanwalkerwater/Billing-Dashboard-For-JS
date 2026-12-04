@@ -2,7 +2,9 @@
 /**
  * 把 GitHub Actions 打好的安装包发布给老师（自动更新的「上线开关」）。
  *
- *   node apps/classroom-recorder/scripts/publish-release.mjs classroom-v0.1.3
+ *   node apps/classroom-recorder/scripts/publish-release.mjs classroom-v0.1.3 [更新内容.txt]
+ *
+ * 更新内容.txt：一行一条，2–3 条老师看得懂的话，0.1.21 起显示在新版本弹窗里；不给就只显示版本号。
  *
  * 1. 找到这个 tag 触发的 Actions 构建，下载 Mac / Windows 安装包和更新包（含签名）；
  * 2. 改成英文文件名，传到 CloudBase 静态托管 https://app.jsjy.asia/downloads/classroom/<版本>/（国内 CDN，老师下载快）；
@@ -22,6 +24,7 @@ const ENV = "jingshi-test-d5gp401i44a0fa7a7";
 const BASE = "https://app.jsjy.asia/downloads/classroom";
 
 const tag = process.argv[2];
+const notesFile = process.argv[3];
 const conf = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 const version = tag?.replace(/^classroom-v/, "");
 if (!tag?.startsWith("classroom-v")) throw new Error(`用法：publish-release.mjs classroom-v${conf.version}`);
@@ -52,7 +55,8 @@ const sig = (suffix) => readFileSync(find(`${suffix}.sig`), "utf8").trim();
 const mac = { signature: sig(".app.tar.gz"), url: `${BASE}/${version}/classroom-mac.app.tar.gz` };
 const latest = {
   version,
-  notes: `菁仕课堂 ${version}`,
+  // App 把 notes 一行一条显示在弹窗里；「菁仕课堂 x」这一行不显示
+  notes: notesFile ? readFileSync(notesFile, "utf8").split("\n").map((l) => l.trim()).filter(Boolean).join("\n") : `菁仕课堂 ${version}`,
   pub_date: new Date().toISOString(),
   platforms: {
     "darwin-aarch64": mac,

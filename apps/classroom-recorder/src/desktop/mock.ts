@@ -29,15 +29,20 @@ let s: AppState = {
   mic: 'MacBook Pro 麦克风',
   autostart: true,
   fab: true,
-  toast: null,
+  // ?updated：刚从「立即更新」重启过来的「已更新到 x」
+  toast: new URLSearchParams(location.search).has('updated') ? { lessonId: '', kind: 'updated', title: '已更新到 0.1.9', body: '网课能同时录到电脑里的声音 · 录完马上能回放' } : null,
   selectedLessonId: 'haoran',
   version: '0.1.8',
   updateReady: new URLSearchParams(location.search).has('update') ? '0.1.9' : null,
+  updateNotes: ['网课能同时录到电脑里的声音', '录完马上能回放'],
+  updatePhase: '',
+  updateIdle: true,
 };
 
 const listeners = new Map<string, Set<(p: never) => void>>();
 const emit = (event: string, payload: unknown) => listeners.get(event)?.forEach(cb => cb(structuredClone(payload) as never));
-const patch = (p: Partial<AppState>) => { s = { ...s, ...p }; emit('app-state', s); };
+// 真实规则在 engine.rs update_idle（还看课前 30 分钟）；mock 只看录制状态
+const patch = (p: Partial<AppState>) => { s = { ...s, ...p }; s.updateIdle = s.rec.mode === 'idle' || s.rec.mode === 'gone'; emit('app-state', s); };
 const setLesson = (id: string, p: Partial<Lesson>) => s.lessons.map(l => (l.id === id ? { ...l, ...p } : l));
 const rec = (mode: AppState['rec']['mode'], sec = s.rec.sec): AppState['rec'] => ({
   ...s.rec, mode, sec, paused: false, pausedSec: 0, nudge: '', savedSegments: Math.floor(sec / 30) + 1, uploading: false,
@@ -197,7 +202,9 @@ const commands: Record<string, (a: Record<string, string & boolean>) => unknown>
   hide_toast: () => patch({ toast: null }),
   set_autostart: a => patch({ autostart: a.enabled }),
   check_update: () => new Promise(r => setTimeout(() => r('已是最新版本'), 800)),
-  install_update: () => new Promise(r => setTimeout(r, 1500)),
+  install_update: () => { patch({ updatePhase: 'installing' }); return new Promise(r => setTimeout(r, 1500)); },
+  snooze_update: () => patch({ updatePhase: '' }),
+  fit_update: () => {},
   refresh_lessons: () => new Promise(r => setTimeout(r, 800)),
   delete_lesson: a => patch({ lessons: s.lessons.filter(l => l.id !== a.lessonId) }),
   peek_status: () => {},
