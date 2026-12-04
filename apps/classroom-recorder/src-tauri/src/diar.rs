@@ -28,7 +28,7 @@ pub const MODEL_PACK_VERSION: &str = "2026.12.1";
 pub const MODEL_PACK_SHA256_MAC_ARM64: &str = "a0f98c02c3b54893d3ea489cb52beb2c46b1e88b08c7f1d60336155e9f1f198f";
 /// Intel Mac：ort 没有 x86_64-apple-darwin 的预编译 ORT，先不开（留空 = 这类电脑照旧走腾讯）
 pub const MODEL_PACK_SHA256_MAC_X86_64: &str = "";
-pub const MODEL_PACK_SHA256_WIN_X64: &str = "";
+pub const MODEL_PACK_SHA256_WIN_X64: &str = "f306d6ea40305b88dc8f9f98ca8a14b457ba6befda33864b30fa426a7cd0da01";
 
 const DOWNLOADS: &str = "https://app.jsjy.asia/downloads/classroom-diar";
 /// 收尾截止 = 下课 + 60 秒
