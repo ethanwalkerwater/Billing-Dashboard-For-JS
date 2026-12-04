@@ -19,7 +19,7 @@ export type DiarMode = "local" | "tencent";
 export type FallbackReason =
   | "模型包没下好" | "电脑太慢被跳过" | "分人程序崩溃或超时" | "合盖睡着或 App 退出" | "时间线没传上" | "时间线与录音对不上"
   | "时间线为空" | "录音超过 100 MB" | "阶跃提交结果未知" | "阶跃识别失败" | "阶跃查询失败" | "阶跃 2 小时未完成"
-  | "阶跃结果不可用" | "未收到录音收尾信息";
+  | "阶跃结果不可用" | "未收到录音收尾信息" | "阶跃投递失败" | "阶跃识别超时" | "阶跃额度或鉴权" | "录音切段失败" | "服务端已关";
 
 /** App 收尾失败时可报的原因（其余一律记「分人程序崩溃或超时」） */
 export const APP_FAILURES = ["模型包没下好", "电脑太慢被跳过", "分人程序崩溃或超时", "合盖睡着或 App 退出", "时间线没传上", "时间线为空"];
@@ -246,3 +246,115 @@ export function stepExpired(diar: DiarState, now: number) {
 }
 
 export type { Line, Word };
+
+// ---------- 阶跃 Step Plan 流式识别（SSE） ----------
+
+/**
+ * 逐行收一段 SSE 回包：只留逐字（秒，加上本段在整节里的起点 offset），丢掉原始 JSON。
+ * 这一段算完整要同时满足：收到 transcript.text.done；done 的全文与逐字拼起来一致（去空白比）；逐字时间都在本段时长内。
+ * done 受输出 token 上限约束（实测约 16k，见 PIECE_WHOLE_MAX），所以长课先切段。
+ */
+/** 阶跃或转发的错误：status = 上游 HTTP 状态码（0 = 本地判定），type = 错误类型；分类见 stepErrorPermanent */
+export type StepError = { status: number; type: string };
+/** 不会自己好的错误（鉴权、额度）：直接转腾讯，不重试；认不出的一律当临时错误 */
+export const stepErrorPermanent = (e: StepError) => e.status === 401 || e.status === 402 || e.status === 403 || /quota|insufficient|balance|credit/i.test(e.type);
+
+export function sseCollector(offset: number, pieceSec: number) {
+  const words: Word[] = [];
+  let doneText: string | null = null, usage: { out: number } | null = null, error: StepError | null = null, rest = "";
+  const line = (raw: string) => {
+    const s = raw.trim();
+    if (!s || s.startsWith(":") || /^(event|id|retry):/.test(s) || s === "data: [DONE]") return;
+    let j: any;
+    try { j = JSON.parse(s.startsWith("data:") ? s.slice(5) : s); } catch { error ??= { status: 0, type: "回包格式不对" }; return; }
+    if (j?.type === "transcript.text.delta") {
+      const ok = typeof j.delta === "string" && Number.isFinite(j.start_time) && Number.isFinite(j.end_time) && j.start_time >= 0 && j.end_time >= j.start_time && j.end_time <= (pieceSec + 1) * 1000;
+      if (!ok) { error ??= { status: 0, type: "逐字时间不对" }; return; }
+      words.push({ text: j.delta, start: offset + j.start_time / 1000, end: offset + j.end_time / 1000 });
+    } else if (j?.type === "transcript.text.done") {
+      doneText = typeof j.text === "string" ? j.text : "";
+      usage = { out: Number(j.usage?.output_tokens) || 0 };
+    } else if (j?.error || /error|unavailable/.test(String(j?.type ?? ""))) {
+      error ??= { status: Number(j?.error?.status) || 0, type: String(j?.error?.type ?? j?.type ?? "error") };
+    }
+  };
+  const squash = (x: string) => x.replace(/\s+/g, "");
+  return {
+    /** 收到的文本块（可在行中间断开） */
+    push(chunk: string) {
+      rest += chunk;
+      let i;
+      while ((i = rest.indexOf("\n")) >= 0) { line(rest.slice(0, i)); rest = rest.slice(i + 1); }
+    },
+    end(): { words: Word[]; out: number } | { error: StepError } {
+      if (rest) { line(rest); rest = ""; }
+      if (error) return { error };
+      if (doneText === null) return { error: { status: 0, type: "没有收到完成信号" } };
+      if (squash(doneText) !== squash(words.map((w) => w.text).join(""))) return { error: { status: 0, type: "完成信号与逐字对不上" } };
+      return { words, out: usage!.out };
+    },
+  };
+}
+
+export const PIECE_WHOLE_MAX = 50 * 60; // 整节 ≤ 50 分钟不切
+export const PIECE_TARGET = 40 * 60; // 第 1 次每段约 40 分钟；重试传 20 分钟
+const PIECE_SLACK = 5 * 60;
+export type Piece = { start: number; end: number; offset: number; sec: number }; // 字节 [start, end)；offset = 本段在整节里的起点（秒），sec = 本段时长
+
+/**
+ * 长课切段，只切在 30 秒分段边界上（App 每段独立编码，边界即帧边界）。
+ * 段数 = ceil(总长 / target)（81 分钟 → 3 段各约 27 分钟：段多反而并发更快，不影响正确性），每个切点在等分点 ±5 分钟内挑：先不跨说话轮次的边界，再挑离等分点最近的；
+ * 第 1 次每段最长 40 + 2×5 = 50 分钟。t 是已对齐到实际 MP3 的时间线。
+ */
+export function stepPieces(t: Timeline, target = PIECE_TARGET): Piece[] | null {
+  const at: { byte: number; sec: number }[] = [{ byte: 0, sec: 0 }];
+  for (const s of t.segs) at.push({ byte: at.at(-1)!.byte + s.mp3Bytes, sec: at.at(-1)!.sec + s.samples / 16000 });
+  const total = at.at(-1)!;
+  if (total.sec <= Math.min(PIECE_WHOLE_MAX, target + PIECE_SLACK * 2)) return total.byte > 0 ? [{ start: 0, end: total.byte, offset: 0, sec: total.sec }] : null;
+  const n = Math.ceil(total.sec / target);
+  const crosses = (sec: number) => t.turns.some((x) => x.start < sec && x.end > sec);
+  const cuts = [0];
+  for (let i = 1; i < n; i++) {
+    const target = (total.sec * i) / n;
+    const candidates = at.map((p, k) => ({ k, d: Math.abs(p.sec - target), x: crosses(p.sec) })).filter((c) => c.d <= PIECE_SLACK && c.k > cuts.at(-1)!);
+    candidates.sort((a, b) => Number(a.x) - Number(b.x) || a.d - b.d);
+    cuts.push(candidates[0]?.k ?? at.findIndex((p) => p.sec >= target));
+  }
+  cuts.push(at.length - 1);
+  const pieces = cuts.slice(0, -1).map((k, i) => ({ start: at[k].byte, end: at[cuts[i + 1]].byte, offset: at[k].sec, sec: at[cuts[i + 1]].sec - at[k].sec }));
+  // 切不好（比如只有一个超长分段）就返回 null，调用方转腾讯
+  if (pieces.some((p) => p.end <= p.start || p.sec > target + PIECE_SLACK * 2 + 30)) return null;
+  return pieces;
+}
+
+// ---------- Step Plan 识别的状态（diar.step）与看门狗 ----------
+
+/** 一次识别尝试。run 每次尝试新生成；startedAt 写入后不改（重投也不改）。旧 0.1.20 按量 API 的课带 taskId、没有 run */
+export interface StepRun {
+  run?: string; attempt?: 1 | 2; startedAt?: number; nudgedAt?: number | null; claimedAt?: number | null;
+  pieces?: { ms: number; out: number }[];
+  taskId?: string; submit?: "started" | "ok"; submittedAt?: number; polls?: number; queryErrorAt?: number | null;
+}
+export const STEP_WAIT_MS = 5 * 60_000; // 未认领满 5 分钟可重投一次
+export const STEP_NUDGE_UNTIL_MS = 8.5 * 60_000; // 只在 5–8.5 分钟内重投：重投后的 90 秒等待一定在 10 分钟截止前结束，两条规则不重叠
+export const STEP_NUDGE_WAIT_MS = 90_000; // 重投后等认领多久
+export const STEP_GIVEUP_MS = 10 * 60_000; // 未认领满 10 分钟一律兜底
+export const STEP_CLAIM_MAX_MS = 6 * 60_000; // 认领后 6 分钟没结果 = 调用被硬杀
+
+export type StepWatch = { do: "wait" } | { do: "nudge" } | { do: "legacyQuery" } | { do: "fallback"; reason: FallbackReason };
+
+/**
+ * 通用路径（顺带推进、定时器、tick、后台重试）看到「转写中、本机分人、未兜底」的课该做什么。
+ * 只有 nudge 会引出一次投递，且调用方必须用条件写（nudgedAt 为空、未认领、未兜底）抢到才投；其余状态不投递，保证收敛。
+ */
+export function stepWatch(step: StepRun | undefined, now: number, hasCreds: boolean): StepWatch {
+  if (!step) return { do: "fallback", reason: "阶跃提交结果未知" };
+  if (!step.run) return step.taskId ? { do: "legacyQuery" } : { do: "fallback", reason: "阶跃提交结果未知" };
+  if (step.claimedAt) return now - step.claimedAt >= STEP_CLAIM_MAX_MS ? { do: "fallback", reason: "阶跃识别超时" } : { do: "wait" };
+  const age = now - (step.startedAt ?? 0);
+  if (age >= STEP_GIVEUP_MS) return { do: "fallback", reason: "阶跃投递失败" };
+  if (step.nudgedAt) return now - step.nudgedAt < STEP_NUDGE_WAIT_MS ? { do: "wait" } : { do: "fallback", reason: "阶跃投递失败" };
+  if (age < STEP_WAIT_MS) return { do: "wait" }; // 投递方本身会处理明确失败；这期间没凭据的调用也只等，认领条件写保证不会双跑
+  if (age >= STEP_NUDGE_UNTIL_MS || !hasCreds) return { do: "fallback", reason: "阶跃投递失败" };
+  return { do: "nudge" };
+}

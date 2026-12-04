@@ -113,3 +113,79 @@ test("第 12 轮补：逐块核对、回包状态、每个字都要在录音范�
   const bad = { ...base, turns: [{ start: 5, end: 3, role: "老师" as const }] };
   assert.throws(() => parseTimeline(gzipSync(encodeTimeline(bad))), /内容不对/);
 });
+
+test("SSE 收集：逐字加 offset、行可断开、必须有 done 且全文对得上、时间在段内", async () => {
+  const { sseCollector } = await import("../src/server/local-diar");
+  const d = (t: string, a: number, b: number) => `data: ${JSON.stringify({ type: "transcript.text.delta", delta: t, start_time: a, end_time: b })}\n\n`;
+  const done = (text: string) => `data: ${JSON.stringify({ type: "transcript.text.done", text, usage: { output_tokens: 7 } })}\n\n`;
+  const ok = sseCollector(600, 60);
+  const body = ": ping\n\n" + d("你", 1000, 1200) + d("好。", 1200, 1500) + done("你 好。");
+  for (let i = 0; i < body.length; i += 7) ok.push(body.slice(i, i + 7));
+  assert.deepEqual(ok.end(), { words: [{ text: "你", start: 601, end: 601.2 }, { text: "好。", start: 601.2, end: 601.5 }], out: 7 });
+
+  const noDone = sseCollector(0, 60); noDone.push(d("你", 0, 100));
+  assert.deepEqual(noDone.end(), { error: { status: 0, type: "没有收到完成信号" } });
+
+  // 长课实测：增量到结尾后直接来一行非 SSE 的错误
+  const broken = sseCollector(0, 60); broken.push(d("你", 0, 100) + `{"error":{"message":"x","type":"service_unavailable"}}`);
+  assert.deepEqual(broken.end(), { error: { status: 0, type: "service_unavailable" } });
+  // 转发写的错误行带上游状态码；401/402/403、额度类是永久错误
+  const { stepErrorPermanent } = await import("../src/server/local-diar");
+  const relay = sseCollector(0, 60); relay.push(`id: 1\nretry: 1000\n{"error":{"status":402,"type":"insufficient_quota"}}\n`);
+  const e = relay.end() as { error: { status: number; type: string } };
+  assert.deepEqual(e.error, { status: 402, type: "insufficient_quota" });
+  assert.equal(stepErrorPermanent(e.error), true);
+  assert.equal(stepErrorPermanent({ status: 503, type: "service_unavailable" }), false);
+
+  const bad = sseCollector(0, 60); bad.push(d("x", 5, 1) + done("x"));
+  assert.deepEqual(bad.end(), { error: { status: 0, type: "逐字时间不对" } });
+  const late = sseCollector(0, 60); late.push(d("x", 0, 62_000) + done("x"));
+  assert.deepEqual(late.end(), { error: { status: 0, type: "逐字时间不对" } });
+  // done 有正文、逐字缺了一截
+  const short = sseCollector(0, 60); short.push(d("你", 0, 100) + done("你好"));
+  assert.deepEqual(short.end(), { error: { status: 0, type: "完成信号与逐字对不上" } });
+});
+
+test("长课切段：≤50 分钟不切；134 分钟切 4 段，切点在分段边界、不跨说话、每段 ≤50 分钟；重试 20 分钟一段", async () => {
+  const { stepPieces } = await import("../src/server/local-diar");
+  const mk = (n: number, turns: Timeline["turns"]): Timeline => ({ header: {}, segs: Array.from({ length: n }, (_, i) => ({ seq: i + 1, mp3Bytes: 120_000, samples: 480_000 })), turns, silences: [] });
+  assert.deepEqual(stepPieces(mk(100, [])), [{ start: 0, end: 100 * 120_000, offset: 0, sec: 3000 }]);
+  // 只有一个超长分段：切不了 → null（转腾讯）
+  assert.equal(stepPieces({ header: {}, segs: [{ seq: 1, mp3Bytes: 1, samples: 16000 * 7200 }], turns: [], silences: [] }), null);
+  // 268 段 = 134 分钟（等分点 2010 / 4020 / 6030）；老师一直说话，只在 2100–2130、4000–4030、6000–6030 有空档
+  const turns: Timeline["turns"] = [{ start: 0, end: 2100, role: "老师" }, { start: 2130, end: 4000, role: "老师" }, { start: 4030, end: 6000, role: "老师" }, { start: 6030, end: 8040, role: "老师" }];
+  const p = stepPieces(mk(268, turns))!;
+  assert.equal(p.length, 4);
+  assert.deepEqual(p.map((x) => x.offset), [0, 2100, 4020, 6030]); // 空档里离等分点最近的边界（4000 不在 30 秒边界上，4020 在空档里）
+  const r = stepPieces(mk(268, turns), 20 * 60)!;
+  assert.equal(r.length, 7);
+  for (const x of r) assert.ok((x.end - x.start) / 120_000 * 30 <= 30 * 60);
+  assert.equal(p[0].start, 0); assert.equal(p.at(-1)!.end, 268 * 120_000);
+  for (let i = 1; i < p.length; i++) assert.equal(p[i].start, p[i - 1].end);
+  for (const x of p) { assert.equal(x.start % 120_000, 0); assert.ok((x.end - x.start) / 120_000 * 30 <= 50 * 60); }
+});
+
+test("看门狗：每种状态的动作，只有 nudge 会投递且只一次，各规则不重叠", async () => {
+  const { stepWatch } = await import("../src/server/local-diar");
+  const t0 = 1_000_000_000, m = 60_000;
+  const w = (step: any, dt: number, creds = true) => stepWatch(step, t0 + dt, creds).do;
+  assert.equal(w(undefined, 0), "fallback");
+  assert.equal(w({ submit: "started" }, 0), "fallback"); // 旧「提交中」无 run 无任务号
+  assert.equal(w({ taskId: "x", submit: "ok" }, 0), "legacyQuery"); // 旧按量任务：沿用旧查询（还在跑就等，满 2 小时才兜底）
+  const r = { run: "R1", attempt: 1, startedAt: t0 };
+  assert.equal(w(r, 4 * m), "wait");
+  assert.equal(w(r, 4 * m, false), "wait"); // 未满 5 分钟：没凭据也只等
+  assert.equal(w(r, 6 * m), "nudge");
+  assert.equal(w(r, 6 * m, false), "fallback"); // 该重投却没凭据
+  assert.equal(w(r, 8.5 * m), "fallback"); // 过了重投窗口还没重投
+  assert.equal(w(r, 10 * m), "fallback");
+  assert.equal(w({ ...r, nudgedAt: t0 + 6 * m }, 6 * m + 60_000), "wait"); // 刚重投：等认领，不在同一轮兜底
+  assert.equal(w({ ...r, nudgedAt: t0 + 6 * m }, 6 * m + 90_000), "fallback"); // 重投后 90 秒仍未认领
+  // 最晚的重投（8.5 分钟前一刻）：90 秒等待在 10 分钟截止前结束
+  const late = { ...r, nudgedAt: t0 + 8.5 * m - 1 };
+  assert.equal(w(late, 8.5 * m + 80_000), "wait");
+  assert.equal(w(late, 10 * m), "fallback");
+  assert.equal(w({ ...r, claimedAt: t0 + m }, 6 * m), "wait");
+  assert.equal(w({ ...r, claimedAt: t0 + m }, 7 * m), "fallback"); // 认领后被硬杀
+  assert.equal(w({ ...r, claimedAt: t0 + 9 * m }, 12 * m), "wait"); // 已认领就不按未认领的 10 分钟截止
+});
