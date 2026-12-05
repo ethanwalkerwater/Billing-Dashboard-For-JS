@@ -149,6 +149,9 @@ test("SSE 收集：逐字加 offset、行可断开、必须有 done 且全文对
   const riskEnd = risk.end();
   assert.deepEqual(riskEnd, { error: { status: 0, type: "risk_blocked" } });
   assert.equal(stepErrorPermanent((riskEnd as { error: { status: number; type: string } }).error), true);
+  // 逐字起点倒退：拒收
+  const backward = sseCollector(0, 60); backward.push(d("你", 2, 2100) + d("好", 1, 1100) + done("你好"));
+  assert.deepEqual(backward.end(), { error: { status: 0, type: "逐字时间倒退" } });
   // done 没带正文：不能当空串放过
   const noText = sseCollector(0, 60); noText.push(d("x", 0, 100) + `data: ${JSON.stringify({ type: "transcript.text.done" })}\n\n`);
   assert.deepEqual(noText.end(), { error: { status: 0, type: "完成信号没有正文" } });
@@ -280,7 +283,7 @@ test("换切点：按第一遍逐字里的真空档换，只重跑一侧；找�
   const P = [piece(0, 1000), piece(1000, 2000, "pause"), piece(2000, 3000)];
   // 后一段 1030–1032 有 2 秒空档、1005–1006 有 1 秒空档（离原切点不到 10 秒，不能用）；前一段 960–961 有 1.3 秒空档
   const R = [{ words: talk(0, 1000, [[960, 961.3]]) }, { words: talk(1000, 2000, [[1005, 1006], [1030, 1032]]) }, { words: talk(2000, 3000) }];
-  const r = reseam(P, R, [1], 54 * 60)!;
+  const r = reseam(P, R, [1])!;
   const cut = r.pieces[1].offset;
   assert.ok(cut > 1029.8 && cut < 1032, `新切点 ${cut}`); assert.equal(r.pieces[1].cut, "word"); assert.ok(r.pieces[1].quiet > 2);
   assert.equal(r.results[0], null); // 前一段延长到新切点，要重跑
@@ -289,18 +292,21 @@ test("换切点：按第一遍逐字里的真空档换，只重跑一侧；找�
   assert.ok(Math.abs(r.pieces[0].sec - cut) < 1e-6 && Math.abs(r.pieces[1].offset + r.pieces[1].sec - 2000) < 0.05);
   assert.equal(r.results[2], R[2]); assert.deepEqual(r.pieces[2], P[2]); // 第 3 段不动
   // 只有前一段里有空档：重跑后一段，前一段截到新切点
-  const r2 = reseam(P, [R[0], { words: talk(1000, 2000) }, R[2]], [1], 54 * 60)!;
+  const r2 = reseam(P, [R[0], { words: talk(1000, 2000) }, R[2]], [1])!;
   assert.ok(r2.pieces[1].offset > 960 && r2.pieces[1].offset < 961.3); assert.equal(r2.results[1], null); assert.ok(r2.results[0]!.words.every((w) => w.start < r2.pieces[1].offset));
+  // 空档从此前所有字的最晚结束算：一个长字（1.9 秒）盖住了后面两个字之间的「空档」，不能切在那里
+  const covered = [...talk(1000, 1030), { text: "长", start: 1030, end: 1031.9 }, { text: "字", start: 1030.2, end: 1030.4 }, ...talk(1031.95, 2000)];
+  assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: covered }, R[2]], [1]), null);
   // 找不到空档 / 英文粗逐字 / 延长后超上限 → 照用
-  assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: talk(1000, 2000) }, R[2]], [1], 54 * 60), null);
-  assert.equal(reseam(P, [{ words: [{ text: "x", start: 900, end: 990 }] }, { words: [{ text: "y", start: 1000, end: 1080 }, { text: "z", start: 1090, end: 1170 }] }, R[2]], [1], 54 * 60), null);
-  assert.equal(reseam(P, [{ words: talk(0, 1000) }, R[1], R[2]], [1], 1010), null);
+  assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: talk(1000, 2000) }, R[2]], [1]), null);
+  assert.equal(reseam(P, [{ words: [{ text: "x", start: 900, end: 990 }] }, { words: [{ text: "y", start: 1000, end: 1080 }, { text: "z", start: 1090, end: 1170 }] }, R[2]], [1]), null);
+  assert.equal(reseam(P, [{ words: talk(0, 1000) }, R[1], R[2]], [1], 1010 - 240), null);
   // 两条接缝都报：第 1 条让第 1 段重跑后，第 2 条不能再用第 1 段（第 2 段里）的旧逐字……这里第 2 条用的是第 2、3 段
-  const both = reseam(P, [R[0], R[1], { words: talk(2000, 3000, [[2050, 2052]]) }], [1, 2], 54 * 60)!;
+  const both = reseam(P, [R[0], R[1], { words: talk(2000, 3000, [[2050, 2052]]) }], [1, 2])!;
   assert.equal(both.results[0], null); assert.equal(both.results[1], null); // 第 2 条接缝新切点在第 3 段里 → 重跑第 2 段
   assert.ok(both.pieces[2].offset > 2049 && both.pieces[2].offset < 2052);
   // 第 1 条把第 2 段标成重跑后（新切点在第 1 段里），第 2 条接缝的前一段没有可用逐字 → 跳过，第 3 段不动
-  const skip = reseam(P, [R[0], { words: talk(1000, 2000, [[1960, 1962]]) }, R[2]], [1, 2], 54 * 60)!;
+  const skip = reseam(P, [R[0], { words: talk(1000, 2000, [[1960, 1962]]) }, R[2]], [1, 2])!;
   assert.equal(skip.results[1], null); assert.deepEqual(skip.pieces[2], P[2]);
 });
 

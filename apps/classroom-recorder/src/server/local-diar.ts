@@ -273,6 +273,8 @@ export function sseCollector(offset: number, pieceSec: number) {
     if (j?.type === "transcript.text.delta") {
       const ok = typeof j.delta === "string" && Number.isFinite(j.start_time) && Number.isFinite(j.end_time) && j.start_time >= 0 && j.end_time >= j.start_time && j.end_time <= (pieceSec + 1) * 1000;
       if (!ok) { error ??= { status: 0, type: "逐字时间不对" }; return; }
+      // 起点倒退的回包不收：后面的接缝核对、换切点、空洞检查都假定逐字按时间有序（实测 2.6 万字没有一次倒退）
+      if (words.length && offset + j.start_time / 1000 < words[words.length - 1].start) { error ??= { status: 0, type: "逐字时间倒退" }; return; }
       words.push({ text: j.delta, start: offset + j.start_time / 1000, end: offset + j.end_time / 1000 });
     } else if (j?.type === "transcript.text.done") {
       if (typeof j.text !== "string") { error ??= { status: 0, type: "完成信号没有正文" }; return; }
@@ -385,7 +387,8 @@ export function seamsInSpeech(pieces: Piece[], results: { words: Word[] }[]): nu
  * 多条接缝依次处理；某段已经要重跑，它的逐字就不能再拿来找空档，相邻的接缝跳过。
  * 返回新的段、每段的结果（要重跑的段 words 为 null）。
  */
-export function reseam(pieces: Piece[], results: { words: Word[] }[], seams: number[], maxSec: number): { pieces: Piece[]; results: ({ words: Word[] } | null)[] } | null {
+export function reseam(pieces: Piece[], results: { words: Word[] }[], seams: number[], target = PIECE_TARGET): { pieces: Piece[]; results: ({ words: Word[] } | null)[] } | null {
+  const maxSec = target + PIECE_ROOM; // 和 stepPieces 同一个上限（重试时传 RETRY_TARGET）
   const P = pieces.map((p) => ({ ...p })), R: ({ words: Word[] } | null)[] = results.map((r) => r);
   let changed = false;
   for (const k of seams) {
@@ -394,8 +397,11 @@ export function reseam(pieces: Piece[], results: { words: Word[] }[], seams: num
     const c = B.offset, endB = B.offset + B.sec;
     let best: { at: number; gap: number; inB: boolean } | null = null;
     for (const [ws, inB] of [[rb.words, true], [ra.words, false]] as const) {
+      let reach = -Infinity; // 此前所有字的最晚结束：空档从这里算，前面长字盖住的地方不算空档
       for (let i = 0; i + 1 < ws.length; i++) {
-        const x = ws[i], y = ws[i + 1], gap = y.start - x.end, at = Math.round((x.end + gap / 2) / FRAME_SEC) * FRAME_SEC;
+        const x = ws[i], y = ws[i + 1];
+        reach = Math.max(reach, x.end);
+        const gap = y.start - reach, at = Math.round((reach + gap / 2) / FRAME_SEC) * FRAME_SEC;
         if (gap < MIN_PAUSE || x.end - x.start >= 2 || y.end - y.start >= 2) continue;
         const d = Math.abs(at - c);
         if (d < RESEAM_NEAR || d > RESEAM_FAR || (inB ? at - A.offset : endB - at) > maxSec) continue;
