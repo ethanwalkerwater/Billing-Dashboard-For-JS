@@ -272,7 +272,8 @@ export function sseCollector(offset: number, pieceSec: number) {
       if (!ok) { error ??= { status: 0, type: "逐字时间不对" }; return; }
       words.push({ text: j.delta, start: offset + j.start_time / 1000, end: offset + j.end_time / 1000 });
     } else if (j?.type === "transcript.text.done") {
-      doneText = typeof j.text === "string" ? j.text : "";
+      if (typeof j.text !== "string") { error ??= { status: 0, type: "完成信号没有正文" }; return; }
+      doneText = j.text;
       usage = { out: Number(j.usage?.output_tokens) || 0 };
     } else if (j?.error || /error|unavailable/.test(String(j?.type ?? ""))) {
       error ??= { status: Number(j?.error?.status) || 0, type: String(j?.error?.type ?? j?.type ?? "error") };
@@ -299,54 +300,72 @@ export function sseCollector(offset: number, pieceSec: number) {
 /** App 录音固定 32 kbps / 16 kHz 单声道 MP3（recorder.rs new_encoder，无 Xing 帧）：每帧正好 144 字节 = 576 样本 = 36 ms，字节和时间成正比 */
 export const FRAME_BYTES = 144, FRAME_SEC = 0.036;
 /**
- * 每段音频上限：done 受输出 token 上限约束（15.2k 能出、16.7k 不出）。实测最密的 24 分钟 222 输出 token/分钟，
- * 60 分钟 ≈ 13.3k，留约 13% 余量。第 1 次每段约 55 分钟、最长 60；重试传 RETRY_TARGET（约 25、最长 30）。
+ * 每段音频上限：done 受输出 token 上限约束（15.2k 能出、16.7k 不出）。实测最密 24 分钟 222 输出 token/分钟，
+ * 近 30 天按转写估算的最密窗口约 244/分钟；按 244 算 54 分钟 ≈ 13.2k，离 15.2k 留约 13%。
+ * 第 1 次每段约 50 分钟、最长 54；重试传 RETRY_TARGET（约 25、最长 29）。超了也不丢字：done 出不来 → 整次重试或转腾讯。
  */
-export const PIECE_TARGET = 55 * 60, RETRY_TARGET = 25 * 60;
-const PIECE_ROOM = 5 * 60; // 每段最长 = target + 5 分钟
+export const PIECE_TARGET = 50 * 60, RETRY_TARGET = 25 * 60;
+const PIECE_ROOM = 4 * 60; // 每段最长 = target + 4 分钟
 const SEARCH = 3 * 60; // 切点在等分点前后 3 分钟内找
-export type Piece = { start: number; end: number; offset: number; sec: number }; // 字节 [start, end)；offset = 本段在整节里的起点（秒），sec = 本段时长
-
-/** 说话区间（所有人合并）之间的空档；转写时间轴上的秒 */
-function quietGaps(turns: Timeline["turns"], from: number, to: number) {
-  const gaps: { a: number; b: number }[] = [];
-  let end = from;
-  for (const x of [...turns].sort((p, q) => p.start - q.start)) {
-    if (x.start > end && x.start > from) gaps.push({ a: Math.max(end, from), b: Math.min(x.start, to) });
-    end = Math.max(end, x.end);
-    if (end >= to) break;
-  }
-  if (end < to) gaps.push({ a: Math.max(end, from), b: to });
-  return gaps.filter((g) => g.b > g.a);
-}
+const MIN_PAUSE = 0.7; // 空档 ≥ 0.7 秒才算停顿：切在正中、取整到帧后离两边说话仍 ≥ 0.3 秒（任意帧切开，新段开头最多 72 ms 解不全；时间线和录音还差约 0.1 秒）
+/** 切点类型：silence = 八轨全静（≥30 s）里；pause = 说话之间 ≥ 0.7 s 的空档；turn = 某人说完处（空档不够）；even = 等分点（窗口里一直有人说话） */
+export type CutKind = "start" | "silence" | "pause" | "turn" | "even";
+export type Piece = { start: number; end: number; offset: number; sec: number; cut: CutKind; quiet: number }; // 字节 [start, end)；offset = 本段起点（秒）；cut/quiet = 本段开头切点的类型和空档秒数
 
 /**
  * 长课切段：在任意 36 ms 帧边界切（字节 = 帧号 × 144），只读原录音的字节范围，不改录音。
- * 段数 = ceil(总长 / target)，每个切点在等分点 ±3 分钟内、且保证每段 ≤ target + 5 分钟：
- * 先挑最长的无人说话空档（空档越长越好，2 秒封顶），切在下一句开口前 ≤ 1 秒处（新段开头不留长静音）；没有空档就切在某句话结束处；都没有就切在等分点。
+ * 段数 = ceil(总长 / target)；每个切点在等分点 ±3 分钟内、且保证每段 ≤ target + 4 分钟，按优先级挑：
+ *   八轨全静区间 > 说话之间 ≥ 0.7 s 的空档（越长越好，2 秒封顶）> 某人说完处 > 等分点；同级挑离等分点近的。
+ *   空档 ≤ 2 s 切在正中；更长的切在下一句开口前 1 秒，新段开头不留长静音。
  * 实测（data/local/step-plan/seam-test.md）：切在停顿里，接缝前后 10 秒和整段识别的差异与段内其他地方相当；切在词中间约翻倍。
- * 时长和帧数对不上（不是这种编码）就返回 null，调用方转腾讯。t 是已对齐到实际 MP3 的时间线。
+ * 帧数和时间线时长差 > 0.5 秒（不是 App 这种编码）就返回 null，调用方转腾讯。t 是已对齐到实际 MP3 的时间线（turns 有序、不重叠）。
  */
 export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGET): Piece[] | null {
   const frames = audioBytes / FRAME_BYTES, total = frames * FRAME_SEC, max = target + PIECE_ROOM;
-  if (!Number.isInteger(frames) || frames === 0 || Math.abs(total - t.segs.reduce((a, s) => a + s.samples, 0) / 16000) > 1) return null;
+  if (!Number.isInteger(frames) || frames === 0 || Math.abs(total - t.segs.reduce((a, s) => a + s.samples, 0) / 16000) > 0.5) return null;
   const n = Math.ceil(total / target);
-  const cuts = [0];
-  for (let i = 1; i < n; i++) {
-    const ideal = (total * i) / n, prev = cuts[cuts.length - 1] * FRAME_SEC;
-    const lo = Math.max(ideal - SEARCH, total - (n - i) * max), hi = Math.min(ideal + SEARCH, prev + max);
-    const options = [
-      ...quietGaps(t.turns, lo, hi).map((g) => ({ at: g.b - Math.min((g.b - g.a) / 2, 1), quiet: Math.min(g.b - g.a, 2) })),
-      ...t.turns.filter((x) => x.end > lo && x.end < hi).map((x) => ({ at: x.end, quiet: 0 })),
-      { at: Math.min(Math.max(ideal, lo), hi), quiet: -1 },
-    ];
-    options.sort((p, q) => q.quiet - p.quiet || Math.abs(p.at - ideal) - Math.abs(q.at - ideal));
-    cuts.push(Math.round(options[0].at / FRAME_SEC));
+  // 所有候选切点（整节算一次）：类型越靠前越好
+  const RANK: Record<CutKind, number> = { start: 9, silence: 4, pause: 3, turn: 2, even: 1 };
+  const all: { at: number; kind: CutKind; quiet: number }[] = [];
+  for (const z of t.silences) all.push({ at: z.end - 1, kind: "silence", quiet: z.end - z.start });
+  t.turns.forEach((x, i) => {
+    const next = t.turns[i + 1]?.start ?? total, gap = next - x.end;
+    if (gap >= MIN_PAUSE) all.push({ at: gap <= 2 ? x.end + gap / 2 : next - 1, kind: "pause", quiet: gap });
+    else if (i + 1 < t.turns.length) all.push({ at: x.end + gap / 2, kind: "turn", quiet: gap });
+  });
+  const pieces: Piece[] = [];
+  let prev = 0, kind: CutKind = "start", quiet = 0;
+  for (let i = 1; i <= n; i++) {
+    let f = frames, nk: CutKind = "start", nq = 0;
+    if (i < n) {
+      const ideal = (total * i) / n, p = prev * FRAME_SEC;
+      const lo = Math.max(ideal - SEARCH, total - (n - i) * max), hi = Math.min(ideal + SEARCH, p + max);
+      const best = all.filter((c) => c.at >= lo && c.at <= hi)
+        .sort((x, y) => RANK[y.kind] - RANK[x.kind] || Math.min(y.quiet, 2) - Math.min(x.quiet, 2) || Math.abs(x.at - ideal) - Math.abs(y.at - ideal))[0]
+        ?? { at: Math.min(Math.max(ideal, lo), hi), kind: "even" as const, quiet: 0 };
+      f = Math.round(best.at / FRAME_SEC); nk = best.kind; nq = best.quiet;
+    }
+    pieces.push({ start: prev * FRAME_BYTES, end: f * FRAME_BYTES, offset: prev * FRAME_SEC, sec: (f - prev) * FRAME_SEC, cut: kind, quiet });
+    prev = f; kind = nk; quiet = nq;
   }
-  cuts.push(frames);
-  const pieces = cuts.slice(0, -1).map((f, i) => ({ start: f * FRAME_BYTES, end: cuts[i + 1] * FRAME_BYTES, offset: f * FRAME_SEC, sec: (cuts[i + 1] - f) * FRAME_SEC }));
   if (pieces.some((p) => p.end <= p.start || p.sec > max + 1)) return null; // 不会发生：上面的范围保证了；留作最后一道闸
   return pieces;
+}
+
+/**
+ * 按段序拼回整节逐字，并逐段验收：本段时间线里说话 ≥ 10 秒却零字、或说话 ≥ 60 秒却低于每说话分钟 30 字 → 整节不可用（返回 null）。
+ * 只查整节会漏掉「三段里有一段没识别出来」：别的段字数够，整节照样过线。
+ */
+export function stepStitch(t: Timeline, pieces: Piece[], results: { words: Word[] }[]): Word[] | null {
+  const out: Word[] = [];
+  for (let i = 0; i < pieces.length; i++) {
+    const a = pieces[i].offset, b = a + pieces[i].sec;
+    const speech = t.turns.reduce((s, x) => s + Math.max(0, Math.min(b, x.end) - Math.max(a, x.start)), 0);
+    const chars = units(results[i].words.map((w) => w.text).join(""));
+    if ((speech >= 10 && chars === 0) || (speech >= 60 && chars < (speech / 60) * MIN_CHARS_PER_SPEECH_MIN)) return null;
+    out.push(...results[i].words);
+  }
+  return out;
 }
 
 // ---------- Step Plan 识别的状态（diar.step）与看门狗 ----------
