@@ -1453,7 +1453,7 @@ async function processLesson(id: string, deadline: number) {
     }
   } catch (error) {
     if (error instanceof NeedMoreTime) {
-      later = true;
+      later = true; // 不算失败：进度已写库，放锁后投 tick 续跑（在 finally 里，return 跳不过）
       return;
     }
     console.error("处理失败", id, error);
@@ -1471,8 +1471,8 @@ async function processLesson(id: string, deadline: number) {
     }
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+    if (later) await dispatchTick(id);
   }
-  if (later) await dispatchTick(id);
   await flushStepQueue(id); // 本次新建或重投的阶跃识别：放锁之后才投
 
 }

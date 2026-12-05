@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common";
+
 import * as L from "../src/server/logic";
 
 Object.assign(process.env, {
@@ -218,4 +220,27 @@ test("总结模型：这节课已回退过就不再试 step-5；有档案没总�
   assert.ok(!ai(calls).some((c) => c.body!.includes("切成环节")), "不重抽档案");
   assert.ok(patches(calls).some((x) => x.stage === "done"));
   delete process.env.SUMMARY_MODEL;
+});
+
+test("总结模型：剩余时间不够（< 40 s）不发请求、不算失败，档案已写库，放锁后投 tick 续跑", async (t) => {
+  process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
+  Object.assign(process.env, { TENCENTCLOUD_SECRETID: "id", TENCENTCLOUD_SECRETKEY: "k", TENCENTCLOUD_SESSIONTOKEN: "tok" });
+  const events: any[] = [];
+  t.mock.method(CommonClient.prototype, "request", async (_a: string, params: any) => { events.push(JSON.parse(params.ClientContext)); return {}; });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const calls = fakeCloud(base);
+  const inner = handler;
+  // 抽档案这一步用掉 250 秒：写总结前只剩 30 秒
+  handler = (url, method, body) => { const r = inner(url, method, body); if (url.includes("step_plan/v1/chat") && body!.includes("切成环节")) t.mock.timers.tick(250_000); return r; };
+  try {
+    await main({ action: "tick", lessonId: "recA" });
+  } finally {
+    t.mock.timers.reset();
+    for (const k of ["SUMMARY_MODEL", "TENCENTCLOUD_SECRETID", "TENCENTCLOUD_SECRETKEY", "TENCENTCLOUD_SESSIONTOKEN"]) delete process.env[k];
+  }
+  const p = patches(calls);
+  assert.ok(p.some((x) => x.archive && !x.summary), "档案已写库");
+  assert.ok(!p.some((x) => x.summary || x.stage === "failed" || "attempts" in x), "没写总结、不算失败");
+  assert.ok(!ai(calls).some((c) => !c.body!.includes("切成环节")), "时间不够不再发请求");
+  assert.deepEqual(events.filter((e) => e.action === "tick").map((e) => e.lessonId), ["recA"]);
 });
