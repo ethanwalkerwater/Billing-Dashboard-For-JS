@@ -146,23 +146,23 @@ test("SSE 收集：逐字加 offset、行可断开、必须有 done 且全文对
   assert.deepEqual(short.end(), { error: { status: 0, type: "完成信号与逐字对不上" } });
 });
 
-test("长课切段：≤50 分钟不切；134 分钟切 4 段，切点在分段边界、不跨说话、每段 ≤50 分钟；重试 20 分钟一段", async () => {
+test("长课切段：≤70 分钟不切；134 分钟切 3 段，切点在分段边界、不跨说话、每段 ≤70 分钟；重试 30 分钟一段", async () => {
   const { stepPieces } = await import("../src/server/local-diar");
   const mk = (n: number, turns: Timeline["turns"]): Timeline => ({ header: {}, segs: Array.from({ length: n }, (_, i) => ({ seq: i + 1, mp3Bytes: 120_000, samples: 480_000 })), turns, silences: [] });
-  assert.deepEqual(stepPieces(mk(100, [])), [{ start: 0, end: 100 * 120_000, offset: 0, sec: 3000 }]);
+  assert.deepEqual(stepPieces(mk(140, [])), [{ start: 0, end: 140 * 120_000, offset: 0, sec: 4200 }]);
+  assert.equal(stepPieces(mk(141, []))!.length, 2);
   // 只有一个超长分段：切不了 → null（转腾讯）
   assert.equal(stepPieces({ header: {}, segs: [{ seq: 1, mp3Bytes: 1, samples: 16000 * 7200 }], turns: [], silences: [] }), null);
-  // 268 段 = 134 分钟（等分点 2010 / 4020 / 6030）；老师一直说话，只在 2100–2130、4000–4030、6000–6030 有空档
-  const turns: Timeline["turns"] = [{ start: 0, end: 2100, role: "老师" }, { start: 2130, end: 4000, role: "老师" }, { start: 4030, end: 6000, role: "老师" }, { start: 6030, end: 8040, role: "老师" }];
+  // 268 段 = 134 分钟（等分点 2680 / 5360）；老师一直说话，只在 2700–2730、5340–5370 有空档
+  const turns: Timeline["turns"] = [{ start: 0, end: 2700, role: "老师" }, { start: 2730, end: 5340, role: "老师" }, { start: 5370, end: 8040, role: "老师" }];
   const p = stepPieces(mk(268, turns))!;
-  assert.equal(p.length, 4);
-  assert.deepEqual(p.map((x) => x.offset), [0, 2100, 4020, 6030]); // 空档里离等分点最近的边界（4000 不在 30 秒边界上，4020 在空档里）
-  const r = stepPieces(mk(268, turns), 20 * 60)!;
-  assert.equal(r.length, 7);
-  for (const x of r) assert.ok((x.end - x.start) / 120_000 * 30 <= 30 * 60);
+  assert.deepEqual(p.map((x) => x.offset), [0, 2700, 5370]); // 空档里离等分点最近的边界，不选更近但跨说话的 2670
   assert.equal(p[0].start, 0); assert.equal(p.at(-1)!.end, 268 * 120_000);
   for (let i = 1; i < p.length; i++) assert.equal(p[i].start, p[i - 1].end);
-  for (const x of p) { assert.equal(x.start % 120_000, 0); assert.ok((x.end - x.start) / 120_000 * 30 <= 50 * 60); }
+  for (const x of p) { assert.equal(x.start % 120_000, 0); assert.ok((x.end - x.start) / 120_000 * 30 <= 70 * 60); }
+  const r = stepPieces(mk(268, turns), 30 * 60)!;
+  assert.equal(r.length, 5);
+  for (const x of r) assert.ok((x.end - x.start) / 120_000 * 30 <= 40 * 60);
 });
 
 test("看门狗：每种状态的动作，只有 nudge 会投递且只一次，各规则不重叠", async () => {

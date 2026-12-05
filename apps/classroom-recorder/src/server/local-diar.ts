@@ -296,15 +296,16 @@ export function sseCollector(offset: number, pieceSec: number) {
   };
 }
 
-export const PIECE_WHOLE_MAX = 50 * 60; // 整节 ≤ 50 分钟不切
-export const PIECE_TARGET = 40 * 60; // 第 1 次每段约 40 分钟；重试传 20 分钟
+// 实测最密的课约 167 输出 token/分钟：80 分钟 13.4k 能出完成信号，100 分钟不能。每段最长 70 分钟 ≈ 11.7k，留约 30% 余量
+export const PIECE_WHOLE_MAX = 70 * 60; // 整节 ≤ 70 分钟不切
+export const PIECE_TARGET = 60 * 60; // 第 1 次每段约 60 分钟；重试传 30 分钟
 const PIECE_SLACK = 5 * 60;
 export type Piece = { start: number; end: number; offset: number; sec: number }; // 字节 [start, end)；offset = 本段在整节里的起点（秒），sec = 本段时长
 
 /**
  * 长课切段，只切在 30 秒分段边界上（App 每段独立编码，边界即帧边界）。
- * 段数 = ceil(总长 / target)（81 分钟 → 3 段各约 27 分钟：段多反而并发更快，不影响正确性），每个切点在等分点 ±5 分钟内挑：先不跨说话轮次的边界，再挑离等分点最近的；
- * 第 1 次每段最长 40 + 2×5 = 50 分钟。t 是已对齐到实际 MP3 的时间线。
+ * 段数 = ceil(总长 / target)（134 分钟 → 3 段各约 45 分钟），每个切点在等分点 ±5 分钟内挑：先不跨说话轮次的边界，再挑离等分点最近的；
+ * 第 1 次每段最长 60 + 2×5 = 70 分钟。段之间不重叠：额度按音频时长算，切段不多花。t 是已对齐到实际 MP3 的时间线。
  */
 export function stepPieces(t: Timeline, target = PIECE_TARGET): Piece[] | null {
   const at: { byte: number; sec: number }[] = [{ byte: 0, sec: 0 }];
