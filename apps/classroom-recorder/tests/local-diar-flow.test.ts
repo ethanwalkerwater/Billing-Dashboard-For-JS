@@ -10,7 +10,7 @@ import { gzipSync } from "node:zlib";
 import { asr } from "tencentcloud-sdk-nodejs-asr";
 import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common";
 
-import { encodeTimeline, FRAME_BYTES, FRAME_SEC, type Timeline } from "../src/server/local-diar";
+import { encodeTimeline, FRAME_BYTES, FRAME_SEC, PIECE_TARGET, RETRY_TARGET, type Timeline } from "../src/server/local-diar";
 
 Object.assign(process.env, {
   CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api",
@@ -40,6 +40,8 @@ type World = {
   words: Word[];
   /** 条件求值前改一下库（模拟别的实例抢先） */
   beforePatch?: (query: string, patch: any) => void;
+  /** 签名链接请求失败几次（模拟存储网关瞬断） */
+  signFails?: number;
 };
 
 /** PostgREST 过滤的最小实现：eq / is.null / lt / in，路径支持 a->b->>c */
@@ -91,6 +93,7 @@ function fake(t: any, opts: Partial<World> = {}): World {
     }
     if (url.includes("/rdb/rest/classroom_segments")) return Response.json([]);
     if (method === "HEAD") return new Response(null, { headers: { "content-length": String(AUDIO) } });
+    if (url.includes("/object/sign/") && w.signFails && w.signFails-- > 0) throw new Error("fetch failed");
     if (url.includes("/object/sign/")) return Response.json({ fullSignedURL: "https://storage.test/v1/storages/object/signed/audio" });
     if (url.includes("/object/authenticated/classroom/recA/diar-")) return w.timeline ? new Response(new Uint8Array(w.timeline)) : new Response(null, { status: 404 });
     if (method === "DELETE") return Response.json([]);
@@ -176,7 +179,7 @@ test("stepAsr：认领、经转发识别、写转写进 summarizing、记每段�
   assert.equal(w.relays.length, 1);
 });
 
-test("临时错误（转发忙 503）：第 1 次 → 建第 2 次尝试（每段约 25 分钟）延迟 10–30 秒投递；第 1 次晚到的事件退出；第 2 次也失败 → 转腾讯一次", async (t) => {
+test("临时错误（转发忙 503）：第 1 次 → 建第 2 次尝试（忙不缩短段长）延迟 10–30 秒投递；第 1 次晚到的事件退出；第 2 次也失败 → 转腾讯一次", async (t) => {
   const w = fake(t, { relay: () => 503 });
   const tencent = tencentOk(t);
   const inv = invoker(t);
@@ -186,6 +189,7 @@ test("临时错误（转发忙 503）：第 1 次 → 建第 2 次尝试（每�
   assert.equal(r2.attempt, 2);
   assert.notEqual(r2.run, RUN);
   assert.equal(r2.claimedAt, undefined, "整段替换，不带第 1 次的认领");
+  assert.equal(r2.target, PIECE_TARGET, "转发忙：段数翻倍只会更挤，不缩短");
   const [ev] = inv.steps();
   assert.equal(ev.run, r2.run);
   assert.ok(ev.delay >= 10 && ev.delay <= 30);
@@ -415,6 +419,22 @@ test("长课第一遍有一段漏识别（说话 10 分钟零字）：拼接验�
   await main(stepEvent(RUN));
   assert.equal(w.row.stage, "transcribing");
   assert.equal(w.row.diar.step.attempt, 2);
+  assert.equal(w.row.diar.step.target, RETRY_TARGET, "识别质量问题：第 2 次切短");
+});
+
+test("认领后抛错（签名链接请求瞬断）：当临时错误建第 2 次尝试，不等 6 分钟看门狗；第 2 次正常出结果", async (t) => {
+  const w = fake(t, { signFails: 1 });
+  const tencent = tencentOk(t);
+  const inv = invoker(t);
+  transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() });
+  await main(stepEvent(RUN));
+  const r2 = w.row.diar.step;
+  assert.equal(r2.attempt, 2);
+  assert.equal(w.row.lockedUntil, 0);
+  assert.deepEqual(inv.steps().map((e) => e.run), [r2.run]);
+  await main(stepEvent(r2.run));
+  assert.equal(w.row.stage, "summarizing");
+  assert.equal(tencent.mock.callCount(), 0);
 });
 
 test("时间线没传上：finish 时直接转腾讯，不提交阶跃", async (t) => {

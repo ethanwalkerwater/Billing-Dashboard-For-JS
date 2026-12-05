@@ -716,8 +716,10 @@ async function withSummaryModel<T>(doc: LessonDoc, run: (c: Chat) => Promise<T>)
       await mark("step-5");
       return out;
     } catch (error) {
-      console.warn("step-5 失败，这节课后面改用 DeepSeek", doc._id, (error as Error).message);
-      await mark(current === "step-5" ? "mixed" : "deepseek");
+      // 本次剩余时间把 step-5 的超时截短了（截到 hardStop − 20 s）：是时间不够，不是 step-5 不行，不关闸
+      const outOfTime = (error as Error).name === "TimeoutError" && hardStop - Date.now() < 25_000;
+      console.warn(outOfTime ? "step-5 本次时间不够" : "step-5 失败，这节课后面改用 DeepSeek", doc._id, (error as Error).message);
+      if (!outOfTime) await mark(current === "step-5" ? "mixed" : "deepseek");
     }
   }
   if (hardStop - Date.now() < 40_000) throw new NeedMoreTime("剩余时间不够，交下一次调用续跑");
@@ -805,10 +807,12 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
     : [];
   if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done")) throw new Error("要合并的课有的已经删除或还没出报告，请重新选课程");
   rows.sort((a, b) => a.startAt - b.startAt);
-  // 没有档案、或档案是按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告）：并发重抽
+  // 没有档案、或档案是按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告）：并发重抽。
+  // 只有原来没档案的写回源课；旧档案重抽的只在本次合并里用，不动已发出的那节课报告（时长、学习占比按它的档案算）
   await Promise.all(rows.filter((r) => (r.archive?.rules ?? 1) < L.ARCHIVE_RULES).map(async (row) => {
+    const had = !!row.archive;
     row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
-    await updateLesson(row._id, { archive: row.archive });
+    if (!had) await updateLesson(row._id, { archive: row.archive });
   }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
@@ -895,7 +899,9 @@ async function submitAsr(doc: LessonDoc, fileID: string) {
 // ---------- 本机分人 + 阶跃 Step Plan 转写（服务端开关 LOCAL_DIAR=1；方案见 data/local/step-plan/design.md §3–§4） ----------
 
 /** 服务端总开关；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开，用于发版后先小范围实测 */
+/** 本机分人开着：LOCAL_DIAR=1、老师在名单里（名单空 = 全部），且阶跃的调用方式配齐了（没配 = 当作关，走腾讯） */
 const localDiarOn = (openId: string) => process.env.LOCAL_DIAR === "1" &&
+  (process.env.STEP_DIRECT === "1" ? !!process.env.STEPFUN_API_KEY : !!(process.env.STEP_RELAY_URL && process.env.STEP_RELAY_SECRET)) &&
   (!process.env.LOCAL_DIAR_TEACHERS?.trim() || process.env.LOCAL_DIAR_TEACHERS.split(",").map((x) => x.trim()).includes(openId));
 const STEP_SSE = "https://api.stepfun.com/step_plan/v1/audio/asr/sse";
 const STEP_INPUT = { transcription: { language: "auto", model: "stepaudio-2.5-asr", enable_itn: true, enable_timestamp: true }, format: { type: "mp3" } };
@@ -944,9 +950,8 @@ async function weekCounts(now: number) {
   };
 }
 
-/** 兜底私信：只发给创建者本人（ADMIN_OPEN_IDS 第一个）；同一 uuid 重发飞书只出一条；50 分钟内没确认送达就转「待核对」 */
 /**
- * 发一次兜底私信。收件人在登记时就定死（dm.to），同一 uuid 重发飞书只出一条；
+ * 发一次兜底私信，只发给创建者本人（ADMIN_OPEN_IDS 第一个）。收件人在登记时就定死（dm.to），同一 uuid 重发飞书只出一条；50 分钟内没确认送达转「待核对」；
  * 写回时重新读库、只改 dm，不用旧的整份 diar 覆盖别的字段。返回写库后的 diar。
  */
 async function sendFallbackDm(id: string): Promise<D.DiarState | null> {
@@ -1006,24 +1011,26 @@ async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.Fallb
   if (!(await pg("PATCH", LESSONS, `_id=${eq(doc._id)}&${cond}`, { ...base, diar, updatedAt: now })).length) return null;
   // processLesson 失败时按 doc.stage 记 failedStage：同步成 transcribing，重试直接重提腾讯，不回 queued 重拼
   Object.assign(doc, base, { diar });
-  // 先发私信再提交腾讯：腾讯提交出问题也不耽误用户知道
-  diar = (await sendFallbackDm(doc._id)) ?? diar;
-  Object.assign(doc, { diar });
-  let asrTaskId: number;
+  // 先提交腾讯、写下结果，再发私信：飞书慢不会让函数在提交中途被硬杀（私信已登记，没发成的由 sendPendingFallbackDms 补发）
+  let asrTaskId = 0, failure: unknown = null, rejected = false;
   try {
     ({ asrTaskId } = await submitAsr(doc, fileID));
+    diar = { ...diar, tencentSubmit: "ok" };
   } catch (error) {
     // 腾讯明确拒单（带错误码）才自动重提；连接断开、超时可能已收单，留「started」交管理员核对，不重复付费
-    const rejected = typeof (error as { code?: unknown })?.code === "string";
+    rejected = typeof (error as { code?: unknown })?.code === "string";
     diar = { ...diar, tencentSubmit: rejected ? "failed" : "started" };
-    await updateLesson(doc._id, { diar });
-    Object.assign(doc, { diar });
-    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到后台核对后点「重试」。课程编号 ${doc._id}`);
-    throw error;
+    failure = error;
   }
-  diar = { ...diar, tencentSubmit: "ok" };
-  await updateLesson(doc._id, { asrTaskId, diar });
-  Object.assign(doc, { asrTaskId, diar });
+  const done = failure ? { diar } : { asrTaskId, diar };
+  await updateLesson(doc._id, done);
+  Object.assign(doc, done);
+  diar = (await sendFallbackDm(doc._id)) ?? diar; // 只改 dm 字段，返回库里最新的 diar
+  Object.assign(doc, { diar });
+  if (failure) {
+    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到后台核对后点「重试」。课程编号 ${doc._id}`);
+    throw failure;
+  }
   return { ...base, asrTaskId, diar };
 }
 
@@ -1120,12 +1127,12 @@ async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<
       const data = Buffer.from(await audio.arrayBuffer());
       if (data.length !== p.end - p.start) return { error: { status: 0, type: "storage_short" } };
       res = await fetch(STEP_SSE, { method: "POST", signal,
-        headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream" },
+        headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream", "accept-encoding": "identity" },
         body: JSON.stringify({ audio: { data: data.toString("base64"), input: STEP_INPUT } }) });
     } else {
       const body = JSON.stringify({ url, start: p.start, end: p.end, ts: Date.now() });
       res = await fetch(requireEnv("STEP_RELAY_URL"), { method: "POST", signal, body,
-        headers: { "content-type": "application/json", "x-relay-sig": createHmac("sha256", requireEnv("STEP_RELAY_SECRET")).update(body).digest("hex") } });
+        headers: { "content-type": "application/json", "accept-encoding": "identity", "x-relay-sig": createHmac("sha256", requireEnv("STEP_RELAY_SECRET")).update(body).digest("hex") } });
     }
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => "");
@@ -1184,7 +1191,7 @@ async function stepAsr(id: string, run: string, delay: number) {
   }
   if (!current(doc)) return { ok: true, skipped: true };
   if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return { ok: true, skipped: true };
-  let next: Partial<LessonDoc> | null = null;
+  let next: Partial<LessonDoc> | null = null, mine = "";
   try {
     doc = (await getLesson(id))!;
     if (!current(doc)) return { ok: true, skipped: true };
@@ -1192,9 +1199,13 @@ async function stepAsr(id: string, run: string, delay: number) {
     const step = { ...doc.diar!.step!, claimedAt };
     if (!(await pg("PATCH", LESSONS, `${stepCond(id, run)}&diar->step->>claimedAt=is.null`, { diar: { ...doc.diar, step }, updatedAt: claimedAt })).length) return { ok: true, skipped: true };
     doc.diar = { ...doc.diar!, step };
-    next = await stepRecognize(doc, `${stepCond(id, run)}&diar->step->>claimedAt=eq.${claimedAt}`);
+    mine = `${stepCond(id, run)}&diar->step->>claimedAt=eq.${claimedAt}`;
+    next = await stepRecognize(doc, mine);
   } catch (error) {
-    console.error("阶跃识别出错，交看门狗", id, error); // 已认领：6 分钟后看门狗转腾讯
+    // 认领后抛错（签名链接、读时间线、写库瞬断）：按临时错误处理（第 1 次 → 建第 2 次；第 2 次 → 转腾讯）；
+    // 结果已写库后才抛的，mine 条件（阶段仍是转写中）写不到，不会误建。这里再失败就交看门狗（6 分钟后转腾讯）
+    console.error("阶跃识别出错", id, error);
+    if (mine && doc) await stepFailed(doc, mine, { status: 0, type: `内部：${(error as Error).message}`.slice(0, 120) }).catch((e) => console.error("阶跃出错后处理失败，交看门狗", id, e));
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
@@ -1209,7 +1220,7 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   if (!localDiarOn(doc.teacherOpenId)) return fallbackToTencent(doc, fileID, "服务端已关");
   const timeline = await loadTimeline(doc);
   if (typeof timeline === "string") return fallbackToTencent(doc, fileID, timeline);
-  const audioSec = doc.audioSec ?? 0, target = step.attempt === 2 ? D.RETRY_TARGET : D.PIECE_TARGET;
+  const audioSec = doc.audioSec ?? 0, target = step.target ?? D.PIECE_TARGET;
   const pieces = D.stepPieces(timeline, doc.diar!.audioBytes ?? 0, target);
   if (!pieces) return fallbackToTencent(doc, fileID, "录音切段失败");
   const deadline = hardStop - 15_000, url = await signedUrl(fileID, 3600);
@@ -1242,23 +1253,28 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
     diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
   };
   if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
-  await afterTranscript(doc, patch);
+  // 复盘投递、删分块是附带的：出错只记日志，不能让已写库的课拿不到 tick
+  await afterTranscript(doc, patch).catch((error) => console.error("转写入库后的收尾失败", doc._id, error));
   return patch;
 }
 
-/** 识别失败：不会自己好的错误转腾讯；临时错误第 1 次 → 条件写第 2 次尝试（每段约 25 分钟），放锁后投；第 2 次 → 转腾讯 */
+/**
+ * 识别失败：不会自己好的错误转腾讯；临时错误第 1 次 → 条件写第 2 次尝试，放锁后投；第 2 次 → 转腾讯。
+ * 第 2 次每段约 25 分钟（段越短越不容易超时、被截断）；转发忙（503）、限流（429）不缩短：段数翻倍只会更挤
+ */
 async function stepFailed(doc: LessonDoc, mine: string, error: D.StepError): Promise<Partial<LessonDoc> | null> {
   console.warn("阶跃识别失败", doc._id, error);
   const step = doc.diar!.step!;
   if (D.stepErrorPermanent(error)) return fallbackToTencent(doc, doc.mergedFileId!, /risk/i.test(error.type) ? "阶跃内容拦截" : "阶跃额度或鉴权");
   if (step.attempt === 2) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
   // 整段替换：不带第 1 次的 claimedAt / nudgedAt，否则第 2 次的认领条件对不上
-  const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now() };
+  const busy = error.status === 429 || error.status === 503;
+  const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now(), target: busy ? D.PIECE_TARGET : D.RETRY_TARGET };
   if ((await pg("PATCH", LESSONS, mine, { diar: { ...doc.diar, step: r2 }, updatedAt: Date.now() })).length) stepQueue.set(doc._id, { run: r2.run, delay: 10 + randomBytes(1)[0] % 21 });
   return null;
 }
 
-/** 转写入库后：投递复盘，删掉不再需要的分段、early.mp3 和分块（与 processLesson 里原来的做法一致） */
+/** 转写入库后：投递复盘；分段和计划下课时传的 early.mp3、分块只在重新合并时有用，删掉，云端只留转写用的那份（失败重试从 summarizing 起步） */
 async function afterTranscript(doc: LessonDoc, patch: Partial<LessonDoc>) {
   if (doc.kind !== "meeting" && doc.kind !== "merged" && patch.stage !== "empty") await sendReview(doc._id);
   const early = `${doc._id}/${L.EARLY_FILE}`;
@@ -1450,13 +1466,7 @@ async function processLesson(id: string, deadline: number) {
       const patch = await runStep(doc, step);
       if (!patch) break;
       await updateLesson(id, patch);
-      if (patch.transcript && doc.kind !== "meeting" && doc.kind !== "merged") await sendReview(id);
-      // 转写已入库：分段和计划下课时传的 early.mp3 只在重新合并时有用，删掉，云端只留转写用的那份（失败重试从 summarizing 起步，不再需要）
-      if (patch.transcript !== undefined) {
-        const early = `${id}/${L.EARLY_FILE}`;
-        const unusedEarly = doc.earlyAt && doc.mergedFileId !== early ? [early] : [];
-        await removeObjects([...Object.values(doc.segments).map((s) => s.fileId), ...unusedEarly, ...(await partFiles(doc))]);
-      }
+      if (patch.transcript !== undefined) await afterTranscript(doc, patch);
       doc = { ...doc, ...patch };
       if ((step.action === "direct" || step.action === "parts") && doc.stage === "transcribing") break; // 回调到达时再查转写结果
       if (doc.stage === "done") {

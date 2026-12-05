@@ -1,4 +1,4 @@
-// 本机分人 + 阶跃转写：只放纯函数（云函数 classroom-api 调用）。方案见 data/local/asr-diar/work/council-size-ram.md。
+// 本机分人 + 阶跃转写：只放纯函数（云函数 classroom-api 调用）。方案见 data/local/step-plan/design.md。
 import { gunzipSync } from "node:zlib";
 import { buildLines, collapseRepeats, units, type Line, type Word } from "./transcript-cleanup";
 
@@ -22,7 +22,7 @@ export type FallbackReason =
 /** App 收尾失败时可报的原因（其余一律记「分人程序崩溃或超时」） */
 export const APP_FAILURES = ["模型包没下好", "电脑太慢被跳过", "分人程序崩溃或超时", "合盖睡着或 App 退出", "时间线没传上", "时间线为空"];
 
-/** classroom_lessons.diar（jsonb）。stepSubmit / tencentSubmit 先写 started 再调外部接口，重入时据此判断，不重复付费提交 */
+/** classroom_lessons.diar（jsonb）。tencentSubmit 先写 started 再调外部接口，重入时据此判断，不重复付费提交 */
 export interface DiarState {
   mode: DiarMode;
   /** App 建课时报：本节模型包是否就绪；false 时第一次推进就兜底 */
@@ -209,11 +209,6 @@ export type { Line, Word };
 
 // ---------- 阶跃 Step Plan 流式识别（SSE） ----------
 
-/**
- * 逐行收一段 SSE 回包：只留逐字（秒，加上本段在整节里的起点 offset），丢掉原始 JSON。
- * 这一段算完整要同时满足：收到 transcript.text.done；done 的全文与逐字拼起来一致（去空白比）；逐字时间都在本段时长内。
- * done 受输出 token 上限约束（实测约 16k，见 PIECE_TARGET），所以长课先切段。
- */
 /** 阶跃或转发的错误：status = 上游 HTTP 状态码（0 = 本地判定），type = 错误类型；分类见 stepErrorPermanent */
 export type StepError = { status: number; type: string };
 /**
@@ -222,6 +217,11 @@ export type StepError = { status: number; type: string };
  */
 export const stepErrorPermanent = (e: StepError) => e.status === 401 || e.status === 402 || e.status === 403 || /quota|insufficient|balance|credit|risk/i.test(e.type);
 
+/**
+ * 逐行收一段 SSE 回包：只留逐字（秒，加上本段在整节里的起点 offset），丢掉原始 JSON。
+ * 这一段算完整要同时满足：收到 transcript.text.done；done 的全文与逐字拼起来一致（去空白比）；逐字时间都在本段时长内。
+ * done 受输出 token 上限约束（实测约 16k，见 PIECE_TARGET），所以长课先切段。
+ */
 export function sseCollector(offset: number, pieceSec: number) {
   const words: Word[] = [];
   let doneText: string | null = null, usage: { out: number } | null = null, error: StepError | null = null, rest = "";
@@ -388,14 +388,15 @@ export function reseam(pieces: Piece[], results: { words: Word[] }[], seams: num
 
 const HOLE_SEC = 120; // 连续说话里 120 秒没有一个字 → 漏识别（真实课开课前的杂音里最长 56 秒，见 seam-test.md）
 
+/** 时间线里 [a, b) 秒内说话的总秒数 */
+export const speechIn = (t: Timeline, a: number, b: number) => t.turns.reduce((s, x) => s + Math.max(0, Math.min(b, x.end) - Math.max(a, x.start)), 0);
+
 /**
  * 按段序拼回整节逐字并验收，不过 → 整节不可用（返回 null，转腾讯）：
  * - 逐段：本段时间线里说话 ≥ 10 秒却零字，或说话 ≥ 60 秒却低于每说话分钟 30 字（只查整节会漏掉「三段里有一段没识别出来」）；
  * - 整节：连续说话（间隔 < 1 秒的说话连起来）里有 ≥ 120 秒没被任何一个字的起止盖住，跨接缝也算（只查字数会漏掉「一段里、或接缝两边各漏一分多钟」）。
  *   英文整块的长逐字按起止算覆盖。门槛：真实课开课前的杂音里最长 56 秒没字。
  */
-/** 时间线里 [a, b) 秒内说话的总秒数 */
-export const speechIn = (t: Timeline, a: number, b: number) => t.turns.reduce((s, x) => s + Math.max(0, Math.min(b, x.end) - Math.max(a, x.start)), 0);
 
 export function stepStitch(t: Timeline, pieces: Piece[], results: { words: Word[] }[]): Word[] | null {
   const out: Word[] = [];
@@ -431,7 +432,7 @@ export function stepTranscript(t: Timeline, audioSec: number, pieces: Piece[], r
 
 /** 一次识别尝试。run 每次尝试新生成；startedAt 写入后不改（重投也不改）；dispatchFailed = 投递明确失败（没凭据、接口报错），看门狗直接兜底 */
 export interface StepRun {
-  run: string; attempt: 1 | 2; startedAt: number; nudgedAt?: number | null; claimedAt?: number | null; dispatchFailed?: boolean;
+  run: string; attempt: 1 | 2; startedAt: number; /** 每段目标秒数，没写 = PIECE_TARGET；第 2 次一般是 RETRY_TARGET */ target?: number; nudgedAt?: number | null; claimedAt?: number | null; dispatchFailed?: boolean;
   /** 识别成功后写：每段字节范围、开头切点类型和空档、说话秒数、输出 token、耗时、是否换切点重跑；seams = 每条接缝两侧最近短字的距离、换切点后是否仍报 */
   pieces?: { bytes: [number, number]; cut: CutKind; quiet: number; speech: number; out: number; ms: number; rerun: boolean }[];
   seams?: { head: number; tail: number; still: boolean }[];
