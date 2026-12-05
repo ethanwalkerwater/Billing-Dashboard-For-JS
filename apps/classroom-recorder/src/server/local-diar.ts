@@ -252,7 +252,7 @@ export type { Line, Word };
 /**
  * 逐行收一段 SSE 回包：只留逐字（秒，加上本段在整节里的起点 offset），丢掉原始 JSON。
  * 这一段算完整要同时满足：收到 transcript.text.done；done 的全文与逐字拼起来一致（去空白比）；逐字时间都在本段时长内。
- * done 受输出 token 上限约束（实测约 16k，见 PIECE_WHOLE_MAX），所以长课先切段。
+ * done 受输出 token 上限约束（实测约 16k，见 PIECE_TARGET），所以长课先切段。
  */
 /** 阶跃或转发的错误：status = 上游 HTTP 状态码（0 = 本地判定），type = 错误类型；分类见 stepErrorPermanent */
 export type StepError = { status: number; type: string };
@@ -296,35 +296,56 @@ export function sseCollector(offset: number, pieceSec: number) {
   };
 }
 
-// 实测最密的课约 167 输出 token/分钟：80 分钟 13.4k 能出完成信号，100 分钟不能。每段最长 70 分钟 ≈ 11.7k，留约 30% 余量
-export const PIECE_WHOLE_MAX = 70 * 60; // 整节 ≤ 70 分钟不切
-export const PIECE_TARGET = 60 * 60; // 第 1 次每段约 60 分钟；重试传 30 分钟
-const PIECE_SLACK = 5 * 60;
+/** App 录音固定 32 kbps / 16 kHz 单声道 MP3（recorder.rs new_encoder，无 Xing 帧）：每帧正好 144 字节 = 576 样本 = 36 ms，字节和时间成正比 */
+export const FRAME_BYTES = 144, FRAME_SEC = 0.036;
+/**
+ * 每段音频上限：done 受输出 token 上限约束（15.2k 能出、16.7k 不出）。实测最密的 24 分钟 222 输出 token/分钟，
+ * 60 分钟 ≈ 13.3k，留约 13% 余量。第 1 次每段约 55 分钟、最长 60；重试传 RETRY_TARGET（约 25、最长 30）。
+ */
+export const PIECE_TARGET = 55 * 60, RETRY_TARGET = 25 * 60;
+const PIECE_ROOM = 5 * 60; // 每段最长 = target + 5 分钟
+const SEARCH = 3 * 60; // 切点在等分点前后 3 分钟内找
 export type Piece = { start: number; end: number; offset: number; sec: number }; // 字节 [start, end)；offset = 本段在整节里的起点（秒），sec = 本段时长
 
+/** 说话区间（所有人合并）之间的空档；转写时间轴上的秒 */
+function quietGaps(turns: Timeline["turns"], from: number, to: number) {
+  const gaps: { a: number; b: number }[] = [];
+  let end = from;
+  for (const x of [...turns].sort((p, q) => p.start - q.start)) {
+    if (x.start > end && x.start > from) gaps.push({ a: Math.max(end, from), b: Math.min(x.start, to) });
+    end = Math.max(end, x.end);
+    if (end >= to) break;
+  }
+  if (end < to) gaps.push({ a: Math.max(end, from), b: to });
+  return gaps.filter((g) => g.b > g.a);
+}
+
 /**
- * 长课切段，只切在 30 秒分段边界上（App 每段独立编码，边界即帧边界）。
- * 段数 = ceil(总长 / target)（134 分钟 → 3 段各约 45 分钟），每个切点在等分点 ±5 分钟内挑：先不跨说话轮次的边界，再挑离等分点最近的；
- * 第 1 次每段最长 60 + 2×5 = 70 分钟。段之间不重叠：额度按音频时长算，切段不多花。t 是已对齐到实际 MP3 的时间线。
+ * 长课切段：在任意 36 ms 帧边界切（字节 = 帧号 × 144），只读原录音的字节范围，不改录音。
+ * 段数 = ceil(总长 / target)，每个切点在等分点 ±3 分钟内、且保证每段 ≤ target + 5 分钟：
+ * 先挑最长的无人说话空档（空档越长越好，2 秒封顶），切在下一句开口前 ≤ 1 秒处（新段开头不留长静音）；没有空档就切在某句话结束处；都没有就切在等分点。
+ * 实测（data/local/step-plan/seam-test.md）：切在停顿里，接缝前后 10 秒和整段识别的差异与段内其他地方相当；切在词中间约翻倍。
+ * 时长和帧数对不上（不是这种编码）就返回 null，调用方转腾讯。t 是已对齐到实际 MP3 的时间线。
  */
-export function stepPieces(t: Timeline, target = PIECE_TARGET): Piece[] | null {
-  const at: { byte: number; sec: number }[] = [{ byte: 0, sec: 0 }];
-  for (const s of t.segs) at.push({ byte: at.at(-1)!.byte + s.mp3Bytes, sec: at.at(-1)!.sec + s.samples / 16000 });
-  const total = at.at(-1)!;
-  if (total.sec <= Math.min(PIECE_WHOLE_MAX, target + PIECE_SLACK * 2)) return total.byte > 0 ? [{ start: 0, end: total.byte, offset: 0, sec: total.sec }] : null;
-  const n = Math.ceil(total.sec / target);
-  const crosses = (sec: number) => t.turns.some((x) => x.start < sec && x.end > sec);
+export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGET): Piece[] | null {
+  const frames = audioBytes / FRAME_BYTES, total = frames * FRAME_SEC, max = target + PIECE_ROOM;
+  if (!Number.isInteger(frames) || frames === 0 || Math.abs(total - t.segs.reduce((a, s) => a + s.samples, 0) / 16000) > 1) return null;
+  const n = Math.ceil(total / target);
   const cuts = [0];
   for (let i = 1; i < n; i++) {
-    const target = (total.sec * i) / n;
-    const candidates = at.map((p, k) => ({ k, d: Math.abs(p.sec - target), x: crosses(p.sec) })).filter((c) => c.d <= PIECE_SLACK && c.k > cuts.at(-1)!);
-    candidates.sort((a, b) => Number(a.x) - Number(b.x) || a.d - b.d);
-    cuts.push(candidates[0]?.k ?? at.findIndex((p) => p.sec >= target));
+    const ideal = (total * i) / n, prev = cuts[cuts.length - 1] * FRAME_SEC;
+    const lo = Math.max(ideal - SEARCH, total - (n - i) * max), hi = Math.min(ideal + SEARCH, prev + max);
+    const options = [
+      ...quietGaps(t.turns, lo, hi).map((g) => ({ at: g.b - Math.min((g.b - g.a) / 2, 1), quiet: Math.min(g.b - g.a, 2) })),
+      ...t.turns.filter((x) => x.end > lo && x.end < hi).map((x) => ({ at: x.end, quiet: 0 })),
+      { at: Math.min(Math.max(ideal, lo), hi), quiet: -1 },
+    ];
+    options.sort((p, q) => q.quiet - p.quiet || Math.abs(p.at - ideal) - Math.abs(q.at - ideal));
+    cuts.push(Math.round(options[0].at / FRAME_SEC));
   }
-  cuts.push(at.length - 1);
-  const pieces = cuts.slice(0, -1).map((k, i) => ({ start: at[k].byte, end: at[cuts[i + 1]].byte, offset: at[k].sec, sec: at[cuts[i + 1]].sec - at[k].sec }));
-  // 切不好（比如只有一个超长分段）就返回 null，调用方转腾讯
-  if (pieces.some((p) => p.end <= p.start || p.sec > target + PIECE_SLACK * 2 + 30)) return null;
+  cuts.push(frames);
+  const pieces = cuts.slice(0, -1).map((f, i) => ({ start: f * FRAME_BYTES, end: cuts[i + 1] * FRAME_BYTES, offset: f * FRAME_SEC, sec: (cuts[i + 1] - f) * FRAME_SEC }));
+  if (pieces.some((p) => p.end <= p.start || p.sec > max + 1)) return null; // 不会发生：上面的范围保证了；留作最后一道闸
   return pieces;
 }
 

@@ -146,23 +146,53 @@ test("SSE 收集：逐字加 offset、行可断开、必须有 done 且全文对
   assert.deepEqual(short.end(), { error: { status: 0, type: "完成信号与逐字对不上" } });
 });
 
-test("长课切段：≤70 分钟不切；134 分钟切 3 段，切点在分段边界、不跨说话、每段 ≤70 分钟；重试 30 分钟一段", async () => {
-  const { stepPieces } = await import("../src/server/local-diar");
-  const mk = (n: number, turns: Timeline["turns"]): Timeline => ({ header: {}, segs: Array.from({ length: n }, (_, i) => ({ seq: i + 1, mp3Bytes: 120_000, samples: 480_000 })), turns, silences: [] });
-  assert.deepEqual(stepPieces(mk(140, [])), [{ start: 0, end: 140 * 120_000, offset: 0, sec: 4200 }]);
-  assert.equal(stepPieces(mk(141, []))!.length, 2);
-  // 只有一个超长分段：切不了 → null（转腾讯）
-  assert.equal(stepPieces({ header: {}, segs: [{ seq: 1, mp3Bytes: 1, samples: 16000 * 7200 }], turns: [], silences: [] }), null);
-  // 268 段 = 134 分钟（等分点 2680 / 5360）；老师一直说话，只在 2700–2730、5340–5370 有空档
-  const turns: Timeline["turns"] = [{ start: 0, end: 2700, role: "老师" }, { start: 2730, end: 5340, role: "老师" }, { start: 5370, end: 8040, role: "老师" }];
-  const p = stepPieces(mk(268, turns))!;
-  assert.deepEqual(p.map((x) => x.offset), [0, 2700, 5370]); // 空档里离等分点最近的边界，不选更近但跨说话的 2670
-  assert.equal(p[0].start, 0); assert.equal(p.at(-1)!.end, 268 * 120_000);
-  for (let i = 1; i < p.length; i++) assert.equal(p[i].start, p[i - 1].end);
-  for (const x of p) { assert.equal(x.start % 120_000, 0); assert.ok((x.end - x.start) / 120_000 * 30 <= 70 * 60); }
-  const r = stepPieces(mk(268, turns), 30 * 60)!;
-  assert.equal(r.length, 5);
-  for (const x of r) assert.ok((x.end - x.start) / 120_000 * 30 <= 40 * 60);
+test("长课切段：帧级切在最长停顿里、每段 ≤ 60 分钟、首尾相接、编码不对返回 null；重试每段 ≤ 30 分钟", async () => {
+  const { stepPieces, FRAME_BYTES, FRAME_SEC } = await import("../src/server/local-diar");
+  // 每段 834 帧（30.024 秒），和 App 一样字节 = 帧 × 144
+  const SEG = { bytes: 834 * 144, samples: 834 * 576 }, segSec = 834 * FRAME_SEC;
+  const mk = (n: number, turns: Timeline["turns"]): [Timeline, number] => [{ header: {}, segs: Array.from({ length: n }, (_, i) => ({ seq: i + 1, mp3Bytes: SEG.bytes, samples: SEG.samples })), turns, silences: [] }, n * SEG.bytes];
+  const check = (p: ReturnType<typeof stepPieces>, bytes: number, maxSec: number) => {
+    assert.ok(p && p.length);
+    assert.equal(p![0].start, 0); assert.equal(p!.at(-1)!.end, bytes);
+    p!.forEach((x, i) => {
+      assert.equal(x.start % FRAME_BYTES, 0); assert.ok(x.end > x.start); assert.ok(x.sec <= maxSec + 1e-6, `第 ${i} 段 ${x.sec} 秒`);
+      assert.ok(Math.abs(x.offset - (x.start / FRAME_BYTES) * FRAME_SEC) < 1e-9);
+      if (i) assert.equal(x.start, p![i - 1].end);
+    });
+  };
+  // ≤ 60 分钟（55 分钟 + 余量）：110 段 = 55.04 分钟 → 2 段；109 段 = 54.5 分钟 → 不切
+  assert.equal(stepPieces(...mk(109, []))!.length, 1);
+  assert.equal(stepPieces(...mk(110, []))!.length, 2);
+  // 编码不对：字节不是 144 的倍数、或帧数和时间线时长差 > 1 秒 → null（转腾讯）
+  assert.equal(stepPieces(mk(100, [])[0], 100 * SEG.bytes + 7), null);
+  assert.equal(stepPieces(mk(100, [])[0], 90 * SEG.bytes), null);
+  // 134 分钟、老师一直说话，只在 2660–2662.5、5390–5391 两处停顿（等分点约 2683 / 5366）：切在停顿里、下一句开口前 1 秒
+  const total = 268 * segSec;
+  const turns: Timeline["turns"] = [{ start: 0, end: 2660, role: "老师" }, { start: 2662.5, end: 5390, role: "学生" }, { start: 5391, end: total, role: "老师" }];
+  const [t, bytes] = mk(268, turns);
+  const p = stepPieces(t, bytes)!;
+  check(p, bytes, 60 * 60);
+  assert.equal(p.length, 3);
+  assert.ok(Math.abs(p[1].offset - 2661.5) <= FRAME_SEC, `切点 ${p[1].offset}`);
+  assert.ok(Math.abs(p[2].offset - 5390.5) <= FRAME_SEC, `切点 ${p[2].offset}`);
+  // 没有停顿、但有换人（说话首尾相接）：切在换人处；什么都没有就切在等分点
+  const [t2, b2] = mk(268, [{ start: 0, end: 2700, role: "老师" }, { start: 2700, end: total, role: "学生" }]);
+  const p2 = stepPieces(t2, b2)!; check(p2, b2, 60 * 60);
+  assert.ok(Math.abs(p2[1].offset - 2700) <= FRAME_SEC);
+  const [t3, b3] = mk(268, [{ start: 0, end: total, role: "老师" }]);
+  const p3 = stepPieces(t3, b3)!; check(p3, b3, 60 * 60);
+  assert.ok(Math.abs(p3[1].offset - total / 3) <= FRAME_SEC);
+  // 重试 25 分钟一段：每段 ≤ 30 分钟
+  check(stepPieces(t, bytes, 25 * 60), bytes, 30 * 60);
+  // 随机课长和停顿：不变式都成立
+  let seed = 7; const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+  for (let k = 0; k < 300; k++) {
+    const n = 1 + Math.floor(rnd() * 500), end = n * segSec, ts: Timeline["turns"] = [];
+    for (let x = rnd() * 5; x < end; ) { const len = rnd() * 40, gap = rnd() < 0.3 ? rnd() * 3 : 0; ts.push({ start: x, end: Math.min(end, x + len), role: rnd() < 0.5 ? "老师" : "学生" }); x += len + gap; }
+    const [tk, bk] = mk(n, ts.filter((x) => x.end > x.start));
+    check(stepPieces(tk, bk), bk, 60 * 60);
+    check(stepPieces(tk, bk, 25 * 60), bk, 30 * 60);
+  }
 });
 
 test("看门狗：每种状态的动作，只有 nudge 会投递且只一次，各规则不重叠", async () => {
