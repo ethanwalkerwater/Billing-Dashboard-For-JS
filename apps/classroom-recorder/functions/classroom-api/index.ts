@@ -2131,8 +2131,14 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
       const taskId = Number(tencent);
       if (tencent !== "resubmit" && !(Number.isSafeInteger(taskId) && taskId > 0)) return fail(400, "BAD_BODY", "请填腾讯云录音识别的任务号（数字）");
       const unsure = `_id=${eq(m[1])}&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`;
-      const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `${unsure}&select=diar`);
+      const [row] = await pg<Pick<LessonDoc, "diar" | "audioSec">>("GET", LESSONS, `${unsure}&select=diar,audioSec`);
       if (!row?.diar) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
+      if (tencent !== "resubmit") {
+        // 接回前先向腾讯核对：查不到、已失败、或音频时长和这节课对不上（高峰时同时有几节课，按时间挑容易挑错行）→ 不写，课仍待核对
+        const task = await asrApi().DescribeTaskStatus({ TaskId: taskId }).then((r) => r.Data, () => null);
+        if (!task || task.Status === 3) return fail(400, "BAD_TASK", "腾讯云查不到这个任务，或任务已失败，请核对任务号");
+        if (task.AudioDuration != null && Math.abs(task.AudioDuration - (row.audioSec ?? 0)) > 5) return fail(400, "BAD_TASK", `这个任务的录音时长（${Math.round(task.AudioDuration)} 秒）和这节课（${row.audioSec ?? 0} 秒）对不上，请核对任务号`);
+      }
       const patch = tencent === "resubmit"
         ? { diar: { ...row.diar, tencentSubmit: "failed" as const } }
         : { diar: { ...row.diar, tencentSubmit: "ok" as const }, asrTaskId: taskId, stage: "transcribing" as const, attempts: 0 };

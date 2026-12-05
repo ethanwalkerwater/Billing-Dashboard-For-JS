@@ -468,9 +468,10 @@ test("兜底时录音签名链接拿不到（腾讯还没收到请求）：记 f
 
 test("兜底时腾讯提交连接中断（没有错误码，可能已收单）：留「待核对」，tick 不自动重提，管理员核对", async (t) => {
   const w = fake(t, { timeline: null });
-  let hangUp = true;
+  let hangUp = true, wrongLength = false;
+  let describe = async (_p: any): Promise<any> => ({ Data: { Status: 1 } });
   const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { if (hangUp) throw new Error("socket hang up"); return { Data: { TaskId: 9 } }; });
-  t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", async () => ({ Data: { Status: 1 } }));
+  t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", (p: any) => describe(p));
   t.mock.method(CommonClient.prototype, "request", async () => ({}));
   await finishCall(gzipSync(encodeTimeline(short)));
   assert.equal(w.row.diar.tencentSubmit, "started");
@@ -498,9 +499,15 @@ test("兜底时腾讯提交连接中断（没有错误码，可能已收单）�
     assert.equal(await retry({ tencent: "resubmit" }), 200);
     assert.equal(tencent.mock.callCount(), before + 1, `${stage}：确认没收单后重提`);
     assert.equal(w.row.diar.tencentSubmit, "ok");
-    // 管理员核对已收单：接回原任务号，不重提
+    // 管理员核对已收单：接回原任务号，不重提。先向腾讯核对：查不到、时长对不上都拒绝，课仍待核对
     unsure();
     before = tencent.mock.callCount();
+    describe = async ({ TaskId }: any) => { if (TaskId !== 4321) throw Object.assign(new Error("任务不存在"), { code: "InvalidParameter" }); return { Data: { Status: 1, AudioDuration: w.row.audioSec + (wrongLength ? 300 : 0.4) } }; };
+    assert.equal(await retry({ tencent: "4320" }), 400, "查不到的任务号");
+    wrongLength = true;
+    assert.equal(await retry({ tencent: "4321" }), 400, "时长对不上（别的课）");
+    wrongLength = false;
+    assert.deepEqual([w.row.asrTaskId, w.row.diar.tencentSubmit], [null, "started"], "拒绝后仍待核对");
     assert.equal(await retry({ tencent: "4321" }), 200);
     assert.equal(tencent.mock.callCount(), before, `${stage}：接回原任务不重提`);
     assert.deepEqual([w.row.asrTaskId, w.row.diar.tencentSubmit, w.row.stage], [4321, "ok", "transcribing"]);
