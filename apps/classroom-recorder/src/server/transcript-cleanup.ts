@@ -59,7 +59,7 @@ const argmax = (m: Map<string, number>) => { let best = "", v = -Infinity; for (
 /** 一个识别块里两人都说了不少（英文课常见 80–150 秒的整块）：不硬归给多数方，记作没判断出的「说话人1」（档案提示词里说明过） */
 export const MIXED = "说话人1";
 function roleOf(a: number, b: number, segs: Segment[]) {
-  a -= 0.04; b += 0.04; // 阶跃有零时长的字，给一点宽度
+  if (b - a < 0.08) { a -= 0.04; b += 0.04; } // 阶跃有零时长的字，给一点宽度；粗块按原始起止算，不把块外的说话算进来
   const score = new Map<string, number>();
   for (const s of segs) { const o = Math.min(b, s.end) - Math.max(a, s.start); if (o > 0) score.set(s.role, (score.get(s.role) ?? 0) + o); }
   // 粗块（≥ 2 秒）里少数方说了 ≥ 10 秒且占双方说话合计的 ≥ 20%（按实际说话算，不按块长：块里可能大半是静音）：分不开，不归给任何一方

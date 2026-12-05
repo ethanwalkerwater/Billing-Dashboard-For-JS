@@ -705,22 +705,28 @@ async function stepChat(messages: Array<{ role: string; content: string }>, json
  * 剩余 < 40 s（DeepSeek 也不够）→ NeedMoreTime。
  */
 async function withSummaryModel<T>(doc: LessonDoc, run: (c: Chat) => Promise<T>): Promise<T> {
+  // 闸只是记录：写库失败只记日志，不能让已成功的 step-5 结果被当成失败再花一次 DeepSeek
   const mark = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
     if (doc.summaryModel === model) return;
     doc.summaryModel = model;
-    await updateLesson(doc._id, { summaryModel: model });
+    await updateLesson(doc._id, { summaryModel: model }).catch((error) => console.error("记总结模型失败", doc._id, error));
   };
   const current = doc.summaryModel;
   if (process.env.SUMMARY_MODEL === "step-5" && current !== "deepseek" && current !== "mixed" && hardStop - Date.now() >= 130_000) {
+    let out: T, ok = false;
     try {
-      const out = await run(stepChat);
-      await mark("step-5");
-      return out;
+      out = await run(stepChat);
+      ok = true;
     } catch (error) {
       // 本次剩余时间把 step-5 的超时截短了（截到 hardStop − 20 s）：是时间不够，不是 step-5 不行，不关闸
-      const outOfTime = (error as Error).name === "TimeoutError" && hardStop - Date.now() < 25_000;
+      const name = (error as Error).name;
+      const outOfTime = (name === "TimeoutError" || name === "AbortError") && hardStop - Date.now() < 25_000;
       console.warn(outOfTime ? "step-5 本次时间不够" : "step-5 失败，这节课后面改用 DeepSeek", doc._id, (error as Error).message);
       if (!outOfTime) await mark(current === "step-5" ? "mixed" : "deepseek");
+    }
+    if (ok) {
+      await mark("step-5");
+      return out!;
     }
   }
   if (hardStop - Date.now() < 40_000) throw new NeedMoreTime("剩余时间不够，交下一次调用续跑");
@@ -818,8 +824,12 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
   await Promise.all(rows.filter((r) => (r.archive?.rules ?? 1) < L.ARCHIVE_RULES).map(async (row) => {
     const had = !!row.archive;
     row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
-    // 条件写：抽档案期间老师改了转写（updatedAt 变了）或别处已补上档案 → 不写，下次合并按新转写再抽
-    if (!had) await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}`, { archive: row.archive }, "return=minimal");
+    // 条件写：抽档案期间老师改了转写（updatedAt 变了）或别处已补上档案 → 不写；本次重读，转写变了就按新转写再抽一次（只在本次用）
+    if (!had && !(await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}`, { archive: row.archive })).length) {
+      const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(row._id)}&select=transcript,archive`);
+      if ((fresh?.archive?.rules ?? 1) >= L.ARCHIVE_RULES) row.archive = fresh!.archive;
+      else if (fresh && fresh.transcript !== row.transcript) row.archive = L.applyPauses(await extractArchive(fresh.transcript ?? "", prompts), pausesOf(row));
+    }
   }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
@@ -969,13 +979,14 @@ async function sendFallbackDm(id: string): Promise<D.DiarState | null> {
   const read = async () => (await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(id)}&select=diar`))[0]?.diar ?? null;
   const diar = await read();
   const dm = diar?.dm;
-  if (!diar || !dm || dm.status !== "pending" || !dm.to) return diar;
+  if (!diar || !dm || dm.status !== "pending") return diar;
   const mark = async (status: "sent" | "review") => {
     const latest = (await read()) ?? diar;
     const next = { ...latest, dm: { ...latest.dm!, status } };
     await pg("PATCH", LESSONS, `_id=${eq(id)}&diar->dm->>uuid=eq.${encodeURIComponent(dm.uuid)}&diar->dm->>status=eq.pending`, { diar: next }, "return=minimal");
     return next;
   };
+  if (!dm.to) return mark("review"); // 没配管理员：不会有人收，直接转待核对，不让它一直挂在待发里
   if (Date.now() - dm.firstAt > 50 * 60_000) {
     // 50 分钟内没确认送达：同一 uuid 再发会变成第二条，转管理员核对（只此一次）
     await notifyAdmins(`兜底私信没能确认送达，请到后台核对。课程编号 ${id}\n${dm.text}`);

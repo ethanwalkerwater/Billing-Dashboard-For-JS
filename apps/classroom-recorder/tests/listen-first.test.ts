@@ -34,7 +34,7 @@ const base = {
 let handler: (url: string, method: string, body?: string) => Response | Promise<Response> = () => { throw new Error("没装假云"); };
 globalThis.fetch = (async (input: string, init: RequestInit = {}) => handler(decodeURIComponent(String(input)), init.method ?? "GET", typeof init.body === "string" ? init.body : undefined)) as typeof fetch;
 
-function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown>; stepFails?: (text: string) => boolean; sources?: Record<string, unknown>[] } = {}) {
+function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown>; stepFails?: (text: string) => boolean; sources?: Record<string, unknown>[]; backfillConflict?: Record<string, unknown>; markFails?: boolean } = {}) {
   const calls: Call[] = [];
   const ok = (b: unknown, status = 200) => new Response(b === null ? null : JSON.stringify(b), { status });
   handler = (url0, method, body) => {
@@ -58,6 +58,9 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     if (url.includes("/rdb/rest/classroom_teacher_styles")) return ok([{ teacherOpenId: TEACHER, teacherName: "唐老师", parent: "写成一封信", updatedAt: 100, updatedBy: "唐老师" }]);
     if (url.includes("/rdb/rest/classroom_prompts") || url.includes("/rdb/rest/classroom_segments")) return ok([]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET" && url.includes("_id=in.")) return ok(o.sources ?? []);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "GET" && url.includes("select=transcript,archive")) return ok([o.backfillConflict]);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH" && url.includes("archive=is.null")) return ok(o.backfillConflict ? [] : [{ _id: "x" }]);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH" && o.markFails && body!.includes("summaryModel")) return ok({ message: "upstream" }, 503);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
       if (url.includes("notify=is.null")) return ok(o.raceNotify ? [] : [{ _id: lesson._id }]); // raceNotify：另一个兜底先写成了
@@ -271,7 +274,7 @@ test("合并反馈：旧规则抽的档案（没有 rules）重抽一次、只�
   assert.equal(JSON.parse(re!.body!).archive.rules, L.ARCHIVE_RULES);
 });
 
-for (const how of ["连接超时", "读正文超时"]) test(`总结模型：step-5 因本次剩余时间被截短而超时（${how}）→ 不关闸（不记 deepseek / mixed），交 tick 续跑`, async (t) => {
+for (const how of ["连接超时", "读正文超时", "读正文中止"]) test(`总结模型：step-5 因本次剩余时间被截短而超时（${how}）→ 不关闸（不记 deepseek / mixed），交 tick 续跑`, async (t) => {
   process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
   Object.assign(process.env, { TENCENTCLOUD_SECRETID: "id", TENCENTCLOUD_SECRETKEY: "k", TENCENTCLOUD_SESSIONTOKEN: "tok" });
   const events: any[] = [];
@@ -286,7 +289,7 @@ for (const how of ["连接超时", "读正文超时"]) test(`总结模型：step
       timedOut++; t.mock.timers.tick(120_000);
       // 一半情况连接就超时，一半是 200 已到、读正文时超时（不能被当成空正文关闸）
       if (timedOut % 2) throw new DOMException("超时", "TimeoutError");
-      return new Response(new ReadableStream({ start(c) { c.error(new DOMException("超时", "TimeoutError")); } }), { status: 200 });
+      return new Response(new ReadableStream({ start(c) { c.error(new DOMException("超时", how === "读正文中止" ? "AbortError" : "TimeoutError")); } }), { status: 200 });
     }
     const r = inner(url, method, body);
     if (url.includes("step_plan/v1/chat")) t.mock.timers.tick(140_000);
@@ -318,4 +321,28 @@ test("没开 step-5（线上现状）：DeepSeek 抽档案请求出错当场重�
   const p = patches(calls);
   assert.ok(p.some((x) => x.stage === "done"));
   assert.ok(!p.some((x) => x.stage === "failed" || "attempts" in x));
+});
+
+test("合并反馈补档冲突（抽档案期间老师改了转写）：不写回，重读源课按新转写再抽一次，本次报告用新转写的档案", async () => {
+  const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, updatedAt: 5, ...extra });
+  const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
+  const fixed = "[老师 00:00-00:05] 改过的转写，按新的来。";
+  const calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES } })], backfillConflict: { transcript: fixed, archive: null } });
+  await main({ action: "tick", lessonId: merged._id });
+  const extracts = ai(calls).filter((c) => c.body!.includes("切成环节"));
+  assert.equal(extracts.length, 2, "旧转写抽一次，冲突后按新转写再抽一次");
+  assert.ok(extracts[1].body!.includes("改过的转写"));
+  assert.ok(patches(calls).some((x) => x.stage === "done"));
+});
+
+test("总结模型：step-5 已成功、只是记模型名写库失败 → 不当成 step-5 失败，不再花一次 DeepSeek", async () => {
+  process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
+  const calls = fakeCloud(base, { markFails: true });
+  try {
+    await main({ action: "tick", lessonId: "recA" });
+  } finally {
+    delete process.env.SUMMARY_MODEL;
+  }
+  assert.ok(!ai(calls).some((c) => !isStep(c)), "全程 step-5，没有 DeepSeek");
+  assert.ok(patches(calls).some((x) => x.stage === "done"));
 });
