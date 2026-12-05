@@ -313,18 +313,17 @@ const PIECE_ROOM = 4 * 60; // 每段最长 = target + 4 分钟
 const SEARCH = 3 * 60; // 切点在等分点前后 3 分钟内找
 const SAFE = 0.3; // 切点离两边说话至少 0.3 秒（任意帧切开，新段开头最多 72 ms 解不全；时间线和录音还差约 0.1 秒）
 const MIN_PAUSE = 0.7; // 空档 ≥ 0.7 秒才算停顿（切在正中、取整到帧后离两边仍 ≥ 0.3 秒）
-const AVOID_SEC = 10; // 重切时避开上次落在说话上的切点前后 10 秒内的空档
-/** 切点类型：silence = 八轨全静（≥30 s）里；pause = 说话之间 ≥ 0.7 s 的空档；turn = 某人说完处（空档不够）；even = 等分点（窗口里一直有人说话） */
-export type CutKind = "start" | "silence" | "pause" | "turn" | "even";
+const RESEAM_NEAR = 10, RESEAM_FAR = 120; // 换切点：离原切点 10–120 秒内找阶跃逐字里的真空档（离原切点 ≥ 10 秒，留下的那一侧在新切点处有足够的上下文）
+/** 切点类型：silence = 八轨全静（≥30 s）里；pause = 说话之间 ≥ 0.7 s 的空档；turn = 某人说完处（空档不够）；even = 等分点（窗口里一直有人说话）；word = 接缝核对后按阶跃逐字的空档换的 */
+export type CutKind = "start" | "silence" | "pause" | "turn" | "even" | "word";
 export type Piece = { start: number; end: number; offset: number; sec: number; cut: CutKind; quiet: number }; // 字节 [start, end)；offset = 本段起点（秒）；cut/quiet = 本段开头切点的类型和空档秒数
-const RANK: Record<CutKind, number> = { start: 9, silence: 4, pause: 3, turn: 2, even: 1 };
+const RANK: Record<Exclude<CutKind, "word">, number> = { start: 9, silence: 4, pause: 3, turn: 2, even: 1 };
 
 /** 在 [lo, hi] 窗口里挑一个切点：静区间 > 停顿（按空档长度，5 秒封顶）> 换人 > 等分点；同级挑离等分点近的。空档只露出一部分在窗口里也算，切点夹在交集里 */
-function bestCut(t: Timeline, total: number, lo: number, hi: number, ideal: number, avoid: number[]): { at: number; kind: CutKind; quiet: number } {
-  const options: { at: number; kind: CutKind; quiet: number }[] = [];
-  const add = (a: number, b: number, want: number, kind: CutKind, quiet: number) => {
+function bestCut(t: Timeline, total: number, lo: number, hi: number, ideal: number): { at: number; kind: CutKind; quiet: number } {
+  const options: { at: number; kind: Exclude<CutKind, "word">; quiet: number }[] = [];
+  const add = (a: number, b: number, want: number, kind: Exclude<CutKind, "word">, quiet: number) => {
     const from = Math.max(lo, a), to = Math.min(hi, b);
-    if (avoid.some((v) => v > a - AVOID_SEC && v < b + AVOID_SEC)) return; // 上次切在这里、阶跃听到了说话：这个空档不算
     if (from <= to) options.push({ at: Math.min(Math.max(want, from), to), kind, quiet });
   };
   for (const z of t.silences) add(z.start + SAFE, z.end - SAFE, z.end - 1, "silence", z.end - z.start);
@@ -344,7 +343,7 @@ function bestCut(t: Timeline, total: number, lo: number, hi: number, ideal: numb
  * 实测（data/local/step-plan/seam-test.md）：切在停顿里，接缝前后 10 秒和整段识别差 2–14 字；仍可能改动几个字（4 条真实接缝里 1 条改了意思），验收拦不住，见方案 §3。
  * 帧数和时间线时长差 > 0.5 秒（不是 App 这种编码）就返回 null，调用方转腾讯。t 是已对齐到实际 MP3 的时间线（turns 有序、不重叠）。
  */
-export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGET, avoid: number[] = []): Piece[] | null {
+export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGET): Piece[] | null {
   const frames = audioBytes / FRAME_BYTES, total = frames * FRAME_SEC, max = target + PIECE_ROOM;
   if (!Number.isInteger(frames) || frames === 0 || Math.abs(total - t.segs.reduce((a, s) => a + s.samples, 0) / 16000) > 0.5) return null;
   const n = total <= max ? 1 : Math.ceil(total / target);
@@ -355,7 +354,7 @@ export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGE
     if (i < n) {
       const ideal = (total * i) / n;
       const lo = Math.max(ideal - SEARCH, total - (n - i) * max), hi = Math.min(ideal + SEARCH, prev * FRAME_SEC + max);
-      const best = bestCut(t, total, lo, hi, ideal, avoid);
+      const best = bestCut(t, total, lo, hi, ideal);
       f = Math.round(best.at / FRAME_SEC); nk = best.kind; nq = best.quiet;
     }
     pieces.push({ start: prev * FRAME_BYTES, end: f * FRAME_BYTES, offset: prev * FRAME_SEC, sec: (f - prev) * FRAME_SEC, cut: kind, quiet });
@@ -368,44 +367,80 @@ export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGE
 /**
  * 识别完核对每条接缝：后一段第一个字从切点 0.3 秒内开始、或前一段最后一个字在切点前 0.3 秒内才结束（且不是英文长块那种 ≥ 2 秒的粗逐字）
  * → 分人判成停顿、其实有人在说（实测中文 89.6 分那刀：后一段首字 +0.00 s、前一段的尾巴被识别改了意思；好的接缝首字都在 +0.9 s 以后）。
- * 返回这些切点（秒），调用方用 stepPieces(…, avoid) 换个地方重切，只重跑变了的段。
+ * 返回这些接缝的段号（后一段的下标），调用方交给 reseam。
  */
 export function seamsInSpeech(pieces: Piece[], results: { words: Word[] }[]): number[] {
   const short = (w: Word) => w.end - w.start < 2;
   return pieces.slice(1).flatMap((p, k) => {
     const first = results[k + 1].words[0], last = results[k].words.at(-1);
-    return (first && short(first) && first.start - p.offset < SAFE) || (last && short(last) && p.offset - last.end < SAFE) ? [p.offset] : [];
+    return (first && short(first) && first.start - p.offset < SAFE) || (last && short(last) && p.offset - last.end < SAFE) ? [k + 1] : [];
   });
+}
+
+/**
+ * 接缝落在说话上时换切点：第一遍识别里，原切点两侧各是一段连续识别的音频，阶跃逐字里哪儿真有 ≥ 0.7 秒的空档是知道的。
+ * 在原切点前后 10–120 秒里挑最长的逐字空档（同长挑近的）作新切点；新切点落在后一段里，就把前一段延长到新切点、后一段只留新切点之后的字，
+ * 只重跑前一段（落在前一段里则反过来）。新切点离原切点 ≥ 10 秒，留下的那一侧在新切点处两边都有上下文。
+ * 延长后超过每段上限、或找不到空档（英文粗逐字、一直有人说话）→ null，照用第一遍的结果。
+ * 多条接缝依次处理；某段已经要重跑，它的逐字就不能再拿来找空档，相邻的接缝跳过。
+ * 返回新的段、每段的结果（要重跑的段 words 为 null）。
+ */
+export function reseam(pieces: Piece[], results: { words: Word[] }[], seams: number[], maxSec: number): { pieces: Piece[]; results: ({ words: Word[] } | null)[] } | null {
+  const P = pieces.map((p) => ({ ...p })), R: ({ words: Word[] } | null)[] = results.map((r) => r);
+  let changed = false;
+  for (const k of seams) {
+    const A = P[k - 1], B = P[k], ra = R[k - 1], rb = R[k];
+    if (!ra || !rb) continue;
+    const c = B.offset, endB = B.offset + B.sec;
+    let best: { at: number; gap: number; inB: boolean } | null = null;
+    for (const [ws, inB] of [[rb.words, true], [ra.words, false]] as const) {
+      for (let i = 0; i + 1 < ws.length; i++) {
+        const x = ws[i], y = ws[i + 1], gap = y.start - x.end, at = Math.round((x.end + gap / 2) / FRAME_SEC) * FRAME_SEC;
+        if (gap < MIN_PAUSE || x.end - x.start >= 2 || y.end - y.start >= 2) continue;
+        const d = Math.abs(at - c);
+        if (d < RESEAM_NEAR || d > RESEAM_FAR || (inB ? at - A.offset : endB - at) > maxSec) continue;
+        if (!best || Math.min(gap, 5) > Math.min(best.gap, 5) || (Math.min(gap, 5) === Math.min(best.gap, 5) && d < Math.abs(best.at - c))) best = { at, gap, inB };
+      }
+    }
+    if (!best) continue;
+    const f = Math.round(best.at / FRAME_SEC);
+    P[k - 1] = { ...A, end: f * FRAME_BYTES, sec: f * FRAME_SEC - A.offset };
+    P[k] = { ...B, start: f * FRAME_BYTES, offset: f * FRAME_SEC, sec: endB - f * FRAME_SEC, cut: "word", quiet: best.gap };
+    if (best.inB) { R[k - 1] = null; R[k] = { words: rb.words.filter((w) => w.start >= best!.at) }; }
+    else { R[k] = null; R[k - 1] = { words: ra.words.filter((w) => w.start < best!.at) }; }
+    changed = true;
+  }
+  return changed ? { pieces: P, results: R } : null;
 }
 
 const HOLE_SEC = 120; // 连续说话里 120 秒没有一个字 → 漏识别（真实课开课前的杂音里最长 56 秒，见 seam-test.md）
 
 /**
- * 按段序拼回整节逐字，并逐段验收，任一段不过 → 整节不可用（返回 null，转腾讯）：
- * - 本段时间线里说话 ≥ 10 秒却零字，或说话 ≥ 60 秒却低于每说话分钟 30 字；
- * - 连续说话（间隔 < 1 秒的说话连起来）里有 ≥ 120 秒没被任何一个字的起止盖住（英文整块的长逐字按起止算覆盖）。
- * 只查整节会漏掉「三段里有一段没识别出来」，只查字数会漏掉「一段里有几分钟没识别出来」。
+ * 按段序拼回整节逐字并验收，不过 → 整节不可用（返回 null，转腾讯）：
+ * - 逐段：本段时间线里说话 ≥ 10 秒却零字，或说话 ≥ 60 秒却低于每说话分钟 30 字（只查整节会漏掉「三段里有一段没识别出来」）；
+ * - 整节：连续说话（间隔 < 1 秒的说话连起来）里有 ≥ 120 秒没被任何一个字的起止盖住，跨接缝也算（只查字数会漏掉「一段里、或接缝两边各漏一分多钟」）。
+ *   英文整块的长逐字按起止算覆盖。门槛：真实课开课前的杂音里最长 56 秒没字。
  */
 export function stepStitch(t: Timeline, pieces: Piece[], results: { words: Word[] }[]): Word[] | null {
   const out: Word[] = [];
   for (let i = 0; i < pieces.length; i++) {
     const a = pieces[i].offset, b = a + pieces[i].sec, words = results[i].words;
-    const turns = t.turns.filter((x) => x.end > a && x.start < b).map((x) => ({ start: Math.max(a, x.start), end: Math.min(b, x.end) }));
-    const speech = turns.reduce((s, x) => s + x.end - x.start, 0);
+    const speech = t.turns.reduce((s, x) => s + Math.max(0, Math.min(b, x.end) - Math.max(a, x.start)), 0);
     const chars = units(words.map((w) => w.text).join(""));
     if ((speech >= 10 && chars === 0) || (speech >= 60 && chars < (speech / 60) * MIN_CHARS_PER_SPEECH_MIN)) return null;
-    const runs: { start: number; end: number }[] = [];
-    for (const x of turns) { const r = runs.at(-1); if (r && x.start - r.end < 1) r.end = x.end; else runs.push({ ...x }); }
-    for (const r of runs) {
-      let p = r.start;
-      for (const w of words) { // words 按时间有序（sseCollector 保证）
-        if (w.end <= p || w.start >= r.end) continue;
-        if (w.start - p >= HOLE_SEC) return null;
-        p = Math.max(p, w.end);
-      }
-      if (r.end - p >= HOLE_SEC) return null;
-    }
     out.push(...words);
+  }
+  const runs: { start: number; end: number }[] = [];
+  for (const x of t.turns) { const r = runs.at(-1); if (r && x.start - r.end < 1) r.end = x.end; else runs.push({ start: x.start, end: x.end }); }
+  let j = 0; // out 按时间有序（各段内有序、段按序拼）
+  for (const r of runs) {
+    while (j < out.length && out[j].end <= r.start) j++;
+    let p = r.start;
+    for (let i = j; i < out.length && out[i].start < r.end; i++) {
+      if (out[i].start - p >= HOLE_SEC) return null;
+      p = Math.max(p, out[i].end);
+    }
+    if (r.end - p >= HOLE_SEC) return null;
   }
   return out;
 }
