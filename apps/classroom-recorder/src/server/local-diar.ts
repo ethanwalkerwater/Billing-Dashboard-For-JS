@@ -19,7 +19,7 @@ export type DiarMode = "local" | "tencent";
 export type FallbackReason =
   | "模型包没下好" | "电脑太慢被跳过" | "分人程序崩溃或超时" | "合盖睡着或 App 退出" | "时间线没传上" | "时间线与录音对不上"
   | "时间线为空" | "录音超过 100 MB" | "阶跃提交结果未知" | "阶跃识别失败" | "阶跃查询失败" | "阶跃 2 小时未完成"
-  | "阶跃结果不可用" | "未收到录音收尾信息" | "阶跃投递失败" | "阶跃识别超时" | "阶跃额度或鉴权" | "录音切段失败" | "服务端已关";
+  | "阶跃结果不可用" | "未收到录音收尾信息" | "阶跃投递失败" | "阶跃识别超时" | "阶跃额度或鉴权" | "录音切段失败" | "服务端已关" | "阶跃内容拦截";
 
 /** App 收尾失败时可报的原因（其余一律记「分人程序崩溃或超时」） */
 export const APP_FAILURES = ["模型包没下好", "电脑太慢被跳过", "分人程序崩溃或超时", "合盖睡着或 App 退出", "时间线没传上", "时间线为空"];
@@ -256,8 +256,11 @@ export type { Line, Word };
  */
 /** 阶跃或转发的错误：status = 上游 HTTP 状态码（0 = 本地判定），type = 错误类型；分类见 stepErrorPermanent */
 export type StepError = { status: number; type: string };
-/** 不会自己好的错误（鉴权、额度）：直接转腾讯，不重试；认不出的一律当临时错误 */
-export const stepErrorPermanent = (e: StepError) => e.status === 401 || e.status === 402 || e.status === 403 || /quota|insufficient|balance|credit/i.test(e.type);
+/**
+ * 不会自己好的错误：鉴权、额度、内容拦截（risk_blocked：实测同一段音频必定在同一处被拦，重试只会白花额度）→ 直接转腾讯，不重试。
+ * 认不出的一律当临时错误。
+ */
+export const stepErrorPermanent = (e: StepError) => e.status === 401 || e.status === 402 || e.status === 403 || /quota|insufficient|balance|credit|risk/i.test(e.type);
 
 export function sseCollector(offset: number, pieceSec: number) {
   const words: Word[] = [];
@@ -276,7 +279,8 @@ export function sseCollector(offset: number, pieceSec: number) {
       doneText = j.text;
       usage = { out: Number(j.usage?.output_tokens) || 0 };
     } else if (j?.error || /error|unavailable/.test(String(j?.type ?? ""))) {
-      error ??= { status: Number(j?.error?.status) || 0, type: String(j?.error?.type ?? j?.type ?? "error") };
+      // 阶跃的错误事件形如 {"type":"error","code":"risk_blocked",...}；转发接口的形如 {"error":{"status":402,"type":"…"}}
+      error ??= { status: Number(j?.error?.status) || 0, type: String(j?.error?.type ?? j?.code ?? j?.type ?? "error") };
     }
   };
   const squash = (x: string) => x.replace(/\s+/g, "");
@@ -315,7 +319,7 @@ export type Piece = { start: number; end: number; offset: number; sec: number; c
 /**
  * 长课切段：在任意 36 ms 帧边界切（字节 = 帧号 × 144），只读原录音的字节范围，不改录音。
  * 段数 = ceil(总长 / target)；每个切点在等分点 ±3 分钟内、且保证每段 ≤ target + 4 分钟，按优先级挑：
- *   八轨全静区间 > 说话之间 ≥ 0.7 s 的空档（越长越好，2 秒封顶）> 某人说完处 > 等分点；同级挑离等分点近的。
+ *   八轨全静区间 > 说话之间 ≥ 0.7 s 的空档（越长越好，5 秒封顶：分人可能漏掉轻声，空档越长越稳）> 某人说完处 > 等分点；同级挑离等分点近的。
  *   空档 ≤ 2 s 切在正中；更长的切在下一句开口前 1 秒，新段开头不留长静音。
  * 实测（data/local/step-plan/seam-test.md）：切在停顿里，接缝前后 10 秒和整段识别的差异与段内其他地方相当；切在词中间约翻倍。
  * 帧数和时间线时长差 > 0.5 秒（不是 App 这种编码）就返回 null，调用方转腾讯。t 是已对齐到实际 MP3 的时间线（turns 有序、不重叠）。
@@ -341,7 +345,7 @@ export function stepPieces(t: Timeline, audioBytes: number, target = PIECE_TARGE
       const ideal = (total * i) / n, p = prev * FRAME_SEC;
       const lo = Math.max(ideal - SEARCH, total - (n - i) * max), hi = Math.min(ideal + SEARCH, p + max);
       const best = all.filter((c) => c.at >= lo && c.at <= hi)
-        .sort((x, y) => RANK[y.kind] - RANK[x.kind] || Math.min(y.quiet, 2) - Math.min(x.quiet, 2) || Math.abs(x.at - ideal) - Math.abs(y.at - ideal))[0]
+        .sort((x, y) => RANK[y.kind] - RANK[x.kind] || Math.min(y.quiet, 5) - Math.min(x.quiet, 5) || Math.abs(x.at - ideal) - Math.abs(y.at - ideal))[0]
         ?? { at: Math.min(Math.max(ideal, lo), hi), kind: "even" as const, quiet: 0 };
       f = Math.round(best.at / FRAME_SEC); nk = best.kind; nq = best.quiet;
     }

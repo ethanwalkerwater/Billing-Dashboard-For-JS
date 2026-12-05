@@ -144,6 +144,11 @@ test("SSE 收集：逐字加 offset、行可断开、必须有 done 且全文对
   // done 有正文、逐字缺了一截
   const short = sseCollector(0, 60); short.push(d("你", 0, 100) + done("你好"));
   assert.deepEqual(short.end(), { error: { status: 0, type: "完成信号与逐字对不上" } });
+  // 阶跃内容拦截：识别到一半出 error 事件（code=risk_blocked），算不会自己好的错误
+  const risk = sseCollector(0, 60); risk.push(d("x", 0, 100) + `data: ${JSON.stringify({ type: "error", code: "risk_blocked", message: "risk blocked" })}\n\n`);
+  const riskEnd = risk.end();
+  assert.deepEqual(riskEnd, { error: { status: 0, type: "risk_blocked" } });
+  assert.equal(stepErrorPermanent((riskEnd as { error: { status: number; type: string } }).error), true);
   // done 没带正文：不能当空串放过
   const noText = sseCollector(0, 60); noText.push(d("x", 0, 100) + `data: ${JSON.stringify({ type: "transcript.text.done" })}\n\n`);
   assert.deepEqual(noText.end(), { error: { status: 0, type: "完成信号没有正文" } });
