@@ -753,7 +753,12 @@ async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = 
   const chunks = L.chunkTranscript(transcript, L.ARCHIVE_CHARS);
   // ponytail: 输出上限 8000 token 够 3 小时内的课（实测 2 小时约 5000）；更长的课被截断会走重试再失败，到时把切段阈值调小
   const extract = (retry = "") => Promise.all(chunks.map((chunk) => c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
-  const raw = await extract(); // 请求出错直接抛给调用方（回退闸），不在这里重发
+  // step-5 的请求出错直接抛给回退闸（它会改 DeepSeek 重做）；DeepSeek 后面没有回退了，请求出错当场重发一次（剩余时间够的话）
+  const raw = await extract().catch((error) => {
+    if (c !== chat || hardStop - Date.now() < 60_000) throw error;
+    console.warn("抽档案请求出错，重发一次", (error as Error).message);
+    return extract();
+  });
   let archive: L.Archive;
   try {
     archive = L.parseArchive(raw, transcript);
@@ -1284,7 +1289,8 @@ async function stepFailed(doc: LessonDoc, mine: string, error: D.StepError): Pro
   if (D.stepErrorPermanent(error)) return fallbackToTencent(doc, doc.mergedFileId!, /risk/i.test(error.type) ? "阶跃内容拦截" : "阶跃额度或鉴权");
   if (step.attempt === 2) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
   // 整段替换：不带第 1 次的 claimedAt / nudgedAt，否则第 2 次的认领条件对不上
-  const busy = error.status === 429 || error.status === 503;
+  // 忙、限流、整次超时多半是带宽或并发不够，缩段只会让段数翻倍；识别质量类错误（缺 done、验收不过）才切短
+  const busy = error.status === 429 || error.status === 503 || error.type === "超时或已取消";
   const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now(), target: busy ? D.PIECE_TARGET : D.RETRY_TARGET };
   if ((await pg("PATCH", LESSONS, mine, { diar: { ...doc.diar, step: r2 }, updatedAt: Date.now() })).length) stepQueue.set(doc._id, { run: r2.run, delay: 10 + randomBytes(1)[0] % 21 });
   return null;

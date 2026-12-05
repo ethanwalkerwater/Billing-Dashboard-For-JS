@@ -304,3 +304,18 @@ for (const how of ["连接超时", "读正文超时"]) test(`总结模型：step
   assert.ok(!p.some((x) => x.stage === "failed" || "attempts" in x));
   assert.deepEqual(events.filter((e) => e.action === "tick").map((e) => e.lessonId), ["recA"]);
 });
+
+test("没开 step-5（线上现状）：DeepSeek 抽档案请求出错当场重发一次，照常出总结、不记失败", async () => {
+  const calls = fakeCloud(base);
+  const inner = handler;
+  let failed = 0;
+  handler = (url, method, body) => {
+    if (!url.includes("step_plan") && body?.includes("切成环节") && !failed++) return new Response("{}", { status: 502 });
+    return inner(url, method, body);
+  };
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(failed, 2, "抽档案请求两次：第 1 次 502，重发成功");
+  const p = patches(calls);
+  assert.ok(p.some((x) => x.stage === "done"));
+  assert.ok(!p.some((x) => x.stage === "failed" || "attempts" in x));
+});

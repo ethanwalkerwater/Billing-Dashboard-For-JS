@@ -397,7 +397,6 @@ export const speechIn = (t: Timeline, a: number, b: number) => t.turns.reduce((s
  * - 整节：连续说话（间隔 < 1 秒的说话连起来）里有 ≥ 120 秒没被任何一个字的起止盖住，跨接缝也算（只查字数会漏掉「一段里、或接缝两边各漏一分多钟」）。
  *   英文整块的长逐字按起止算覆盖。门槛：真实课开课前的杂音里最长 56 秒没字。
  */
-
 export function stepStitch(t: Timeline, pieces: Piece[], results: { words: Word[] }[]): Word[] | null {
   const out: Word[] = [];
   for (let i = 0; i < pieces.length; i++) {
