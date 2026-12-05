@@ -698,27 +698,28 @@ async function stepChat(messages: Array<{ role: string; content: string }>, json
 }
 
 /**
- * 总结的回退闸：SUMMARY_MODEL=step-5（未设置按 deepseek）、这节课没回退过、本次还剩 ≥ 130 s，这一步才用 step-5；
- * step-5 这一步失败（调用出错，或输出两次没过校验——run 自己的重试也失败）→ 当次改 DeepSeek 重做，并把闸写进课记录，这节课后面几步都直接用 DeepSeek。
- * doc 为空（后台预览、rebuild：一次调用包住全部步骤，不写库）时只在本次请求里回退。剩余 < 40 s（DeepSeek 也不够）→ NeedMoreTime。
+ * 总结的回退闸：SUMMARY_MODEL=step-5 才试 step-5（没设就和原来一样只用 DeepSeek，不写库）。
+ * 这节课没回退过、本次还剩 ≥ 130 s，这一步用 step-5；失败（出错、截断，或输出两次没过校验）→ 当次改 DeepSeek 重做，
+ * 并把闸写进课记录（deepseek / mixed），这节课后面几步都直接用 DeepSeek。只是本次时间不够的那一步临时用 DeepSeek，不关闸。
+ * 剩余 < 40 s（DeepSeek 也不够）→ NeedMoreTime。
  */
-async function withSummaryModel<T>(doc: LessonDoc | null, run: (c: Chat) => Promise<T>): Promise<T> {
-  const set = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
-    if (!doc || doc.summaryModel === model) return;
+async function withSummaryModel<T>(doc: LessonDoc, run: (c: Chat) => Promise<T>): Promise<T> {
+  const mark = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
+    if (doc.summaryModel === model) return;
     doc.summaryModel = model;
     await updateLesson(doc._id, { summaryModel: model });
   };
-  const current = doc?.summaryModel;
+  const current = doc.summaryModel;
   if (process.env.SUMMARY_MODEL === "step-5" && current !== "deepseek" && current !== "mixed" && hardStop - Date.now() >= 130_000) {
     try {
       const out = await run(stepChat);
-      await set("step-5");
+      await mark("step-5");
       return out;
     } catch (error) {
-      console.warn("step-5 失败，这节课后面改用 DeepSeek", doc?._id ?? "预览", (error as Error).message);
-      await set(current === "step-5" ? "mixed" : "deepseek");
+      console.warn("step-5 失败，这节课后面改用 DeepSeek", doc._id, (error as Error).message);
+      await mark(current === "step-5" ? "mixed" : "deepseek");
     }
-  } else if (!current) await set("deepseek");
+  }
   if (hardStop - Date.now() < 40_000) throw new NeedMoreTime("剩余时间不够，交下一次调用续跑");
   return run(chat);
 }
@@ -1442,7 +1443,7 @@ async function rebuild(lessonId: string, override?: L.Prompts) {
   if (!doc || doc.stage !== "done" || doc.kind === "meeting" || !doc.transcript?.trim()) return { ok: false, error: "不是有转写的已完成课程" };
   // 试跑新提示词（override）也叠上这位老师的风格，和真正下课出报告一致
   const prompts = L.withStyle(override ?? (await livePrompts()), await styleOf(doc.teacherOpenId));
-  const out = await withSummaryModel(null, (c) => generate(metaOf(doc), doc.transcript!, prompts, pausesOf(doc), c));
+  const out = await generate(metaOf(doc), doc.transcript, prompts, pausesOf(doc));
   const report = { ...out.report, gapMinutes: doc.gapMinutes ?? 0 };
   return { ok: true, parentSummary: out.parentSummary, archive: out.archive, reportData: L.reportData({ ...doc, report, archive: out.archive }) };
 }
@@ -1729,6 +1730,7 @@ async function saveTranscript(event: HttpEvent, id: string, admin: AdminSession)
   if (body.base !== sha256(doc.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
   const patch: Partial<LessonDoc> = { transcript };
   if (doc.rawTranscript == null) patch.rawTranscript = doc.transcript;
+  if (doc.archive && !doc.summary) patch.archive = null; // 写总结前失败的课：档案按旧转写抽的，重试时要重抽
   if (doc.kind === "meeting" && doc.report && "speakers" in doc.report) patch.report = { ...doc.report, speakers: L.meetingSpeakers(transcript) };
   await updateLesson(id, patch);
   if (doc.kind !== "meeting" && doc.kind !== "merged") await sendReview(id);
@@ -1847,10 +1849,11 @@ async function previewPrompts(event: HttpEvent, admin: AdminSession) {
   const monthDay = L.shMonthDay(doc.startAt);
   try {
     if (body.kind === "meeting") {
-      const out = await withSummaryModel(null, (c) => meetingMinutes({ topic: doc.course || "会议", monthDay }, transcript, prompts.meeting, c));
+      const out = await meetingMinutes({ topic: doc.course || "会议", monthDay }, transcript, prompts.meeting);
       return json(200, { parentSummary: out.text, reportData: L.reportData({ ...doc, kind: "meeting", report: out.report, archive: null }) });
     }
-    const out = await withSummaryModel(null, (c) => generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts, [], c));
+    // 后台预览在一次 HTTP 请求里跑完三步，固定 DeepSeek（step-5 三步约 2 分钟，会撞网关超时）
+    const out = await generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts);
     return json(200, { parentSummary: out.parentSummary, reportData: L.reportData({ ...doc, kind: doc.kind === "meeting" ? "lesson" : doc.kind, report: out.report, archive: out.archive }) });
   } catch (error) {
     return fail(422, "GENERATE_FAILED", `生成失败：${(error as Error).message}`);

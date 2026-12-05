@@ -176,12 +176,12 @@ test("登录态给 App 稳定账号标识：同名的两位老师分得开", asy
 const ai = (calls: Call[]) => calls.filter((c) => c.url.startsWith("https://ai/") || c.url.includes("step_plan/v1/chat"));
 const isStep = (c: Call) => c.url.includes("step_plan/v1/chat");
 
-test("总结模型：SUMMARY_MODEL 没设按 DeepSeek；设成 step-5 全程走订阅（low、32000），课上记 step-5", async () => {
+test("总结模型：SUMMARY_MODEL 没设只用 DeepSeek；设成 step-5 全程走订阅（low、32000），课上记 step-5", async () => {
   delete process.env.SUMMARY_MODEL;
   let calls = fakeCloud(base);
   await main({ action: "tick", lessonId: "recA" });
   assert.ok(ai(calls).length > 0 && !ai(calls).some(isStep));
-  assert.ok(patches(calls).some((x) => x.summaryModel === "deepseek"));
+  assert.ok(!patches(calls).some((x) => "summaryModel" in x), "开关关着不写新列（迁移前部署也不出错）");
 
   process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
   calls = fakeCloud(base);
