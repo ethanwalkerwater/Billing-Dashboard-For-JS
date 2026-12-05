@@ -171,9 +171,9 @@ test("长课切段：帧级切在停顿里、每段 ≤ 54 分钟、首尾相接
     });
   };
   const away = (turns: Timeline["turns"], at: number) => Math.min(...turns.map((x) => (at < x.start ? x.start - at : at > x.end ? at - x.end : -1)));
-  // ≤ 50 分钟不切：100 段 ≈ 50.0 分钟；101 段 → 2 段
-  assert.equal(stepPieces(...mk(100, []))!.length, 1);
-  assert.equal(stepPieces(...mk(101, []))!.length, 2);
+  // ≤ 54 分钟不切：108 段 = 54.0 分钟；109 段 → 2 段（各约 27 分钟）
+  assert.equal(stepPieces(...mk(108, []))!.length, 1);
+  assert.equal(stepPieces(...mk(109, []))!.length, 2);
   // 编码不对：字节不是 144 的倍数、或帧数和时间线时长差 > 0.5 秒 → null（转腾讯）
   assert.equal(stepPieces(mk(100, [])[0], mk(100, [])[1] + 7), null);
   assert.equal(stepPieces(mk(100, [])[0], mk(100, [])[1] + 20 * 144), null);
@@ -206,6 +206,16 @@ test("长课切段：帧级切在停顿里、每段 ≤ 54 分钟、首尾相接
   const pa = stepPieces(aligned, ab)!;
   check(pa, ab, MAX);
   for (const x of pa.slice(1)) if (x.cut === "pause") assert.ok(away(aligned.turns, x.offset) >= 0.3);
+  // 停顿只露出一部分在窗口里也要用：90 分钟课等分点 45:00、窗口到 48:00，唯一停顿 47:55–48:20 → 切在 [47:55.3, 48:00] 里，不退回说话中的 45:00
+  const [t90, b90] = mk(180, []), end90 = (b90 / 144) * FRAME_SEC;
+  const p90 = stepPieces({ ...t90, turns: [{ start: 0, end: 2875, role: "老师" }, { start: 2900, end: end90, role: "学生" }] }, b90)!;
+  assert.equal(p90.length, 2); assert.equal(p90[1].cut, "pause");
+  assert.ok(p90[1].offset >= 2875.3 - FRAME_SEC && p90[1].offset <= 2880 + FRAME_SEC, `切点 ${p90[1].offset}`);
+  // 重切避开上次落在说话上的切点：2.5 秒停顿不再用，退到 5390 那个停顿以外的下一个选项
+  const pAvoid = stepPieces({ ...t0, turns }, b0, undefined, [p[1].offset])!;
+  check(pAvoid, b0, MAX);
+  assert.ok(Math.abs(pAvoid[1].offset - p[1].offset) >= 10, `重切 ${pAvoid[1].offset}`);
+  assert.equal(pAvoid[2].start, p[2].start); // 没问题的切点不动，只重跑变了的段
   // 重试 25 分钟一段：每段 ≤ 29 分钟
   check(stepPieces({ ...t0, turns }, b0, 25 * 60), b0, 29 * 60);
   // 随机课长和停顿：首尾相接、不超上限；切成 pause 的离两边说话 ≥ 0.3 秒；窗口里有 ≥ 0.7 秒的空档就不会切在说话中间
@@ -217,25 +227,48 @@ test("长课切段：帧级切在停顿里、每段 ≤ 54 分钟、首尾相接
     for (const [target, max] of [[undefined, MAX], [25 * 60, 29 * 60]] as const) {
       const pk = stepPieces(tt, bk, target)!;
       check(pk, bk, max);
-      for (const x of pk.slice(1)) {
+      const tot = (bk / 144) * FRAME_SEC, n = pk.length;
+      pk.slice(1).forEach((x, k) => {
         if (x.cut === "pause") assert.ok(away(tt.turns, x.offset) >= 0.28, `停顿切点离说话 ${away(tt.turns, x.offset)}`);
-        if (x.cut === "even") assert.ok(!tt.turns.some((y, i) => i + 1 < tt.turns.length && tt.turns[i + 1].start - y.end >= 0.7 && Math.abs((y.end + tt.turns[i + 1].start) / 2 - x.offset) < 60), "有停顿却切在等分点");
-      }
+        // 等分点前后 60 秒一定在可切窗口里：那里只要有停顿（两边各留 0.3 秒后的可切区间碰到这 120 秒），就不该退到换人或等分点
+        const ideal = (tot * (k + 1)) / n;
+        if (x.cut === "turn" || x.cut === "even") assert.ok(!tt.turns.some((y, i) => i + 1 < tt.turns.length && tt.turns[i + 1].start - y.end >= 0.7 && y.end + 0.3 <= ideal + 60 && tt.turns[i + 1].start - 0.3 >= ideal - 60), "有停顿却没切在停顿里");
+      });
     }
   }
 });
 
-test("逐段验收：某段有人说话却没识别出来，整节不可用；真正没人说话的段零字可以", async () => {
+test("逐段验收：某段有人说话却没识别出来、或一段里连续 2 分钟没字，整节不可用；真正没人说话的段零字可以", async () => {
   const { stepStitch } = await import("../src/server/local-diar");
   const t: Timeline = { header: {}, segs: [], silences: [], turns: [{ start: 0, end: 600, role: "老师" }, { start: 1300, end: 1900, role: "学生" }] };
   const pieces = [0, 600, 1200].map((offset) => ({ start: 0, end: 1, offset, sec: 600, cut: "pause" as const, quiet: 1 }));
-  const say = (n: number, at: number) => [{ text: "好".repeat(n), start: at, end: at + 1 }];
+  // n 个字均匀铺在 [a, b) 里
+  const say = (n: number, a: number, b: number) => Array.from({ length: n }, (_, i) => ({ text: "好", start: a + ((b - a) * i) / n, end: a + ((b - a) * (i + 0.5)) / n }));
   // 中间段（600–1200）没人说话，零字没关系
-  assert.equal(stepStitch(t, pieces, [{ words: say(400, 10) }, { words: [] }, { words: say(400, 1310) }])!.length, 2);
+  assert.equal(stepStitch(t, pieces, [{ words: say(400, 0, 600) }, { words: [] }, { words: say(400, 1300, 1900) }])!.length, 800);
   // 第 3 段学生说了 10 分钟，识别出零字 → 整节不可用（哪怕前两段字数够整节过线）
-  assert.equal(stepStitch(t, pieces, [{ words: say(4000, 10) }, { words: [] }, { words: [] }]), null);
+  assert.equal(stepStitch(t, pieces, [{ words: say(4000, 0, 600) }, { words: [] }, { words: [] }]), null);
   // 第 3 段只有 20 字（每说话分钟 2 字，低于 30）→ 不可用
-  assert.equal(stepStitch(t, pieces, [{ words: say(400, 10) }, { words: [] }, { words: say(20, 1310) }]), null);
+  assert.equal(stepStitch(t, pieces, [{ words: say(400, 0, 600) }, { words: [] }, { words: say(20, 1300, 1900) }]), null);
+  // 字数够，但全挤在前 1 秒，后面 9 分钟连续说话一个字没有 → 不可用
+  assert.equal(stepStitch(t, pieces, [{ words: say(400, 0, 1) }, { words: [] }, { words: say(400, 1300, 1900) }]), null);
+  // 中间漏了 1 分 50 秒（< 2 分钟）还算过；英文那种一个逐字盖住 150 秒的长块算覆盖
+  assert.ok(stepStitch(t, pieces, [{ words: [...say(200, 0, 200), ...say(200, 310, 600)] }, { words: [] }, { words: say(400, 1300, 1900) }]));
+  assert.ok(stepStitch(t, pieces, [{ words: [{ text: "x".repeat(800), start: 0, end: 150 }, ...say(400, 150, 600)] }, { words: [] }, { words: say(400, 1300, 1900) }]));
+});
+
+test("接缝核对：后一段首字紧贴切点、或前一段尾字贴着切点结束，算切在说话上；英文长块不算", async () => {
+  const { seamsInSpeech } = await import("../src/server/local-diar");
+  const P = [0, 2000].map((offset) => ({ start: 0, end: 1, offset, sec: 2000, cut: "pause" as const, quiet: 2 }));
+  const w = (start: number, end: number) => ({ text: "字", start, end });
+  // 实测好接缝：前尾字 −0.87 s 结束、后首字 +0.96 s 开始
+  assert.deepEqual(seamsInSpeech(P, [{ words: [w(1998.8, 1999.13)] }, { words: [w(2000.96, 2001.12)] }]), []);
+  // 实测坏接缝（中文 89.6 分）：后首字 +0.00 s
+  assert.deepEqual(seamsInSpeech(P, [{ words: [w(1998.5, 1998.89)] }, { words: [w(2000, 2000.08)] }]), [2000]);
+  // 前尾字在切点前 0.1 s 才结束
+  assert.deepEqual(seamsInSpeech(P, [{ words: [w(1999.5, 1999.9)] }, { words: [w(2001, 2001.2)] }]), [2000]);
+  // 英文粗逐字：一块从段首开始、长 80 秒，不当作切在说话上；某段没有字也不算
+  assert.deepEqual(seamsInSpeech(P, [{ words: [] }, { words: [w(2000, 2080)] }]), []);
 });
 
 test("看门狗：每种状态的动作，只有 nudge 会投递且只一次，各规则不重叠", async () => {
