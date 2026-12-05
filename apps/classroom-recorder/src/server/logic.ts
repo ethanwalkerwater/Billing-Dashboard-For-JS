@@ -59,6 +59,8 @@ export function mergeStudent(rows: Array<{ kind?: LessonKind; student?: string }
   const names = new Set(rows.filter((r) => (r.kind ?? "lesson") === "lesson").map((r) => r.student ?? ""));
   return names.size > 1 ? null : ([...names][0] ?? "");
 }
+/** 合并反馈的来源是否同一组课（按编号去重、不看顺序） */
+export const sameSources = (a: string[], b: string[]) => { const x = new Set(a), y = new Set(b); return x.size === y.size && [...x].every((v) => y.has(v)); };
 /** 随时录制最长 3 小时（App 到点自动停）；建档时先按这个占位下课时间，finish 时改成真实时间 */
 export const ADHOC_MAX_MS = 3 * HOUR;
 /** 录音（分段 + merged.mp3）保留 30 天，转写和总结一直保留 */

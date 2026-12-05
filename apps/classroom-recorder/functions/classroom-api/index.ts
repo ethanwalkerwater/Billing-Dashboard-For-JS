@@ -603,20 +603,41 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   }
   const student = L.mergeStudent(rows);
   if (student === null) return fail(400, "NOT_MERGEABLE", "课表里的课只能合并同一个学生的（随时录制的不限）");
+  // App 等 150 秒：本请求里每次调大模型都在开始后 130 秒内结束，回包赶在 App 超时之前
+  const started = Date.now();
+  hardStop = Math.min(hardStop, started + 130_000);
+  // 原编号只能「同一组课重出」：换课、加课、减课一律新建，家长手里的旧链接不会变成另一组课（另一个学生）的报告
+  const conflict = (row: LessonDoc) =>
+    row.teacherOpenId !== session.openId || row.kind !== "merged" ? fail(409, "CONFLICT", "编号冲突，请再试一次")
+      : !L.sameSources(row.sources ?? [], ids) ? fail(409, "SOURCES_CHANGED", "换了课程，请从要合并的课程点「合并反馈」新建")
+        : row.lockedUntil > Date.now() ? fail(409, "BUSY", "这份合并反馈正在生成，请稍等") : null;
   const existing = await getRow<LessonDoc>(LESSONS, id);
-  if (existing && (existing.teacherOpenId !== session.openId || existing.kind !== "merged")) return fail(409, "CONFLICT", "编号冲突，请再试一次");
-  if (existing && existing.lockedUntil > Date.now()) return fail(409, "BUSY", "这份合并反馈正在生成，请稍等");
+  const refused = existing && conflict(existing);
+  if (refused) return refused;
   rows.sort((a, b) => a.startAt - b.startAt);
   const last = rows.at(-1)!;
   const now = Date.now();
   // 日期、时间跟最后一节：App 列表里排在它后面，最后一节还在「最近 7 天」里它就一直在
-  await pg("POST", LESSONS, "on_conflict=_id", [{
+  const row = {
     _id: id, teacherOpenId: session.openId, teacherName: session.name, student, course: last.course, location: "", kind: "merged",
     sources: rows.map((r) => r._id), startAt: last.startAt, endAt: last.endAt,
     stage: "summarizing", attempts: 0, lockedUntil: 0, error: "", copied: false, editedSummary: null, rawReport: null,
-    reportToken: existing?.reportToken ?? null, createdAt: existing?.createdAt ?? now, updatedAt: now,
-  }], "resolution=merge-duplicates,return=minimal");
-  await processLesson(id, Date.now() + 100_000);
+  };
+  if (existing) {
+    // 同一组课重出：旧报告（report）留着，新报告完整写好前家长打开的仍是上一版
+    await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${now}`, { ...row, updatedAt: now }, "return=minimal");
+  } else {
+    try {
+      await pg("POST", LESSONS, "", [{ ...row, reportToken: null, createdAt: now, updatedAt: now }], "return=minimal");
+    } catch (error) {
+      if (!/失败：409 /.test((error as Error).message)) throw error;
+      // 同一编号并发新建：先到的那组算数，这一组和它不同就拒绝
+      const winner = await getRow<LessonDoc>(LESSONS, id);
+      const lost = winner ? conflict(winner) : fail(409, "CONFLICT", "编号冲突，请再试一次");
+      if (lost) return lost;
+    }
+  }
+  await processLesson(id, started + 100_000);
   const [done] = await pg<{ stage: Stage }>("GET", LESSONS, `_id=${eq(id)}&select=stage`);
   if (done?.stage === "failed") return fail(502, "GENERATE_FAILED", "合并反馈生成失败，30 分钟内会自动重试");
   return json(200, { ok: true });
