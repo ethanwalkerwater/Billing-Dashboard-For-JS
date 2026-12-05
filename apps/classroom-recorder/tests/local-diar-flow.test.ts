@@ -478,28 +478,47 @@ test("兜底时腾讯提交连接中断（没有错误码，可能已收单）�
   await main({ action: "tick", lessonId: "recA" });
   await main({ action: "tick", lessonId: "recA" });
   assert.equal(tencent.mock.callCount(), 1);
-  // 管理员核对没收单、点「重新提交」：不论课停在转写中还是记成了失败，都重提一次
+  hangUp = false;
+  const retry = async (body: unknown) => {
+    const res: any = await main({ httpMethod: "POST", path: "/classroom-api/admin/lessons/recA/retry", headers: { authorization: "Bearer tok" }, body: JSON.stringify(body) });
+    if (res.statusCode === 200) { w.row.lockedUntil = 0; await tick(); } // 投给另一次调用时，由那次 tick 推进
+    return res.statusCode;
+  };
   for (const stage of ["transcribing", "failed"]) {
-    Object.assign(w.row, { stage, failedStage: "transcribing", asrTaskId: null, lockedUntil: 0, diar: { ...w.row.diar, tencentSubmit: "started" } });
-    hangUp = false;
-    const before = tencent.mock.callCount();
-    const res: any = await main({ httpMethod: "POST", path: "/classroom-api/admin/lessons/recA/retry", headers: { authorization: "Bearer tok" }, body: "{}" });
-    assert.equal(res.statusCode, 200);
-    if (w.row.diar.tencentSubmit !== "ok") await tick(); // 投给另一次调用时，由那次 tick 重提
-    assert.equal(tencent.mock.callCount(), before + 1, stage);
-    assert.equal(w.row.diar.tencentSubmit, "ok", stage);
+    const unsure = () => Object.assign(w.row, { stage, failedStage: "transcribing", attempts: 3, asrTaskId: null, lockedUntil: 0, diar: { ...w.row.diar, tencentSubmit: "started" } });
+    // 普通「重新处理」：不动待核对，不重提（可能已收单）
+    unsure();
+    let before = tencent.mock.callCount();
+    assert.equal(await retry({}), 200);
+    assert.equal(tencent.mock.callCount(), before, `${stage}：普通重试不重提`);
+    assert.equal(w.row.diar.tencentSubmit, "started");
+    // 管理员核对没收单：明确选「重新提交」才重提一次
+    unsure();
+    before = tencent.mock.callCount();
+    assert.equal(await retry({ tencent: "resubmit" }), 200);
+    assert.equal(tencent.mock.callCount(), before + 1, `${stage}：确认没收单后重提`);
+    assert.equal(w.row.diar.tencentSubmit, "ok");
+    // 管理员核对已收单：接回原任务号，不重提
+    unsure();
+    before = tencent.mock.callCount();
+    assert.equal(await retry({ tencent: "4321" }), 200);
+    assert.equal(tencent.mock.callCount(), before, `${stage}：接回原任务不重提`);
+    assert.deepEqual([w.row.asrTaskId, w.row.diar.tencentSubmit, w.row.stage], [4321, "ok", "transcribing"]);
   }
+  // 已不在待核对：明确操作返回 409，不写
+  assert.equal(await retry({ tencent: "resubmit" }), 409);
 });
 
-test("短录音、几乎没人说话（只识别出「嗯」）：验收通过的空稿按空录音处理，不建第 2 次、不转腾讯", async (t) => {
+for (const sec of [60, 600]) test(`几乎没人说话（只识别出「嗯」，录音 ${sec} 秒）：验收通过的空稿按没录到处理，不建第 2 次、不转腾讯、不进注定失败的总结`, async (t) => {
   const w = fake(t, { words: [W("嗯。", 0.5, 0.8)] });
   const tencent = tencentOk(t);
-  invoker(t);
-  transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() }, AUDIO, 60);
+  const inv = invoker(t);
+  transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() }, AUDIO, sec);
   await main(stepEvent(RUN));
   assert.equal(w.row.stage, "empty");
   assert.equal(w.row.diar.step.attempt, 1);
   assert.equal(tencent.mock.callCount(), 0);
+  assert.equal(inv.ticks().length, 0);
 });
 
 test("兜底时腾讯提交抛错：记 failed 但 failedStage = transcribing；重试直接重提腾讯，不再提交阶跃、不重拼", async (t) => {

@@ -1051,7 +1051,7 @@ async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.Fallb
   diar = (await sendFallbackDm(doc._id)) ?? diar; // 只改 dm 字段，返回库里最新的 diar
   Object.assign(doc, { diar });
   if (failure) {
-    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到后台核对后点「重试」。课程编号 ${doc._id}`);
+    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到腾讯云录音识别控制台核对，再到后台这节课页面选「没收单，重新提交」或填原任务号。课程编号 ${doc._id}`);
     throw failure;
   }
   return { ...base, asrTaskId, diar };
@@ -1282,7 +1282,8 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
     seams: D.seamGaps(used.pieces, used.results).map((g, k) => ({ head: r2(g.head), tail: r2(g.tail), still: still.has(k + 1) })),
   };
   const patch: Partial<LessonDoc> = {
-    stage: L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
+    // ""：验收过了但整理后没有一个字（时间线说话不到 10 秒，否则验收不过）——不管录音多长都按没录到，不进注定失败的总结
+    stage: !transcript || L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
     diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
   };
   if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
@@ -1604,7 +1605,7 @@ function pendingLessons(now: number, limit: number, exclude?: string) {
     ? `and(stage.eq.queued,or(finalUploadAt.not.is.null,updatedAt.lte.${now - L.MISSING_GRACE_MS}))`
     : "stage.eq.queued";
   return pg<{ _id: string }>("GET", LESSONS,
-    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS}),and(stage.eq.transcribing,diar->step->>run.not.is.null,diar->>fallback.is.null))` +
+    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS},or(asrTaskId.not.is.null,diar->>tencentSubmit.is.null,diar->>tencentSubmit.neq.started)),and(stage.eq.transcribing,diar->step->>run.not.is.null,diar->>fallback.is.null))` +
       `&select=_id&order=updatedAt.asc&limit=${limit}${exclude ? `&_id=not.${eq(exclude)}` : ""}`,
     undefined, "return=representation", exclude ? AbortSignal.timeout(1200) : undefined);
 }
@@ -2122,11 +2123,22 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
   if (m && method === "POST" && m[2] === "/retry") {
     const [doc] = await pg<{ teacherOpenId: string }>("GET", LESSONS, `_id=${eq(m[1])}&select=teacherOpenId`);
     if (!doc || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
+    // 腾讯兜底提交结果不明（started、没有任务号）：普通重试不动它（可能已收单，再提交会重复扣费），只有超级管理员到腾讯云核对后明确选一种：
+    // resubmit = 确认没收单，下一步重提；数字 = 已收单，接回原任务号查结果。条件写入，重复点只生效一次
+    const tencent = jsonBody(event).tencent;
+    if (tencent !== undefined) {
+      if (admin.role !== "admin") return fail(403, "FORBIDDEN", "只有超级管理员可以核对腾讯提交");
+      const taskId = Number(tencent);
+      if (tencent !== "resubmit" && !(Number.isSafeInteger(taskId) && taskId > 0)) return fail(400, "BAD_BODY", "请填腾讯云录音识别的任务号（数字）");
+      const unsure = `_id=${eq(m[1])}&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`;
+      const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `${unsure}&select=diar`);
+      if (!row?.diar) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
+      const patch = tencent === "resubmit"
+        ? { diar: { ...row.diar, tencentSubmit: "failed" as const } }
+        : { diar: { ...row.diar, tencentSubmit: "ok" as const }, asrTaskId: taskId, stage: "transcribing" as const, attempts: 0 };
+      if (!(await pg("PATCH", LESSONS, `${unsure}&select=_id`, { ...patch, updatedAt: Date.now() })).length) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
+    }
     await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed`, { attempts: 0 }, "return=minimal");
-    // 腾讯提交结果不明、管理员核对过没收单：标成 failed，下一步重提腾讯（条件写入，重复点只生效一次）。
-    // 课可能停在 transcribing（待核对），也可能因提交抛错记成了 failed：两种都清
-    const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(m[1])}&select=diar&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`);
-    if (row?.diar) await pg("PATCH", LESSONS, `_id=${eq(m[1])}&diar->>tencentSubmit=eq.started`, { diar: { ...row.diar, tencentSubmit: "failed" } }, "return=minimal");
     // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
     if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);
     return json(200, { ok: true });
