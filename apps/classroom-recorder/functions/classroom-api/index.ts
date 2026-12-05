@@ -691,7 +691,8 @@ async function stepChat(messages: Array<{ role: string; content: string }>, json
     body: JSON.stringify({ model: "step-5", messages, temperature: 0.3, max_tokens: 32000, reasoning_effort: "low", ...(jsonMode ? { response_format: { type: "json_object" } } : {}) }),
     signal: AbortSignal.timeout(Math.max(1_000, Math.min(90_000, hardStop - 20_000 - Date.now()))),
   });
-  const body = (await response.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
+  // 读正文超时要原样抛出（回退闸据此判断是不是本次时间不够），只有正文不是 JSON 才当空
+  const body = (await response.json().catch((error) => { if (error?.name === "TimeoutError" || error?.name === "AbortError") throw error; return {}; })) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
   const choice = body.choices?.[0], content = choice?.message?.content?.trim();
   if (!response.ok || !content || choice?.finish_reason === "length") throw new Error(`step-5 调用失败：${response.status} ${choice?.finish_reason ?? ""} ${body.error?.message ?? ""}`);
   return content;
@@ -803,7 +804,7 @@ const metaOf = (doc: LessonDoc): L.PromptMeta => ({
 async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
   const ids = doc.sources ?? [];
   const rows = ids.length
-    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&teacherOpenId=${eq(doc.teacherOpenId)}&select=_id,student,course,teacherName,startAt,endAt,stage,finish,transcript,archive,gapMinutes,audioSec`)
+    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&teacherOpenId=${eq(doc.teacherOpenId)}&select=_id,student,course,teacherName,startAt,endAt,stage,finish,transcript,archive,gapMinutes,audioSec,updatedAt`)
     : [];
   if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done")) throw new Error("要合并的课有的已经删除或还没出报告，请重新选课程");
   rows.sort((a, b) => a.startAt - b.startAt);
@@ -812,7 +813,8 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
   await Promise.all(rows.filter((r) => (r.archive?.rules ?? 1) < L.ARCHIVE_RULES).map(async (row) => {
     const had = !!row.archive;
     row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
-    if (!had) await updateLesson(row._id, { archive: row.archive });
+    // 条件写：抽档案期间老师改了转写（updatedAt 变了）或别处已补上档案 → 不写，下次合并按新转写再抽
+    if (!had) await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}`, { archive: row.archive }, "return=minimal");
   }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
@@ -887,8 +889,10 @@ const ASR_CALLBACK_URL = "https://jsjy.asia/api/asr-callback";
 
 /** Storage 里的整段录音 → 腾讯云录音识别（6 小时签名链接），转完经官网中转回调 /asr/callback 接着出总结 */
 async function submitAsr(doc: LessonDoc, fileID: string) {
+  // 签名链接拿不到时腾讯还没收到请求：带错误码抛出，兜底路径按「明确拒单」可自动重提，不进人工核对
+  const url = await signedUrl(fileID, 6 * 3600).catch((error) => { throw Object.assign(new Error(`录音签名链接失败：${(error as Error).message}`), { code: "SignedUrlFailed" }); });
   const task = await asrApi().CreateRecTask({
-    EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: await signedUrl(fileID, 6 * 3600),
+    EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: url,
     SpeakerDiarization: 1, SpeakerNumber: 0, ResTextFormat: 2, ConvertNumMode: 1,
     CallbackUrl: `${ASR_CALLBACK_URL}?lesson=${encodeURIComponent(doc._id)}`,
   });
@@ -898,8 +902,10 @@ async function submitAsr(doc: LessonDoc, fileID: string) {
 
 // ---------- 本机分人 + 阶跃 Step Plan 转写（服务端开关 LOCAL_DIAR=1；方案见 data/local/step-plan/design.md §3–§4） ----------
 
-/** 服务端总开关；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开，用于发版后先小范围实测 */
-/** 本机分人开着：LOCAL_DIAR=1、老师在名单里（名单空 = 全部），且阶跃的调用方式配齐了（没配 = 当作关，走腾讯） */
+/**
+ * 本机分人开着：服务端总开关 LOCAL_DIAR=1；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开（发版后先小范围实测）；
+ * 且阶跃的调用方式配齐了（没配 = 当作关，走腾讯）
+ */
 const localDiarOn = (openId: string) => process.env.LOCAL_DIAR === "1" &&
   (process.env.STEP_DIRECT === "1" ? !!process.env.STEPFUN_API_KEY : !!(process.env.STEP_RELAY_URL && process.env.STEP_RELAY_SECRET)) &&
   (!process.env.LOCAL_DIAR_TEACHERS?.trim() || process.env.LOCAL_DIAR_TEACHERS.split(",").map((x) => x.trim()).includes(openId));
@@ -1124,8 +1130,18 @@ async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<
         await audio.body?.cancel();
         return { error: { status: 0, type: `storage_${audio.status}` } };
       }
-      const data = Buffer.from(await audio.arrayBuffer());
-      if (data.length !== p.end - p.start) return { error: { status: 0, type: "storage_short" } };
+      // 边读边数：超过请求的字节数立刻取消，不把多出来的读进内存
+      const want = p.end - p.start, chunks: Uint8Array[] = [], reader = audio.body!.getReader();
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.length;
+        if (got > want) { await reader.cancel(); return { error: { status: 0, type: "storage_long" } }; }
+        chunks.push(value);
+      }
+      if (got !== want) return { error: { status: 0, type: "storage_short" } };
+      const data = Buffer.concat(chunks);
       res = await fetch(STEP_SSE, { method: "POST", signal,
         headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream", "accept-encoding": "identity" },
         body: JSON.stringify({ audio: { data: data.toString("base64"), input: STEP_INPUT } }) });
@@ -1466,7 +1482,8 @@ async function processLesson(id: string, deadline: number) {
       const patch = await runStep(doc, step);
       if (!patch) break;
       await updateLesson(id, patch);
-      if (patch.transcript !== undefined) await afterTranscript(doc, patch);
+      // 复盘投递、删分块是附带的：出错只记日志，不能把已写好转写的课打成失败
+      if (patch.transcript !== undefined) await afterTranscript(doc, patch).catch((error) => console.error("转写入库后的收尾失败", id, error));
       doc = { ...doc, ...patch };
       if ((step.action === "direct" || step.action === "parts") && doc.stage === "transcribing") break; // 回调到达时再查转写结果
       if (doc.stage === "done") {

@@ -51,4 +51,7 @@ test("英文整块识别跨两人：少数方说了 ≥ 10 秒且占 ≥ 20% →
   const block = W([["We read the passage and then you tell me what it means in your own words okay.", 0, 120]]);
   assert.deepEqual(buildLines(block, [T(0, 60, "老师"), T(60, 120, "学生")]).map((l) => l.r), ["说话人1"]);
   assert.deepEqual(buildLines(block, [T(0, 112, "老师"), T(112, 120, "学生")]).map((l) => l.r), ["老师"]);
+  // 占比按双方实际说话算：80 / 20 正好 20%；150 秒块里老师 21 秒、学生 20 秒，其余静音
+  assert.deepEqual(buildLines(block, [T(0, 80, "老师"), T(80, 100, "学生")]).map((l) => l.r), ["说话人1"]);
+  assert.deepEqual(buildLines(W([["We read the passage and then you tell me what it means.", 0, 150]]), [T(10, 31, "老师"), T(100, 120, "学生")]).map((l) => l.r), ["说话人1"]);
 });

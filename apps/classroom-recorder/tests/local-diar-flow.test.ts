@@ -449,6 +449,19 @@ test("时间线没传上：finish 时直接转腾讯，不提交阶跃", async (
   assert.equal(w.row.diar.dm.status, "sent");
 });
 
+test("兜底时录音签名链接拿不到（腾讯还没收到请求）：记 failed 可自动重提，不进人工核对；私信照发", async (t) => {
+  const w = fake(t, { timeline: null, signFails: 1 });
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 5 } }));
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  await finishCall(gzipSync(encodeTimeline(short)));
+  assert.equal(tencent.mock.callCount(), 0);
+  assert.equal(w.row.diar.tencentSubmit, "failed");
+  assert.equal(w.row.diar.dm.status, "sent");
+  await tick();
+  assert.equal(tencent.mock.callCount(), 1, "重提成功");
+  assert.equal(w.row.diar.tencentSubmit, "ok");
+});
+
 test("兜底时腾讯提交连接中断（没有错误码，可能已收单）：留「待核对」，tick 不自动重提，管理员核对", async (t) => {
   const w = fake(t, { timeline: null });
   const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { throw new Error("socket hang up"); });

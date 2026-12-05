@@ -271,7 +271,7 @@ test("合并反馈：旧规则抽的档案（没有 rules）重抽一次、只�
   assert.equal(JSON.parse(re!.body!).archive.rules, L.ARCHIVE_RULES);
 });
 
-test("总结模型：step-5 因本次剩余时间被截短而超时 → 不关闸（不记 deepseek / mixed），交 tick 续跑", async (t) => {
+for (const how of ["连接超时", "读正文超时"]) test(`总结模型：step-5 因本次剩余时间被截短而超时（${how}）→ 不关闸（不记 deepseek / mixed），交 tick 续跑`, async (t) => {
   process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
   Object.assign(process.env, { TENCENTCLOUD_SECRETID: "id", TENCENTCLOUD_SECRETKEY: "k", TENCENTCLOUD_SESSIONTOKEN: "tok" });
   const events: any[] = [];
@@ -279,10 +279,15 @@ test("总结模型：step-5 因本次剩余时间被截短而超时 → 不关�
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const calls = fakeCloud(base);
   const inner = handler;
-  let timedOut = 0;
+  let timedOut = how === "连接超时" ? 0 : 1;
   // 抽档案用掉 140 秒（还剩约 140 秒，写总结仍用 step-5）；写总结那次被截到 hardStop − 20 s 超时
   handler = (url, method, body) => {
-    if (url.includes("step_plan/v1/chat") && !body!.includes("切成环节")) { timedOut++; t.mock.timers.tick(120_000); throw new DOMException("超时", "TimeoutError"); }
+    if (url.includes("step_plan/v1/chat") && !body!.includes("切成环节")) {
+      timedOut++; t.mock.timers.tick(120_000);
+      // 一半情况连接就超时，一半是 200 已到、读正文时超时（不能被当成空正文关闸）
+      if (timedOut % 2) throw new DOMException("超时", "TimeoutError");
+      return new Response(new ReadableStream({ start(c) { c.error(new DOMException("超时", "TimeoutError")); } }), { status: 200 });
+    }
     const r = inner(url, method, body);
     if (url.includes("step_plan/v1/chat")) t.mock.timers.tick(140_000);
     return r;
@@ -294,7 +299,7 @@ test("总结模型：step-5 因本次剩余时间被截短而超时 → 不关�
     for (const k of ["SUMMARY_MODEL", "TENCENTCLOUD_SECRETID", "TENCENTCLOUD_SECRETKEY", "TENCENTCLOUD_SESSIONTOKEN"]) delete process.env[k];
   }
   const p = patches(calls);
-  assert.equal(timedOut, 1, "写总结试了一次 step-5");
+  assert.equal(timedOut, how === "连接超时" ? 1 : 2, "写总结试了一次 step-5");
   assert.ok(!p.some((x) => x.summaryModel === "deepseek" || x.summaryModel === "mixed"), "不关闸");
   assert.ok(!p.some((x) => x.stage === "failed" || "attempts" in x));
   assert.deepEqual(events.filter((e) => e.action === "tick").map((e) => e.lessonId), ["recA"]);
