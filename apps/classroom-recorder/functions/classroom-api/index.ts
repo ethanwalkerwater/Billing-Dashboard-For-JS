@@ -771,7 +771,7 @@ async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = 
   } catch (error) {
     archive = L.parseArchive(await extract(`上次的输出不符合要求：${(error as Error).message}。`), transcript);
   }
-  return { ...archive, rules: L.ARCHIVE_RULES };
+  return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(transcript) };
 }
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
@@ -819,17 +819,18 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
     : [];
   if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done")) throw new Error("要合并的课有的已经删除或还没出报告，请重新选课程");
   rows.sort((a, b) => a.startAt - b.startAt);
-  // 没有档案、或档案是按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告）：并发重抽。
-  // 只有原来没档案的写回源课；旧档案重抽的只在本次合并里用，不动已发出的那节课报告（时长、学习占比按它的档案算）
-  await Promise.all(rows.filter((r) => (r.archive?.rules ?? 1) < L.ARCHIVE_RULES).map(async (row) => {
+  // 档案不能直接用就并发重抽：没有档案、按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告），
+  // 或出总结后老师改过转写（档案还是按旧转写抽的，删掉的误识别作业还在里面）。
+  // 只有原来没档案的写回源课；其余只在本次合并里用，不动已发出的那节课报告（时长、学习占比按它的档案算）
+  await Promise.all(rows.filter((r) => !L.archiveUsable(r.archive, r.transcript)).map(async (row) => {
     const had = !!row.archive;
     row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
-    // 条件写：抽档案期间老师改了转写（updatedAt 变了）或别处已补上档案 → 不写；本次重读，转写变了就按新转写再抽一次（只在本次用）
-    if (!had && !(await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}`, { archive: row.archive })).length) {
-      const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(row._id)}&select=transcript,archive`);
-      if ((fresh?.archive?.rules ?? 1) >= L.ARCHIVE_RULES) row.archive = fresh!.archive;
-      else if (fresh && fresh.transcript !== row.transcript) row.archive = L.applyPauses(await extractArchive(fresh.transcript ?? "", prompts), pausesOf(row));
-    }
+    // 写回是条件写（档案仍空、updatedAt 没变）。没写（原来有档案，或冲突）就重读一次：抽档案期间老师改了转写 → 按新转写再抽（只本次用）
+    const wrote = !had && (await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}&select=_id`, { archive: row.archive })).length > 0;
+    if (wrote) return;
+    const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(row._id)}&select=transcript,archive`);
+    if (fresh && L.archiveUsable(fresh.archive, fresh.transcript)) row.archive = fresh.archive;
+    else if (fresh && fresh.transcript !== row.transcript) row.archive = L.applyPauses(await extractArchive(fresh.transcript ?? "", prompts), pausesOf(row));
   }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
@@ -1259,7 +1260,7 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   const first = await stepRun(url, pieces, deadline);
   if ("error" in first) return stepFailed(doc, mine, first.error);
   let transcript = D.stepTranscript(timeline, audioSec, pieces, first);
-  if (!transcript) return stepFailed(doc, mine, { status: 0, type: "验收不过" });
+  if (transcript === null) return stepFailed(doc, mine, { status: 0, type: "验收不过" }); // "" = 验收过了、确实没人说话（下面按空录音处理）
   let used = { pieces, results: first, rerun: new Set<number>() };
   // 接缝切在说话上：时间够就按第一遍逐字的空档换切点、只重跑一侧；重跑出错或两道验收不过都用第一遍（已通过验收）
   const seams = D.seamsInSpeech(pieces, first);
@@ -1530,8 +1531,8 @@ async function processLesson(id: string, deadline: number) {
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
     if (later) await dispatchTick(id);
+    await flushStepQueue(id); // 本次新建或重投的阶跃识别：放锁之后才投（也在 finally 里：catch 里的 return 跳不过）
   }
-  await flushStepQueue(id); // 本次新建或重投的阶跃识别：放锁之后才投
 
 }
 
@@ -1836,7 +1837,7 @@ async function adminPeople(admin: AdminSession) {
 
 async function adminLesson(id: string, admin: AdminSession) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,stage,attempts,error,finish,diar,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
   const sourceLessons = doc.sources?.length
@@ -2122,8 +2123,9 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
     const [doc] = await pg<{ teacherOpenId: string }>("GET", LESSONS, `_id=${eq(m[1])}&select=teacherOpenId`);
     if (!doc || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
     await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed`, { attempts: 0 }, "return=minimal");
-    // 腾讯提交结果不明、管理员核对过没收单：标成 failed，下一步重提腾讯（条件写入，重复点只生效一次）
-    const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(m[1])}&select=diar&stage=eq.transcribing&asrTaskId=is.null&diar->>tencentSubmit=eq.started`);
+    // 腾讯提交结果不明、管理员核对过没收单：标成 failed，下一步重提腾讯（条件写入，重复点只生效一次）。
+    // 课可能停在 transcribing（待核对），也可能因提交抛错记成了 failed：两种都清
+    const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(m[1])}&select=diar&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`);
     if (row?.diar) await pg("PATCH", LESSONS, `_id=${eq(m[1])}&diar->>tencentSubmit=eq.started`, { diar: { ...row.diar, tencentSubmit: "failed" } }, "return=minimal");
     // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
     if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);

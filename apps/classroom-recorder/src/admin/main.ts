@@ -19,7 +19,9 @@ interface Row { _id: string; student: string; course: string; kind?: 'lesson' | 
 interface Detail extends Row {
   error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
   mins: number; gapMinutes?: number; fileName: string; audioUrl: string | null; audioDeletedAt?: number | null; reportUrl: string | null;
-  archive?: Archive | null; recStart: number;
+  archive?: Archive | null; recStart: number; updatedAt?: number; asrTaskId?: number | null;
+  /** 只用到腾讯兜底的提交状态：started 且没有任务号 = 提交结果不明，等管理员核对 */
+  diar?: { tencentSubmit?: string } | null;
   /** 合并反馈由哪几节合并 */
   sourceLessons?: Array<{ _id: string; startAt: number; endAt: number }>;
 }
@@ -300,8 +302,12 @@ async function showLesson(id: string) {
   const done = d.stage === 'done';
   if (!d.transcript && detailTab === 'transcript' && done) detailTab = 'summary';
   if (!done && detailTab !== 'transcript') detailTab = 'transcript';
+  // 腾讯兜底提交结果不明（写下 started 超过 2 分钟还没有任务号）：管理员到腾讯云核对没收单后点重新提交
+  const unsure = d.diar?.tencentSubmit === 'started' && !d.asrTaskId && (d.stage === 'transcribing' || d.stage === 'failed') && Date.now() - (d.updatedAt ?? 0) > 120_000;
   const pending =
-    d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
+    unsure ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
+        <span class="err">转腾讯识别时提交结果不明：先到腾讯云录音识别控制台确认这节课没有收单，再重新提交（已收单再提交会重复扣费）</span><button class="btn sm" id="retry">重新提交</button></div></div>`
+    : d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
         <span class="err">${esc(d.error || '处理失败')}</span><button class="btn sm" id="retry">重新处理</button></div></div>`
     : d.stage === 'recording' ? '<div class="card empty">正在上课录制，下课后自动转写</div>'
     : d.stage === 'empty' ? '<div class="card empty">录音不到 5 分钟、几乎没人说话，不算录制，没有生成总结</div>'

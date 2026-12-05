@@ -262,16 +262,25 @@ test("抽档案时请求出错（不是输出不合格）：不再用 step-5 重
 test("合并反馈：旧规则抽的档案（没有 rules）重抽一次、只在本次合并用（不改已发出的那节课）；没档案的抽完写回；新规则的不动", async () => {
   const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, ...extra });
   const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
-  let calls = fakeCloud(merged, { sources: [src("recX", { archive }), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES } })] });
+  const usable = { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(base.transcript) };
+  let calls = fakeCloud(merged, { sources: [src("recX", { archive }), src("recY", { archive: usable })] });
   await main({ action: "tick", lessonId: merged._id });
   assert.equal(ai(calls).filter((c) => c.body!.includes("切成环节")).length, 1, "只重抽旧档案那节");
   assert.ok(!calls.some((c) => c.method === "PATCH" && c.url.includes("_id=eq.recX")), "已发出的那节课档案不动");
   assert.ok(patches(calls).some((x) => x.stage === "done"));
   // 没档案的那节：抽完写回源课
-  calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES } })] });
+  calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: usable })] });
   await main({ action: "tick", lessonId: merged._id });
   const re = calls.find((c) => c.method === "PATCH" && c.url.includes("_id=eq.recX"));
   assert.equal(JSON.parse(re!.body!).archive.rules, L.ARCHIVE_RULES);
+  assert.equal(JSON.parse(re!.body!).archive.src, L.archiveSrc(base.transcript));
+  // 出总结后老师改过转写（档案指纹对不上）：按现在的转写重抽、只本次用，不写回
+  calls = fakeCloud(merged, { sources: [src("recX", { archive: usable, transcript: "[老师 00:00-00:05] 删掉误识别的作业之后的转写。" }), src("recY", { archive: usable })] });
+  await main({ action: "tick", lessonId: merged._id });
+  const extracts = ai(calls).filter((c) => c.body!.includes("切成环节"));
+  assert.equal(extracts.length, 1);
+  assert.ok(extracts[0].body!.includes("删掉误识别的作业"));
+  assert.ok(!calls.some((c) => c.method === "PATCH" && c.url.includes("_id=eq.recX")));
 });
 
 for (const how of ["连接超时", "读正文超时", "读正文中止"]) test(`总结模型：step-5 因本次剩余时间被截短而超时（${how}）→ 不关闸（不记 deepseek / mixed），交 tick 续跑`, async (t) => {
@@ -327,7 +336,7 @@ test("合并反馈补档冲突（抽档案期间老师改了转写）：不写�
   const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, updatedAt: 5, ...extra });
   const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
   const fixed = "[老师 00:00-00:05] 改过的转写，按新的来。";
-  const calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES } })], backfillConflict: { transcript: fixed, archive: null } });
+  const calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(base.transcript) } })], backfillConflict: { transcript: fixed, archive: null } });
   await main({ action: "tick", lessonId: merged._id });
   const extracts = ai(calls).filter((c) => c.body!.includes("切成环节"));
   assert.equal(extracts.length, 2, "旧转写抽一次，冲突后按新转写再抽一次");

@@ -78,6 +78,7 @@ function fake(t: any, opts: Partial<World> = {}): World {
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit = {}) => {
     const url = String(input), method = init.method ?? "GET";
     w.calls.push(`${method} ${url}`);
+    if (url.includes("/classroom_admin_sessions")) return Response.json([{ _id: sha256("tok"), openId: "ou_boss", name: "管理员", expiresAt: Date.now() + 60_000 }]);
     if (url.includes("/classroom_sessions")) return Response.json([{ _id: sha256("tok"), openId: "ou_me", name: "牛老师", scheduleName: "牛" }]);
     if (url.includes("/rdb/rest/classroom_lessons")) {
       const query = url.split("?")[1] ?? "";
@@ -88,6 +89,9 @@ function fake(t: any, opts: Partial<World> = {}): World {
         w.beforePatch?.(query, patch);
         if (!matches(w.row, query)) return Response.json([]);
         Object.assign(w.row, structuredClone(patch));
+      } else {
+        // 读也按条件求值；假库不认识的条件（or=…）照旧返回整行
+        try { if (!matches(w.row, query)) return Response.json([]); } catch { /* 不认识的条件 */ }
       }
       return Response.json([structuredClone(w.row)]);
     }
@@ -464,7 +468,9 @@ test("兜底时录音签名链接拿不到（腾讯还没收到请求）：记 f
 
 test("兜底时腾讯提交连接中断（没有错误码，可能已收单）：留「待核对」，tick 不自动重提，管理员核对", async (t) => {
   const w = fake(t, { timeline: null });
-  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { throw new Error("socket hang up"); });
+  let hangUp = true;
+  const tencent = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => { if (hangUp) throw new Error("socket hang up"); return { Data: { TaskId: 9 } }; });
+  t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", async () => ({ Data: { Status: 1 } }));
   t.mock.method(CommonClient.prototype, "request", async () => ({}));
   await finishCall(gzipSync(encodeTimeline(short)));
   assert.equal(w.row.diar.tencentSubmit, "started");
@@ -472,6 +478,28 @@ test("兜底时腾讯提交连接中断（没有错误码，可能已收单）�
   await main({ action: "tick", lessonId: "recA" });
   await main({ action: "tick", lessonId: "recA" });
   assert.equal(tencent.mock.callCount(), 1);
+  // 管理员核对没收单、点「重新提交」：不论课停在转写中还是记成了失败，都重提一次
+  for (const stage of ["transcribing", "failed"]) {
+    Object.assign(w.row, { stage, failedStage: "transcribing", asrTaskId: null, lockedUntil: 0, diar: { ...w.row.diar, tencentSubmit: "started" } });
+    hangUp = false;
+    const before = tencent.mock.callCount();
+    const res: any = await main({ httpMethod: "POST", path: "/classroom-api/admin/lessons/recA/retry", headers: { authorization: "Bearer tok" }, body: "{}" });
+    assert.equal(res.statusCode, 200);
+    if (w.row.diar.tencentSubmit !== "ok") await tick(); // 投给另一次调用时，由那次 tick 重提
+    assert.equal(tencent.mock.callCount(), before + 1, stage);
+    assert.equal(w.row.diar.tencentSubmit, "ok", stage);
+  }
+});
+
+test("短录音、几乎没人说话（只识别出「嗯」）：验收通过的空稿按空录音处理，不建第 2 次、不转腾讯", async (t) => {
+  const w = fake(t, { words: [W("嗯。", 0.5, 0.8)] });
+  const tencent = tencentOk(t);
+  invoker(t);
+  transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() }, AUDIO, 60);
+  await main(stepEvent(RUN));
+  assert.equal(w.row.stage, "empty");
+  assert.equal(w.row.diar.step.attempt, 1);
+  assert.equal(tencent.mock.callCount(), 0);
 });
 
 test("兜底时腾讯提交抛错：记 failed 但 failedStage = transcribing；重试直接重提腾讯，不再提交阶跃、不重拼", async (t) => {

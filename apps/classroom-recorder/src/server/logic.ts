@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { reminderText } from "../lesson-reminder";
 import type { DiarState } from "./local-diar";
 /**
@@ -143,11 +145,17 @@ export interface ArchivePart { lessonId: string; start: number; end: number; clo
 /** 课堂时间档案：整节课从第一个环节到最后一个环节首尾相接；时间为录音里的秒。含闲聊，只在后台看 */
 /** 抽档案规则的版本：2 = 请学生帮忙、私事、报酬不进作业和课后约定（1166865）。合并反馈复用旧课档案时，低于它的重抽 */
 export const ARCHIVE_RULES = 2;
+export const archiveSrc = (transcript: string) => createHash("sha256").update(transcript).digest("hex").slice(0, 16);
+/** 档案能直接复用：按当前规则抽的，且抽档案用的就是现在这份转写 */
+export const archiveUsable = (a: Archive | null | undefined, transcript: string | null | undefined) =>
+  !!a && (a.rules ?? 1) >= ARCHIVE_RULES && a.src === archiveSrc(transcript ?? "");
 export interface Archive {
   /** 合并反馈才有 */
   parts?: ArchivePart[];
   /** 抽档案时的规则版本（ARCHIVE_RULES）；旧档案没有，按 1 */
   rules?: number;
+  /** 抽档案用的转写的指纹（archiveSrc）：老师之后改过转写就对不上 */
+  src?: string;
   segments: Segment[];
   moments: Array<{ time: number; type: string; text: string }>;
   facts: Array<{ time: number; type: string; text: string }>;
