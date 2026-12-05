@@ -50,7 +50,7 @@ function fakeCloud(o: { me?: string; style?: Record<string, unknown> | null; pat
       if (method === "POST") return ok(o.insertStatus ? { code: o.insertCode ?? (o.insertStatus === 409 ? "23505" : "XX000"), message: "x", details: "23505" } : null, o.insertStatus ?? 201);
     }
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok(o.lesson ? [o.lesson] : []);
-    if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") return ok(null, 204);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") return url.includes("lockedUntil=lt.") ? ok(o.lesson && !(Number(o.lesson.lockedUntil) > Date.now()) ? [o.lesson] : []) : ok(null, 204);
     if (url.includes("/rdb/rest/classroom_segments")) return ok([]);
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   }) as typeof fetch;
@@ -133,11 +133,16 @@ test("重建：试跑的新提示词（override）也叠上这位老师的风格
 
 test("改转写：写总结前失败的课（有档案没总结）清掉档案，重试按新转写重抽；已有总结的不动档案", async () => {
   const base = { _id: "merged-0123456789abcdef", kind: "merged", teacherOpenId: TEACHER, teacherName: "唐老师", stage: "failed", transcript: "旧", archive };
-  const lessonPatch = (calls: Call[]) => JSON.parse(calls.find((c) => c.method === "PATCH" && c.url.includes("classroom_lessons"))!.body!);
+  const lessonPatch = (calls: Call[]) => JSON.parse(calls.find((c) => c.method === "PATCH" && c.url.includes("classroom_lessons") && !c.body!.includes("lockedUntil"))!.body!);
   let { calls } = fakeCloud({ lesson: base });
   assert.equal((await call("PUT", `/admin/lessons/${base._id}/transcript`, { transcript: "新", base: sha256("旧") })).status, 200);
   assert.equal(lessonPatch(calls).archive, null);
   ({ calls } = fakeCloud({ lesson: { ...base, summary: "已发的总结" } }));
   assert.equal((await call("PUT", `/admin/lessons/${base._id}/transcript`, { transcript: "新", base: sha256("旧") })).status, 200);
   assert.ok(!("archive" in lessonPatch(calls)));
+  // 正在出总结（租约被占）：不改，返回 BUSY，库里一个字段都不写
+  ({ calls } = fakeCloud({ lesson: { ...base, lockedUntil: Date.now() + 60_000 } }));
+  const busy = await call("PUT", `/admin/lessons/${base._id}/transcript`, { transcript: "新", base: sha256("旧") });
+  assert.deepEqual([busy.status, busy.body.error], [409, "BUSY"]);
+  assert.ok(!calls.some((c) => c.method === "PATCH" && !c.body!.includes("lockedUntil")));
 });

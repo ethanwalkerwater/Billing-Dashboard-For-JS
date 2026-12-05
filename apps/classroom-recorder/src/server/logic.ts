@@ -141,9 +141,13 @@ export interface Segment { start: number; end: number; kind: Kind; title: string
  */
 export interface ArchivePart { lessonId: string; start: number; end: number; clock0: number; plan: number }
 /** 课堂时间档案：整节课从第一个环节到最后一个环节首尾相接；时间为录音里的秒。含闲聊，只在后台看 */
+/** 抽档案规则的版本：2 = 请学生帮忙、私事、报酬不进作业和课后约定（1166865）。合并反馈复用旧课档案时，低于它的重抽 */
+export const ARCHIVE_RULES = 2;
 export interface Archive {
   /** 合并反馈才有 */
   parts?: ArchivePart[];
+  /** 抽档案时的规则版本（ARCHIVE_RULES）；旧档案没有，按 1 */
+  rules?: number;
   segments: Segment[];
   moments: Array<{ time: number; type: string; text: string }>;
   facts: Array<{ time: number; type: string; text: string }>;

@@ -750,11 +750,14 @@ async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = 
   const chunks = L.chunkTranscript(transcript, L.ARCHIVE_CHARS);
   // ponytail: 输出上限 8000 token 够 3 小时内的课（实测 2 小时约 5000）；更长的课被截断会走重试再失败，到时把切段阈值调小
   const extract = (retry = "") => Promise.all(chunks.map((chunk) => c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
+  const raw = await extract(); // 请求出错直接抛给调用方（回退闸），不在这里重发
+  let archive: L.Archive;
   try {
-    return L.parseArchive(await extract(), transcript);
+    archive = L.parseArchive(raw, transcript);
   } catch (error) {
-    return L.parseArchive(await extract(`上次的输出不符合要求：${(error as Error).message}。`), transcript);
+    archive = L.parseArchive(await extract(`上次的输出不符合要求：${(error as Error).message}。`), transcript);
   }
+  return { ...archive, rules: L.ARCHIVE_RULES };
 }
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
@@ -802,11 +805,11 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
     : [];
   if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done")) throw new Error("要合并的课有的已经删除或还没出报告，请重新选课程");
   rows.sort((a, b) => a.startAt - b.startAt);
-  for (const row of rows) {
-    if (row.archive) continue;
+  // 没有档案、或档案是按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告）：并发重抽
+  await Promise.all(rows.filter((r) => (r.archive?.rules ?? 1) < L.ARCHIVE_RULES).map(async (row) => {
     row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
     await updateLesson(row._id, { archive: row.archive });
-  }
+  }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
   const parts = archive.parts!;
@@ -1109,8 +1112,13 @@ async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<
     let res: Response;
     if (process.env.STEP_DIRECT === "1") {
       const audio = await fetch(url, { headers: { range: `bytes=${p.start}-${p.end - 1}` }, signal });
+      // 先核对存储按范围回了 206，再读正文：存储忽略 Range 会回整个文件，不能读进内存
+      if (audio.status !== 206 || audio.headers.get("content-range")?.match(/^bytes (\d+)-(\d+)\//)?.slice(1).map(Number).join("-") !== `${p.start}-${p.end - 1}`) {
+        await audio.body?.cancel();
+        return { error: { status: 0, type: `storage_${audio.status}` } };
+      }
       const data = Buffer.from(await audio.arrayBuffer());
-      if (audio.status !== 206 || data.length !== p.end - p.start) return { error: { status: 0, type: `storage_${audio.status}` } };
+      if (data.length !== p.end - p.start) return { error: { status: 0, type: "storage_short" } };
       res = await fetch(STEP_SSE, { method: "POST", signal,
         headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream" },
         body: JSON.stringify({ audio: { data: data.toString("base64"), input: STEP_INPUT } }) });
@@ -1144,11 +1152,17 @@ async function stepRun(url: string, pieces: D.Piece[], deadline: number): Promis
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - Date.now()));
   let first: D.StepError | null = null;
+  // 直连时每段的字节、base64、请求体都在本函数内存里（一段约 50 MB），256 MB 的函数最多同时 2 段；经转发不占内存，全部并发
+  const width = process.env.STEP_DIRECT === "1" ? 2 : pieces.length;
+  const out: (PieceResult | { error: D.StepError })[] = [];
+  let next = 0;
   try {
-    const out = await Promise.all(pieces.map(async (p) => {
-      const r = await stepPiece(url, p, abort.signal);
-      if ("error" in r) { first ??= r.error; abort.abort(); }
-      return r;
+    await Promise.all(Array.from({ length: Math.min(width, pieces.length) }, async () => {
+      while (next < pieces.length && !first) {
+        const i = next++;
+        const r = (out[i] = await stepPiece(url, pieces[i], abort.signal));
+        if ("error" in r) { first ??= r.error; abort.abort(); }
+      }
     }));
     return first ? { error: first } : (out as PieceResult[]);
   } finally {
@@ -1809,11 +1823,19 @@ async function saveTranscript(event: HttpEvent, id: string, admin: AdminSession)
   const doc = await getRow<LessonDoc>(LESSONS, id);
   if (!doc?.transcript || !canSee(admin, doc)) return fail(404, "LESSON_NOT_FOUND", "这节课还没有转写");
   if (body.base !== sha256(doc.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
-  const patch: Partial<LessonDoc> = { transcript };
-  if (doc.rawTranscript == null) patch.rawTranscript = doc.transcript;
-  if (doc.archive && !doc.summary) patch.archive = null; // 写总结前失败的课：档案按旧转写抽的，重试时要重抽
-  if (doc.kind === "meeting" && doc.report && "speakers" in doc.report) patch.report = { ...doc.report, speakers: L.meetingSpeakers(transcript) };
-  await updateLesson(id, patch);
+  // 和出总结互斥：取课程租约，取不到就是正在生成（否则旧转写抽出的档案、总结会在改完之后写回）
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return fail(409, "BUSY", "这节课正在生成总结，请过一两分钟再改");
+  try {
+    const [cur] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}`);
+    if (!cur?.transcript || body.base !== sha256(cur.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
+    const patch: Partial<LessonDoc> = { transcript };
+    if (cur.rawTranscript == null) patch.rawTranscript = cur.transcript;
+    if (cur.archive && !cur.summary) patch.archive = null; // 写总结前失败的课：档案按旧转写抽的，重试时要重抽
+    if (cur.kind === "meeting" && cur.report && "speakers" in cur.report) patch.report = { ...cur.report, speakers: L.meetingSpeakers(transcript) };
+    await updateLesson(id, patch);
+  } finally {
+    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+  }
   if (doc.kind !== "meeting" && doc.kind !== "merged") await sendReview(id);
   return json(200, { ok: true });
 }

@@ -304,6 +304,13 @@ test("换切点：按第一遍逐字里的真空档换，只重跑一侧；找�
   // 粗字（3 秒）定下的最晚结束后夹一个重叠短字再空 1.5 秒：左边界是粗字的结束，时间不可信，不能切在这里
   const afterCoarse = [...talk(1000, 1030), { text: "粗", start: 1030, end: 1033 }, { text: "字", start: 1031, end: 1031.2 }, ...talk(1034.5, 2000)];
   assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: afterCoarse }, R[2]], [1]), null);
+  // 一次最多重跑 2 段：4 条接缝都能换时，只换前面能换的，其余照用第一遍
+  {
+    const P5 = [0, 1, 2, 3, 4].map((i) => piece(i * 1000, (i + 1) * 1000));
+    const R5 = [0, 1, 2, 3, 4].map((i) => ({ words: talk(i * 1000, (i + 1) * 1000, [[i * 1000 + 30, i * 1000 + 31.5]]) }));
+    const capped = reseam(P5, R5, [1, 2, 3, 4])!;
+    assert.equal(capped.results.filter((r) => !r).length, 2);
+  }
   // 找不到空档 / 英文粗逐字 / 延长后超上限 → 照用
   assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: talk(1000, 2000) }, R[2]], [1]), null);
   assert.equal(reseam(P, [{ words: [{ text: "x", start: 900, end: 990 }] }, { words: [{ text: "y", start: 1000, end: 1080 }, { text: "z", start: 1090, end: 1170 }] }, R[2]], [1]), null);

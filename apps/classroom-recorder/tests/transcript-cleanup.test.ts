@@ -46,3 +46,9 @@ test("跨角色边界不在词中间切：程咬金整体归一个人", () => {
 test("空时间线报错，由调用方转腾讯兜底", () => {
   assert.throws(() => buildLines(W([["你", 0, 1]]), []), /时间线为空/);
 });
+
+test("英文整块识别跨两人：少数方说了 ≥ 10 秒且占 ≥ 20% → 记作没判断出的说话人，不归给多数方；少数方很少照常归", () => {
+  const block = W([["We read the passage and then you tell me what it means in your own words okay.", 0, 120]]);
+  assert.deepEqual(buildLines(block, [T(0, 60, "老师"), T(60, 120, "学生")]).map((l) => l.r), ["说话人1"]);
+  assert.deepEqual(buildLines(block, [T(0, 112, "老师"), T(112, 120, "学生")]).map((l) => l.r), ["老师"]);
+});

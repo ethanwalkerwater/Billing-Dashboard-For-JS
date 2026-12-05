@@ -34,7 +34,7 @@ const base = {
 let handler: (url: string, method: string, body?: string) => Response | Promise<Response> = () => { throw new Error("没装假云"); };
 globalThis.fetch = (async (input: string, init: RequestInit = {}) => handler(decodeURIComponent(String(input)), init.method ?? "GET", typeof init.body === "string" ? init.body : undefined)) as typeof fetch;
 
-function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown>; stepFails?: (text: string) => boolean } = {}) {
+function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown>; stepFails?: (text: string) => boolean; sources?: Record<string, unknown>[] } = {}) {
   const calls: Call[] = [];
   const ok = (b: unknown, status = 200) => new Response(b === null ? null : JSON.stringify(b), { status });
   handler = (url0, method, body) => {
@@ -57,6 +57,7 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     // 用老师自己的写法（不套标准版式的段名校验），测的是流水线顺序，不是总结格式
     if (url.includes("/rdb/rest/classroom_teacher_styles")) return ok([{ teacherOpenId: TEACHER, teacherName: "唐老师", parent: "写成一封信", updatedAt: 100, updatedBy: "唐老师" }]);
     if (url.includes("/rdb/rest/classroom_prompts") || url.includes("/rdb/rest/classroom_segments")) return ok([]);
+    if (url.includes("/rdb/rest/classroom_lessons") && method === "GET" && url.includes("_id=in.")) return ok(o.sources ?? []);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
       if (url.includes("notify=is.null")) return ok(o.raceNotify ? [] : [{ _id: lesson._id }]); // raceNotify：另一个兜底先写成了
@@ -243,4 +244,26 @@ test("总结模型：剩余时间不够（< 40 s）不发请求、不算失败�
   assert.ok(!p.some((x) => x.summary || x.stage === "failed" || "attempts" in x), "没写总结、不算失败");
   assert.ok(!ai(calls).some((c) => !c.body!.includes("切成环节")), "时间不够不再发请求");
   assert.deepEqual(events.filter((e) => e.action === "tick").map((e) => e.lessonId), ["recA"]);
+});
+
+test("抽档案时请求出错（不是输出不合格）：不再用 step-5 重发，直接交回退闸改 DeepSeek", async () => {
+  process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
+  const calls = fakeCloud(base, { stepFails: (text) => text.includes("切成环节") });
+  await main({ action: "tick", lessonId: "recA" });
+  delete process.env.SUMMARY_MODEL;
+  const archiveCalls = ai(calls).filter((c) => c.body!.includes("切成环节"));
+  assert.deepEqual(archiveCalls.map((c) => (isStep(c) ? "step" : "ds")), ["step", "ds"]);
+  assert.ok(patches(calls).some((x) => x.stage === "done"));
+});
+
+test("合并反馈：旧规则抽的档案（没有 rules）重抽一次再用，新规则的不动", async () => {
+  const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, ...extra });
+  const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
+  const calls = fakeCloud(merged, { sources: [src("recX", { archive }), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES } })] });
+  await main({ action: "tick", lessonId: merged._id });
+  const archiveCalls = ai(calls).filter((c) => c.body!.includes("切成环节"));
+  assert.equal(archiveCalls.length, 1, "只重抽旧档案那节");
+  const re = calls.find((c) => c.method === "PATCH" && c.url.includes("_id=eq.recX"));
+  assert.equal(JSON.parse(re!.body!).archive.rules, L.ARCHIVE_RULES);
+  assert.ok(patches(calls).some((x) => x.stage === "done"));
 });

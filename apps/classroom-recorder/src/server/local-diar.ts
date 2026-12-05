@@ -275,7 +275,7 @@ const PIECE_ROOM = 4 * 60; // 每段最长 = target + 4 分钟
 const SEARCH = 3 * 60; // 切点在等分点前后 3 分钟内找
 const SAFE = 0.3; // 切点离两边说话至少 0.3 秒（任意帧切开，新段开头最多 72 ms 解不全；时间线和录音还差约 0.1 秒）
 const MIN_PAUSE = 0.7; // 空档 ≥ 0.7 秒才算停顿（切在正中、取整到帧后离两边仍 ≥ 0.3 秒）
-const RESEAM_NEAR = 10, RESEAM_FAR = 120; // 换切点：离原切点 10–120 秒内找阶跃逐字里的真空档（离原切点 ≥ 10 秒，留下的那一侧在新切点处有足够的上下文）
+const RESEAM_NEAR = 10, RESEAM_FAR = 120, RESEAM_MAX = 2; // 换切点：离原切点 10–120 秒内找阶跃逐字里的真空档（离原切点 ≥ 10 秒，留下的那一侧在新切点处有足够的上下文）
 /** 切点类型：silence = 八轨全静（≥30 s）里；pause = 说话之间 ≥ 0.7 s 的空档；turn = 某人说完处（空档不够）；even = 等分点（窗口里一直有人说话）；word = 接缝核对后按阶跃逐字的空档换的 */
 export type CutKind = "start" | "silence" | "pause" | "turn" | "even" | "word";
 export type Piece = { start: number; end: number; offset: number; sec: number; cut: CutKind; quiet: number }; // 字节 [start, end)；offset = 本段起点（秒）；cut/quiet = 本段开头切点的类型和空档秒数
@@ -359,7 +359,7 @@ export function reseam(pieces: Piece[], results: { words: Word[] }[], seams: num
   let changed = false;
   for (const k of seams) {
     const A = P[k - 1], B = P[k], ra = R[k - 1], rb = R[k];
-    if (!ra || !rb) continue;
+    if (!ra || !rb || R.filter((r) => !r).length >= RESEAM_MAX) continue; // 一次换切点最多重跑 2 段（额度和时间都按这个估），其余接缝照用第一遍
     const c = B.offset, endB = B.offset + B.sec;
     let best: { at: number; gap: number; inB: boolean } | null = null;
     for (const [ws, inB] of [[rb.words, true], [ra.words, false]] as const) {
