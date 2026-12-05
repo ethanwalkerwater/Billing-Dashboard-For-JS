@@ -215,7 +215,7 @@ const LEASE_MS = 6 * 60_000; // > 函数超时 300 s，进程被杀后 6 分钟�
 
 export interface HttpEvent {
   httpMethod?: string; path?: string; headers?: Record<string, string>; queryStringParameters?: Record<string, string>;
-  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; window?: number; taskId?: string; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
+  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; run?: string; delay?: number; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
 }
 
 
@@ -889,24 +889,15 @@ async function submitAsr(doc: LessonDoc, fileID: string) {
   return { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: task.Data.TaskId };
 }
 
-// ---------- 本机分人 + 阶跃转写（内测；服务端开关 LOCAL_DIAR=1，方案见 data/local/asr-diar/work/council-size-ram.md） ----------
+// ---------- 本机分人 + 阶跃 Step Plan 转写（服务端开关 LOCAL_DIAR=1；方案见 data/local/step-plan/design.md §3–§4） ----------
 
 /** 服务端总开关；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开，用于发版后先小范围实测 */
 const localDiarOn = (openId: string) => process.env.LOCAL_DIAR === "1" &&
   (!process.env.LOCAL_DIAR_TEACHERS?.trim() || process.env.LOCAL_DIAR_TEACHERS.split(",").map((x) => x.trim()).includes(openId));
-const STEP_API = "https://api.stepfun.com/v1/audio/asr/file";
+const STEP_SSE = "https://api.stepfun.com/step_plan/v1/audio/asr/sse";
+const STEP_INPUT = { transcription: { language: "auto", model: "stepaudio-2.5-asr", enable_itn: true, enable_timestamp: true }, format: { type: "mp3" } };
 /** 时间线对象：放在这节课的目录里，跟录音一起过期清理；按录音版本区分 */
 const diarObject = (id: string, sha: string) => `${id}/diar-${sha.slice(0, 16)}.bin`;
-
-async function stepCall(path: "submit" | "query", body: unknown, until = hardStop): Promise<any> {
-  const response = await fetch(`${STEP_API}/${path}`, {
-    method: "POST", headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json" },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(Math.max(1_000, Math.min(20_000, until - Date.now()))),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data || typeof data !== "object") throw new Error(`阶跃 ${path} ${response.status}：${JSON.stringify(data).slice(0, 200)}`);
-  return data;
-}
 
 async function getObjectBytes(name: string, maxBytes: number): Promise<Buffer | null> {
   const response = await fetch(`${STORAGE()}/object/authenticated/${BUCKET}/${name}`, { headers: storageAuth() });
@@ -990,19 +981,26 @@ async function sendPendingFallbackDms() {
  * 转腾讯兜底：先把原因、待发私信、「腾讯提交中」和录音对象写库，再提交腾讯（可能已收单却没拿到任务号时不自动重提，见 D.stepAction）。
  * 阶段保持 transcribing：不回 queued、不重拼、不重发缺块提醒、不计重试次数。
  */
-async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.FallbackReason, extra: Partial<LessonDoc> = {}): Promise<Partial<LessonDoc>> {
+async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.FallbackReason, extra: Partial<LessonDoc> = {}): Promise<Partial<LessonDoc> | null> {
   const now = Date.now();
   let diar: D.DiarState = { ...(doc.diar ?? { mode: "local" }) };
-  if (!diar.fallback) {
-    const week = await weekCounts(now).catch(() => ({ fallback: 0, local: 0 }));
-    const text = D.fallbackText({ teacher: doc.teacherName, course: doc.course, student: doc.student, monthDay: L.shMonthDay(doc.startAt), reason, weekFallback: week.fallback + 1, weekLocal: week.local, id: doc._id });
-    const to = adminOpenIds()[0] ?? "";
-    diar = { ...diar, fallback: { reason, at: now }, dm: { uuid: `cls-fb-${doc._id}-${randomBytes(4).toString("hex")}`, text, to, status: "pending", firstAt: now } };
+  const first = !diar.fallback;
+  if (first) {
+    diar = { ...diar, fallback: { reason, at: now } };
+    // 服务端开关关掉后转的课是有意为之，不发私信
+    if (reason !== "服务端已关") {
+      const week = await weekCounts(now).catch(() => ({ fallback: 0, local: 0 }));
+      const text = D.fallbackText({ teacher: doc.teacherName, course: doc.course, student: doc.student, monthDay: L.shMonthDay(doc.startAt), reason, weekFallback: week.fallback + 1, weekLocal: week.local, id: doc._id });
+      diar.dm = { uuid: `cls-fb-${doc._id}-${randomBytes(4).toString("hex")}`, text, to: adminOpenIds()[0] ?? "", status: "pending", firstAt: now };
+    }
   }
   diar = { ...diar, tencentSubmit: "started" };
-  // 已经兜底过（fallback 不为空）的课沿用原来的原因和私信；这里整体写回（持有租约时只有本实例在写）
+  // 条件写，写不到 = 别处已兜底 / 已重提 / 阶跃已出结果，本次不提交腾讯。
+  // 首次：阶段和本次读到的一致、还没兜底；从阶跃路径来时还要 run 一致。已兜底后重提：只认明确拒单（failed）、还没有任务号的
+  const run = doc.diar?.step?.run;
+  const cond = first ? `stage=${eq(doc.stage)}&diar->>fallback=is.null${run ? `&diar->step->>run=${eq(run)}` : ""}` : "asrTaskId=is.null&diar->>tencentSubmit=eq.failed";
   const base = { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: null, ...extra };
-  await updateLesson(doc._id, { ...base, diar });
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(doc._id)}&${cond}`, { ...base, diar, updatedAt: now })).length) return null;
   // processLesson 失败时按 doc.stage 记 failedStage：同步成 transcribing，重试直接重提腾讯，不回 queued 重拼
   Object.assign(doc, base, { diar });
   // 先发私信再提交腾讯：腾讯提交出问题也不耽误用户知道
@@ -1027,147 +1025,223 @@ async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.Fallb
 }
 
 /**
- * 录音就绪后的转写提交：本机分人课交给阶跃（签名链接，阶跃自己拉音频），其余照旧腾讯。
- * 提交前先写库（录音对象、时长、「阶跃提交中」），拿到任务号后马上落库；之后由 stepPoll 专门查询。
+ * 录音就绪后的转写提交：本机分人课新建一次阶跃识别尝试（run），放锁后投递 stepAsr 事件去识别；其余照旧腾讯。
+ * 投递在 processLesson 放锁之后做（stepQueue），这里只写库。
  */
-async function submitAudio(doc: LessonDoc, fileID: string, bytes: number, extra: { audioSec: number; gapMinutes: number }, usedParts: number[] | null): Promise<Partial<LessonDoc>> {
+async function submitAudio(doc: LessonDoc, fileID: string, bytes: number, extra: { audioSec: number; gapMinutes: number }, usedParts: number[] | null): Promise<Partial<LessonDoc> | null> {
   const diar = doc.diar;
   if (diar?.mode !== "local") return { ...(await submitAsr(doc, fileID)), ...extra };
   if (!doc.finish) return fallbackToTencent(doc, fileID, "未收到录音收尾信息", extra);
   if (diar.modelReady === false) return fallbackToTencent(doc, fileID, "模型包没下好", extra);
-  if (bytes >= D.STEP_MAX_BYTES) return fallbackToTencent(doc, fileID, "录音超过 100 MB", extra);
+  if (extra.audioSec > D.STEP_MAX_SEC) return fallbackToTencent(doc, fileID, "录音超过 4 小时", extra);
   // 直接改 doc（processLesson 持有同一个对象）：失败时按 doc.stage 记 failedStage
   const withAudio = Object.assign(doc, { diar: { ...diar, audioBytes: bytes, usedParts } });
   const timeline = await loadTimeline(withAudio).catch((error) => { console.error("读取时间线失败", doc._id, error); return "时间线没传上" as const; });
   if (typeof timeline === "string") return fallbackToTencent(withAudio, fileID, timeline, extra);
-  const started = { ...withAudio.diar!, step: { submit: "started" as const, polls: 0 } };
-  await updateLesson(doc._id, { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: started });
-  // 之后任何一步抛错，processLesson 都按 transcribing 记 failedStage：重试走 poll（「阶跃提交结果未知」兜底），不回 queued 重拼、不重提阶跃
-  Object.assign(doc, { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: started });
-  let taskId: string;
+  if (!D.stepPieces(timeline, bytes)) return fallbackToTencent(withAudio, fileID, "录音切段失败", extra);
+  const step: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 1, startedAt: Date.now() };
+  const patch = { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: null, ...extra, diar: { ...withAudio.diar!, step } };
+  await updateLesson(doc._id, patch);
+  // 之后任何一步抛错，processLesson 都按 transcribing 记 failedStage：重试走看门狗，不回 queued 重拼
+  Object.assign(doc, patch);
+  stepQueue.set(doc._id, { run: step.run, delay: 0 });
+  return patch;
+}
+
+// ---------- 阶跃识别：投递、认领、识别、写结果（三处条件写见 design §4） ----------
+
+/** 本次调用里新建或重投的识别尝试：持租约时记下，放锁后由 flushStepQueue 投递（delay = 事件里先睡几秒） */
+const stepQueue = new Map<string, { run: string; delay: number }>();
+/** 这次尝试还有效：阶段仍是转写中、没兜底、run 没换 */
+const stepCond = (id: string, run: string) => `_id=${eq(id)}&stage=eq.transcribing&diar->>fallback=is.null&diar->step->>run=${eq(run)}`;
+const invokeCreds = () => !!(process.env.TENCENTCLOUD_SECRETID && process.env.TENCENTCLOUD_SECRETKEY && process.env.TENCENTCLOUD_SESSIONTOKEN);
+
+/** 异步调用本函数一次。ok = 已投出；failed = 明确没投出（没运行角色凭据、接口返回错误码）；unknown = 超时等，事件可能已投出 */
+async function invokeSelf(context: Record<string, unknown>): Promise<"ok" | "failed" | "unknown"> {
+  if (!invokeCreds()) return "failed";
   try {
-    const data = await stepCall("submit", { audio: { format: "mp3", url: await signedUrl(fileID, 6 * 3600) }, request: { model_name: "stepaudio-2.5-asr", show_utterances: true, enable_speaker_info: false } });
-    taskId = String(data.task_id ?? "");
-    if (!taskId) throw new Error("阶跃没有返回任务号");
+    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai",
+      credential: { secretId: process.env.TENCENTCLOUD_SECRETID!, secretKey: process.env.TENCENTCLOUD_SECRETKEY!, token: process.env.TENCENTCLOUD_SESSIONTOKEN! }, profile: { httpProfile: { reqTimeout: 2 } } });
+    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify(context) });
+    return "ok";
   } catch (error) {
-    console.error("阶跃提交失败", doc._id, error instanceof Error ? error.message : error);
-    return fallbackToTencent(Object.assign(withAudio, { diar: started }), fileID, "阶跃提交结果未知", extra);
-  }
-  const diarOk = { ...started, step: { submit: "ok" as const, taskId, submittedAt: Date.now(), polls: 0 } };
-  await updateLesson(doc._id, { diar: diarOk });
-  Object.assign(doc, { diar: diarOk });
-  return { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: diarOk };
-}
-
-/** 阶跃成功结果 → 转写；不可用转腾讯 */
-async function consumeStep(doc: LessonDoc, result: D.StepResult): Promise<Partial<LessonDoc>> {
-  const timeline = await loadTimeline(doc);
-  if (typeof timeline === "string") return fallbackToTencent(doc, doc.mergedFileId!, timeline);
-  const transcript = D.localTranscript(result, timeline, doc.audioSec ?? 0);
-  if (transcript === null) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃结果不可用");
-  const diar = { ...doc.diar!, naming: String(timeline.header.naming ?? "") || null };
-  if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript, diar };
-  return { stage: "summarizing", transcript, diar };
-}
-
-/** 查一次阶跃（通用路径：ride、定时器、tick、重试都只查一次）。null = 还在跑 */
-async function stepQueryOnce(doc: LessonDoc, until = hardStop): Promise<Partial<LessonDoc> | null> {
-  const diar = doc.diar!;
-  const expired = D.stepExpired(diar, Date.now());
-  let data: any;
-  try {
-    data = await stepCall("query", { task_id: diar.step!.taskId }, until);
-  } catch (error) {
-    if (expired) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃查询失败");
-    await updateLesson(doc._id, { diar: { ...diar, step: { ...diar.step!, queryErrorAt: Date.now() } } });
-    console.warn("阶跃查询暂时出错", doc._id, error instanceof Error ? error.message : error);
-    return null;
-  }
-  const status = D.stepStatus(data);
-  if (status === "failed") return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
-  if (status === "pending") return expired ? fallbackToTencent(doc, doc.mergedFileId!, "阶跃 2 小时未完成") : null;
-  return consumeStep(doc, data as D.StepResult);
-}
-
-function stepPollSignature(id: string, issuedAt: number, window: number, taskId: string) {
-  return createHmac("sha256", requireEnv("CLOUDBASE_API_KEY")).update(`classroom-step/2/${issuedAt}/${id}/${window}/${taskId}`).digest("hex");
-}
-
-/** 投递一次专门的阶跃查询（第 window 个 170 秒窗口，最多 4 个）。拿不到运行角色凭据就交给顺带推进和定时器 */
-async function dispatchStepPoll(id: string, window: number, taskId: string) {
-  if (window > D.STEP_POLL_WINDOWS) return;
-  const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
-  if (!secretId || !secretKey || !token) { console.warn("阶跃查询未获运行角色凭据", id); return; }
-  try {
-    const issuedAt = Date.now();
-    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
-    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event",
-      ClientContext: JSON.stringify({ action: "stepPoll", lessonId: id, window, taskId, issuedAt, signature: stepPollSignature(id, issuedAt, window, taskId) }) });
-  } catch (error) {
-    console.error("阶跃查询投递失败", id, error instanceof Error ? error.message : error);
+    console.error("投递失败", context.action, context.lessonId, error instanceof Error ? error.message : error);
+    return typeof (error as { code?: unknown })?.code === "string" ? "failed" : "unknown";
   }
 }
 
-/** 投一次 tick 给这节课（异步，另起一次完整的函数调用）；没有运行角色凭据或投递失败返回 false */
+/** 投一次 tick 给这节课（另起一次完整的函数调用）；投不出去返回 false */
 async function dispatchTick(id: string): Promise<boolean> {
-  const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
-  if (!secretId || !secretKey || !token) return false;
-  try {
-    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
-    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify({ action: "tick", lessonId: id }) });
-    return true;
-  } catch (error) {
-    console.error("总结投递失败", id, error instanceof Error ? error.message : error);
-    return false;
-  }
+  return (await invokeSelf({ action: "tick", lessonId: id })) === "ok";
 }
 
-/** 阶跃课该不该再开一个专门查询窗口（stepPolls 写在课记录里，最多 4 个） */
-const needsStepPoll = (doc: Partial<LessonDoc>) =>
-  doc.stage === "transcribing" && doc.diar?.mode === "local" && !doc.diar.fallback && !!doc.diar.step?.taskId && doc.diar.step.polls < D.STEP_POLL_WINDOWS;
+const stepSignature = (id: string, run: string, delay: number, issuedAt: number) =>
+  createHmac("sha256", requireEnv("CLOUDBASE_API_KEY")).update(`classroom-step/3/${issuedAt}/${id}/${run}/${delay}`).digest("hex");
 
 /**
- * 专门的阶跃查询：等锁（12×5 秒）→ 认领第 window 个窗口（条件写入 polls = window-1 → window）→ 本次调用起 170 秒内每 5 秒查一次。
- * 查到结果只写转写、进 summarizing（或兜底），总结交给新的 tick；没查到且还有窗口就再投递一次。
+ * 放锁后投递本次记下的识别事件。结果未知（超时）不写任何东西，交看门狗（5 分钟未认领重投一次、10 分钟兜底）；
+ * 明确失败 → 重新取租约，在这次尝试上记 dispatchFailed，再推进一次：看门狗见到它立刻转腾讯（走 processLesson 的错误处理）。
  */
-async function stepPoll(id: string, window: number, taskId: string) {
-  const deadline = Date.now() + 170_000;
-  // 旧任务、已被认领的窗口：等锁之前就退出
-  const current = (d: LessonDoc | undefined) => !!d && needsStepPoll(d) && d.diar!.step!.taskId === taskId && d.diar!.step!.polls === window - 1;
-  let doc: LessonDoc | undefined;
-  for (let i = 0; i < 12; i++) {
-    doc = await getLesson(id, false);
-    if (!current(doc) || doc!.lockedUntil < Date.now()) break;
+async function flushStepQueue(id: string) {
+  const job = stepQueue.get(id);
+  if (!job) return;
+  stepQueue.delete(id);
+  const issuedAt = Date.now();
+  if ((await invokeSelf({ action: "stepAsr", lessonId: id, run: job.run, delay: job.delay, issuedAt, signature: stepSignature(id, job.run, job.delay, issuedAt) })) !== "failed") return;
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return; // 别的实例在处理：交看门狗
+  try {
+    const doc = await getLesson(id, false);
+    const step = doc?.diar?.step;
+    if (step?.run === job.run && !step.claimedAt)
+      await pg("PATCH", LESSONS, `${stepCond(id, job.run)}&diar->step->>claimedAt=is.null`, { diar: { ...doc!.diar, step: { ...step, dispatchFailed: true } }, updatedAt: Date.now() }, "return=minimal");
+  } finally {
+    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+  }
+  await processLesson(id, Date.now() + 40_000);
+}
+
+type PieceResult = { words: D.Word[]; out: number; ms: number };
+
+/** 识别一段：默认经官网转发（签名请求，转发读存储的字节范围再传阶跃）；STEP_DIRECT=1 时本函数自己读字节直传阶跃。回包流式喂 sseCollector */
+async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<PieceResult | { error: D.StepError }> {
+  const t0 = Date.now();
+  try {
+    let res: Response;
+    if (process.env.STEP_DIRECT === "1") {
+      const audio = await fetch(url, { headers: { range: `bytes=${p.start}-${p.end - 1}` }, signal });
+      const data = Buffer.from(await audio.arrayBuffer());
+      if (audio.status !== 206 || data.length !== p.end - p.start) return { error: { status: 0, type: `storage_${audio.status}` } };
+      res = await fetch(STEP_SSE, { method: "POST", signal,
+        headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream" },
+        body: JSON.stringify({ audio: { data: data.toString("base64"), input: STEP_INPUT } }) });
+    } else {
+      const body = JSON.stringify({ url, start: p.start, end: p.end, ts: Date.now() });
+      res = await fetch(requireEnv("STEP_RELAY_URL"), { method: "POST", signal, body,
+        headers: { "content-type": "application/json", "x-relay-sig": createHmac("sha256", requireEnv("STEP_RELAY_SECRET")).update(body).digest("hex") } });
+    }
+    if (!res.ok || !res.body) {
+      const text = await res.text().catch(() => "");
+      let type = "upstream";
+      try { type = String(JSON.parse(text)?.error?.type ?? type); } catch { /* 不是 JSON 就用默认类型 */ }
+      return { error: { status: res.status, type } };
+    }
+    const collect = D.sseCollector(p.offset, p.sec), decoder = new TextDecoder(), reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      collect.push(decoder.decode(value, { stream: true }));
+    }
+    collect.push(decoder.decode());
+    const r = collect.end();
+    return "error" in r ? r : { ...r, ms: Date.now() - t0 };
+  } catch (error) {
+    return { error: { status: 0, type: signal.aborted ? "超时或已取消" : `网络：${(error as Error).message}`.slice(0, 120) } };
+  }
+}
+
+/** 各段并发识别，到 deadline 或任一段出错就取消其余段；返回各段结果或第一个错误 */
+async function stepRun(url: string, pieces: D.Piece[], deadline: number): Promise<PieceResult[] | { error: D.StepError }> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - Date.now()));
+  let first: D.StepError | null = null;
+  try {
+    const out = await Promise.all(pieces.map(async (p) => {
+      const r = await stepPiece(url, p, abort.signal);
+      if ("error" in r) { first ??= r.error; abort.abort(); }
+      return r;
+    }));
+    return first ? { error: first } : (out as PieceResult[]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * stepAsr 事件：认领这次尝试（条件写 claimedAt），识别、验收、接缝换切点，条件写结果。
+ * 事件可能重复、晚到（看门狗重投、R2 已建、已兜底）：认领写不到就退出。认领后被硬杀 → 看门狗 6 分钟后兜底。
+ */
+async function stepAsr(id: string, run: string, delay: number) {
+  if (delay) await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+  const current = (d?: LessonDoc) => !!d && d.stage === "transcribing" && !d.diar?.fallback && d.diar?.step?.run === run && !d.diar.step.claimedAt;
+  let doc = await getLesson(id, false);
+  for (let i = 0; i < 12 && current(doc) && doc!.lockedUntil >= Date.now(); i++) {
     await new Promise((resolve) => setTimeout(resolve, 5000));
+    doc = await getLesson(id, false);
   }
   if (!current(doc)) return { ok: true, skipped: true };
-  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
-  if (!leased.length) return { ok: true, skipped: true };
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return { ok: true, skipped: true };
   let next: Partial<LessonDoc> | null = null;
   try {
     doc = (await getLesson(id))!;
     if (!current(doc)) return { ok: true, skipped: true };
-    const diar = { ...doc.diar!, step: { ...doc.diar!.step!, polls: window } };
-    const claimed = await pg("PATCH", LESSONS, `_id=${eq(id)}&diar->step->>taskId=eq.${encodeURIComponent(taskId)}&diar->step->>polls=eq.${window - 1}`, { diar, updatedAt: Date.now() });
-    if (!claimed.length) return { ok: true, skipped: true };
-    doc = { ...doc, diar };
-    while (Date.now() < deadline - 5000) {
-      const patch = await stepQueryOnce(doc, deadline);
-      if (patch) { next = patch; break; }
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-    }
-    if (next) {
-      await updateLesson(id, next);
-      if (next.transcript !== undefined) await afterTranscript(doc, next);
-    }
+    const claimedAt = Date.now();
+    const step = { ...doc.diar!.step!, claimedAt };
+    if (!(await pg("PATCH", LESSONS, `${stepCond(id, run)}&diar->step->>claimedAt=is.null`, { diar: { ...doc.diar, step }, updatedAt: claimedAt })).length) return { ok: true, skipped: true };
+    doc.diar = { ...doc.diar!, step };
+    next = await stepRecognize(doc, `${stepCond(id, run)}&diar->step->>claimedAt=eq.${claimedAt}`);
   } catch (error) {
-    console.error("阶跃查询失败", id, error);
+    console.error("阶跃识别出错，交看门狗", id, error); // 已认领：6 分钟后看门狗转腾讯
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
   if (next?.stage === "summarizing") await dispatchTick(id);
-  else if (!next && window < D.STEP_POLL_WINDOWS) await dispatchStepPoll(id, window + 1, taskId);
+  await flushStepQueue(id); // 临时错误新建的第 2 次尝试
   return { ok: true };
+}
+
+/** 认领后的识别。mine = 只认本次认领者的条件；返回写入的字段，null = 已建第 2 次尝试或写不到（别处已处理） */
+async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<LessonDoc> | null> {
+  const fileID = doc.mergedFileId!, step = doc.diar!.step!;
+  if (!localDiarOn(doc.teacherOpenId)) return fallbackToTencent(doc, fileID, "服务端已关");
+  const timeline = await loadTimeline(doc);
+  if (typeof timeline === "string") return fallbackToTencent(doc, fileID, timeline);
+  const audioSec = doc.audioSec ?? 0, target = step.attempt === 2 ? D.RETRY_TARGET : D.PIECE_TARGET;
+  const pieces = D.stepPieces(timeline, doc.diar!.audioBytes ?? 0, target);
+  if (!pieces) return fallbackToTencent(doc, fileID, "录音切段失败");
+  const deadline = hardStop - 15_000, url = await signedUrl(fileID, 3600);
+  const first = await stepRun(url, pieces, deadline);
+  if ("error" in first) return stepFailed(doc, mine, first.error);
+  let transcript = D.stepTranscript(timeline, audioSec, pieces, first);
+  if (!transcript) return stepFailed(doc, mine, { status: 0, type: "验收不过" });
+  let used = { pieces, results: first, rerun: new Set<number>() };
+  // 接缝切在说话上：时间够就按第一遍逐字的空档换切点、只重跑一侧；重跑出错或两道验收不过都用第一遍（已通过验收）
+  const seams = D.seamsInSpeech(pieces, first);
+  const re = seams.length && deadline - Date.now() >= Math.max(...first.map((r) => r.ms)) * 1.5 + 30_000 ? D.reseam(pieces, first, seams, target) : null;
+  if (re) {
+    const todo = re.results.flatMap((r, i) => (r ? [] : [i]));
+    const again = await stepRun(url, todo.map((i) => re.pieces[i]), deadline);
+    const results = "error" in again ? null : re.results.map((r, i) => (r ? { ...first[i], words: r.words } : again[todo.indexOf(i)]));
+    const better = results && D.stepTranscript(timeline, audioSec, re.pieces, results);
+    if (better) { transcript = better; used = { pieces: re.pieces, results: results!, rerun: new Set(todo) }; }
+    else console.warn("换切点重跑没用上，用第一遍", doc._id, "error" in again ? again.error : "验收不过");
+  }
+  const still = new Set(D.seamsInSpeech(used.pieces, used.results));
+  const r1 = (x: number) => Math.round(x * 10) / 10, r2 = (x: number) => Math.round(x * 100) / 100;
+  const record: D.StepRun = {
+    ...step,
+    pieces: used.pieces.map((p, i) => ({ bytes: [p.start, p.end], cut: p.cut, quiet: r1(p.quiet), speech: r1(D.speechIn(timeline, p.offset, p.offset + p.sec)), out: used.results[i].out, ms: used.results[i].ms, rerun: used.rerun.has(i) })),
+    // 没有短字的一侧是 Infinity，存成 null
+    seams: D.seamGaps(used.pieces, used.results).map((g, k) => ({ head: r2(g.head), tail: r2(g.tail), still: still.has(k + 1) })),
+  };
+  const patch: Partial<LessonDoc> = {
+    stage: L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
+    diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
+  };
+  if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
+  await afterTranscript(doc, patch);
+  return patch;
+}
+
+/** 识别失败：不会自己好的错误转腾讯；临时错误第 1 次 → 条件写第 2 次尝试（每段约 25 分钟），放锁后投；第 2 次 → 转腾讯 */
+async function stepFailed(doc: LessonDoc, mine: string, error: D.StepError): Promise<Partial<LessonDoc> | null> {
+  console.warn("阶跃识别失败", doc._id, error);
+  const step = doc.diar!.step!;
+  if (D.stepErrorPermanent(error)) return fallbackToTencent(doc, doc.mergedFileId!, /risk/i.test(error.type) ? "阶跃内容拦截" : "阶跃额度或鉴权");
+  if (step.attempt === 2) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
+  // 整段替换：不带第 1 次的 claimedAt / nudgedAt，否则第 2 次的认领条件对不上
+  const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now() };
+  if ((await pg("PATCH", LESSONS, mine, { diar: { ...doc.diar, step: r2 }, updatedAt: Date.now() })).length) stepQueue.set(doc._id, { run: r2.run, delay: 10 + randomBytes(1)[0] % 21 });
+  return null;
 }
 
 /** 转写入库后：投递复盘，删掉不再需要的分段、early.mp3 和分块（与 processLesson 里原来的做法一致） */
@@ -1226,10 +1300,17 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     return { ...(await submitAsr(doc, fileID)), gapMinutes: step.gapMinutes, audioSec, ...(doc.diar?.mode === "local" ? { diar: { ...doc.diar, mode: "tencent" as const } } : {}) };
   }
   if (step.action === "poll") {
-    const act = D.stepAction(doc.diar, Date.now(), !!doc.asrTaskId);
-    if (act.do === "review") return null; // 腾讯可能已收单却没拿到任务号：不自动重复付费提交，管理页「腾讯提交待核对」
+    const act = D.stepAction(doc.diar, Date.now(), !!doc.asrTaskId, invokeCreds());
+    // review：腾讯可能已收单却没拿到任务号，不自动重复付费提交，管理页「腾讯提交待核对」；wait：阶跃识别还在投递或进行中
+    if (act.do === "review" || act.do === "wait") return null;
     if (act.do === "fallback") return await fallbackToTencent(doc, doc.mergedFileId!, act.reason);
-    if (act.do === "query") return await stepQueryOnce(doc);
+    if (act.do === "nudge") {
+      // 5 分钟没人认领：条件写 nudgedAt 抢到才重投同一个 run（放锁后投），抢不到就是别处已重投或已认领
+      const step = doc.diar!.step!;
+      const nudged = await pg("PATCH", LESSONS, `${stepCond(doc._id, step.run)}&diar->step->>claimedAt=is.null&diar->step->>nudgedAt=is.null`, { diar: { ...doc.diar, step: { ...step, nudgedAt: Date.now() } }, updatedAt: Date.now() });
+      if (nudged.length) stepQueue.set(doc._id, { run: step.run, delay: 0 });
+      return null;
+    }
     if (doc.diar?.fallback && !doc.asrTaskId) return await fallbackToTencent(doc, doc.mergedFileId!, doc.diar.fallback.reason); // 上次腾讯提交抛错：重提，不回 queued
     if (!doc.asrTaskId) return { stage: "queued" };
     const status = await asrApi().DescribeTaskStatus({ TaskId: doc.asrTaskId });
@@ -1392,8 +1473,8 @@ async function processLesson(id: string, deadline: number) {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
   if (later) await dispatchTick(id);
-  // 阶跃没有回调：刚提交（或通用路径查了一次还没好）就开一个专门的查询窗口；释放租约之后再投递
-  if (needsStepPoll(doc)) await dispatchStepPoll(id, doc.diar!.step!.polls + 1, doc.diar!.step!.taskId!);
+  await flushStepQueue(id); // 本次新建或重投的阶跃识别：放锁之后才投
+
 }
 
 /**
@@ -1464,7 +1545,7 @@ function pendingLessons(now: number, limit: number, exclude?: string) {
     ? `and(stage.eq.queued,or(finalUploadAt.not.is.null,updatedAt.lte.${now - L.MISSING_GRACE_MS}))`
     : "stage.eq.queued";
   return pg<{ _id: string }>("GET", LESSONS,
-    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS}),and(stage.eq.transcribing,diar->step->>taskId.not.is.null,diar->fallback.is.null))` +
+    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS}),and(stage.eq.transcribing,diar->step->>run.not.is.null,diar->>fallback.is.null))` +
       `&select=_id&order=updatedAt.asc&limit=${limit}${exclude ? `&_id=not.${eq(exclude)}` : ""}`,
     undefined, "return=representation", exclude ? AbortSignal.timeout(1200) : undefined);
 }
@@ -2020,13 +2101,13 @@ export async function main(event: HttpEvent) {
       const result = await processReview(lessonId);
       return { ok: true, status: result.status };
     }
-    if (event.action === "stepPoll") {
-      const { lessonId, issuedAt, signature } = event;
-      const window = Number(event.window), taskId = String(event.taskId ?? "");
-      if (!lessonId || !RECORDING_ID.test(lessonId) || typeof issuedAt !== "number" || Math.abs(Date.now() - issuedAt) > 600_000 ||
-          !Number.isInteger(window) || window < 1 || window > D.STEP_POLL_WINDOWS || typeof signature !== "string" || !/^[a-f0-9]{64}$/.test(signature) ||
-          !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(stepPollSignature(lessonId, issuedAt, window, taskId), "hex"))) return { ok: false, error: "UNAUTHORIZED" };
-      return await stepPoll(lessonId, window, taskId);
+    if (event.action === "stepAsr") {
+      const { lessonId, run, issuedAt, signature } = event;
+      const delay = Number(event.delay);
+      if (!lessonId || !RECORDING_ID.test(lessonId) || typeof run !== "string" || !/^[0-9a-f]{16}$/.test(run) || typeof issuedAt !== "number" || Math.abs(Date.now() - issuedAt) > 600_000 ||
+          !Number.isInteger(delay) || delay < 0 || delay > 30 || typeof signature !== "string" || !/^[a-f0-9]{64}$/.test(signature) ||
+          !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(stepSignature(lessonId, run, delay, issuedAt), "hex"))) return { ok: false, error: "UNAUTHORIZED" };
+      return await stepAsr(lessonId, run, delay);
     }
     if (event.action === "rebuild" && event.lessonId) return await rebuild(event.lessonId, readPrompts(event.prompts) ?? undefined);
     if (event.action === "ride" && Array.isArray(event.lessonIds)) {

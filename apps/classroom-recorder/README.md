@@ -242,12 +242,13 @@ DeepSeek 按「粗俗表达、差别对待、课堂惩戒、施压言语、师�
 
 ## 本机分人 + 阶跃转写
 
-- **是什么**：面授课在老师电脑（Apple Silicon Mac、Windows x64）上由独立进程 `diar-worker` 边录边分出老师/学生，下课把时间线传云端；云端用阶跃文件识别（凭录音签名链接，0.45 元/小时）出逐字文字，按时间线定角色、整理碎句口水词后出报告。任何一环出问题自动走腾讯（现有流程），并飞书私信 `ADMIN_OPEN_IDS` 第一位。方案与评审记录：`data/local/asr-diar/work/council-size-ram.md`（不入 Git）。
-- **开关**：云函数环境变量 `LOCAL_DIAR=1` 打开；`LOCAL_DIAR_TEACHERS`（飞书 open_id，逗号分隔）有值时只对这些老师开；`STEPFUN_API_KEY`。建课那一刻定模式（`classroom_lessons.diar`），关开关只影响之后的新课。Intel Mac（ort 没有预编译 ORT）、网课、随时录制、旧客户端一律照旧走腾讯，不算兜底。
+- **是什么**：面授课在老师电脑（Apple Silicon Mac、Windows x64）上由独立进程 `diar-worker` 边录边分出老师/学生，下课把时间线传云端；云端把录音按停顿切成 ≤ 54 分钟的段，经官网转发交阶跃 Step Plan 流式识别（订阅额度）出逐字文字，拼回整节验收、按时间线定角色、整理碎句口水词后出报告。任何一环出问题自动走腾讯（现有流程），并飞书私信 `ADMIN_OPEN_IDS` 第一位。方案、实测与评审：`data/local/step-plan/design.md`、`seam-test.md`（不入 Git）。
+- **开关**：云函数环境变量 `LOCAL_DIAR=1` 打开；`LOCAL_DIAR_TEACHERS`（飞书 open_id，逗号分隔）有值时只对这些老师开；`STEPFUN_API_KEY`、`STEP_RELAY_URL`、`STEP_RELAY_SECRET`（`STEP_DIRECT=1` 改由云函数直传阶跃）。建课那一刻定模式（`classroom_lessons.diar`）；识别前再查一次开关，已关就转腾讯（不私信）。Intel Mac（ort 没有预编译 ORT）、网课、随时录制、旧客户端一律照旧走腾讯，不算兜底。
+- **流程**：finish 建一次识别尝试（`diar.step.run`）后投 `stepAsr` 事件；事件认领（条件写 `claimedAt`）→ 各段并发识别 → 拼接验收（逐段字数、整节 120 秒空洞）→ 接缝切在说话上时按第一遍逐字的空档换切点、只重跑一侧 → 条件写转写。临时错误建第 2 次尝试（每段约 25 分钟），内容拦截 / 额度 / 第 2 次失败转腾讯。看门狗：未认领 5 分钟重投一次、10 分钟兜底，认领后 6 分钟没结果兜底，投递明确失败当次兜底。
 - **模型包**：两个平台各一个包，常量为空的平台整套功能关闭。
   - Mac：`scripts/build-diar-pack.sh data/local/asr-diar/models/worker <输出目录> aarch64-apple-darwin`（`.ort` 格式，mmap 省内存）。
   - Windows：先跑 GitHub Actions「classroom-recorder release」（tag 或手动选分支），下载产物 `diar-worker-win-x64` 里的 exe，再 `WORKER_EXE=<exe> scripts/build-diar-pack.sh data/local/asr-diar/models/win <输出目录> x86_64-pc-windows-msvc`（`.onnx` 格式：int8 图优化随 CPU 架构不同，arm64 转的 `.ort` 不给 x64 用）。
   - 把输出的 SHA-256 和版本写进 `src-tauri/src/diar.rs`，包传到静态托管 `classroom-diar/<版本>/diar-<mac-arm64|win-x64>.tar.gz`。传好后再跑一次 CI，`diar-worker-win` 会下载 Windows 包、在带中文和空格的目录里用合成对话冒烟，并和 `diar-worker/tests/fixtures/smoke-ref-mac-arm64.timeline.bin` 逐 10 ms 比；本机可用 `python3 diar-worker/scripts/smoke.py` 做同样的检查。
   - 模型（`data/local/asr-diar/models/`）不入 Git。worker 开着 ORT 权重预排（与原型逐帧一致），90 分钟课峰值内存约 320 MB（Mac）。
-- **排查**：课程记录的 `diar` 列（模式、时间线、阶跃任务、兜底原因、私信状态）；管理页课程详情可见；App 本地 `lesson.json` 的 `diar` 与课程目录下 `diar/<录制 ID>/`。
+- **排查**：课程记录的 `diar` 列（模式、时间线、识别尝试 `step`：每段字节范围、切点类型、输出 token、耗时、是否重跑，接缝两侧最近字的距离；兜底原因、私信状态）；管理页课程详情可见；App 本地 `lesson.json` 的 `diar` 与课程目录下 `diar/<录制 ID>/`。
 - **数据库**：迁移 `202612040001_classroom_local_diar.sql` 新增 `diar` 列。

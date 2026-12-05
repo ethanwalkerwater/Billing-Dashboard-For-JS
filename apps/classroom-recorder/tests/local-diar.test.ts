@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
 import {
   alignTimeline, cleanTencent, diarModeFor, dropSilentSentences, encodeTimeline, fallbackText, localTranscript, parseTimeline,
-  stepAction, stepExpired, stepWords, weekStartShanghai, type Timeline,
+  stepAction, weekStartShanghai, type Timeline,
 } from "../src/server/local-diar";
 
 // 30 段 × 30 秒；每段 120000 字节
@@ -39,14 +39,6 @@ test("缺块 n=1（段 11–20）：后面整体前移，第 21 段开头的学�
   assert.deepEqual(t.turns.filter((x) => x.role === "老师").map((x) => [x.start, x.end]), [[0, 290], [302, 600]]);
 });
 
-test("阶跃逐字：缺时间、倒置、越界都判不可用", () => {
-  const ok = { result: [{ utterances: [{ words: [{ text: "你", start_time: 0, end_time: 200 }, { text: "好。", start_time: 200, end_time: 200 }] }] }] };
-  assert.equal(stepWords(ok, 10)!.length, 2);
-  assert.equal(stepWords({ result: [{ utterances: [{ words: [{ text: "你", start_time: 500, end_time: 100 }] }] }] }, 10), null);
-  assert.equal(stepWords({ result: [{ utterances: [{ words: [{ text: "你" }] }] }] }, 10), null);
-  assert.equal(stepWords({ result: [{ utterances: [{ words: [{ text: "你", start_time: 20_000, end_time: 20_500 }] }] }] }, 10), null);
-});
-
 test("长静音里的整句删掉，静音刚结束的学生短答保留", () => {
   const W = (t: string, a: number, b: number) => ({ text: t, start: a, end: b });
   const words = [W("编", 300, 300.2), W("的。", 300.2, 300.4), W("好", 599.8, 600.2), W("的。", 600.2, 600.6)];
@@ -54,15 +46,29 @@ test("长静音里的整句删掉，静音刚结束的学生短答保留", () =>
   assert.deepEqual(out.map((w) => w.text), ["好", "的。"]);
 });
 
-test("长课有话段却零字 → 不可用；正常结果输出 [老师 mm:ss-mm:ss] 行", () => {
-  const empty = { result: [{ utterances: [] }] };
-  assert.equal(localTranscript(empty, base, 900), null);
+test("长课有话段却零字 → 不可用；字越出录音也不可用；正常结果输出 [老师 mm:ss-mm:ss] 行", () => {
+  assert.equal(localTranscript([], base, 900), null);
   const t: Timeline = { header: {}, segs: [], turns: [{ start: 0, end: 2, role: "老师" }, { start: 2, end: 4, role: "学生" }], silences: [] };
-  const r = { result: [{ utterances: [{ words: [
-    { text: "我", start_time: 0, end_time: 300 }, { text: "们", start_time: 300, end_time: 600 }, { text: "开", start_time: 600, end_time: 900 }, { text: "始。", start_time: 900, end_time: 1200 },
-    { text: "好", start_time: 2100, end_time: 2400 }, { text: "的", start_time: 2400, end_time: 2700 }, { text: "老", start_time: 2700, end_time: 3000 }, { text: "师。", start_time: 3000, end_time: 3300 },
-  ] }] }] };
-  assert.equal(localTranscript(r, t, 4), "[老师 00:00-00:01] 我们开始。\n[学生 00:02-00:03] 好的老师。");
+  const W = (text: string, a: number, b: number) => ({ text, start: a, end: b });
+  const words = [W("我", 0, 0.3), W("们", 0.3, 0.6), W("开", 0.6, 0.9), W("始。", 0.9, 1.2), W("好", 2.1, 2.4), W("的", 2.4, 2.7), W("老", 2.7, 3), W("师。", 3, 3.3)];
+  assert.equal(localTranscript(words, t, 4), "[老师 00:00-00:01] 我们开始。\n[学生 00:02-00:03] 好的老师。");
+  assert.equal(localTranscript([...words, W("多", 99, 99.5)], t, 4), null);
+});
+
+test("成稿验收：拼接过了、整理后不够字（字都落在长静音里被删）→ 不可用；调用方这时退回第一遍", async () => {
+  const { stepStitch, stepTranscript, FRAME_SEC, FRAME_BYTES } = await import("../src/server/local-diar");
+  // 0–100 秒有人说话、100–400 秒八轨全静；第二遍的字（重跑那段）全落在静音里
+  const t: Timeline = { header: {}, segs: [], turns: [{ start: 0, end: 100, role: "老师" }], silences: [{ start: 100, end: 400 }] };
+  const f = Math.round(400 / FRAME_SEC), P = [{ start: 0, end: f * FRAME_BYTES, offset: 0, sec: f * FRAME_SEC, cut: "start" as const, quiet: 0 }];
+  const zh = "我们今天学习一元二次方程的解法先看配方再看公式";
+  const say = (a: number, b: number) => Array.from({ length: Math.round((b - a) / 0.25) }, (_, i) => ({ text: zh[i % zh.length], start: a + i * 0.25, end: a + i * 0.25 + 0.2 }));
+  const good = [{ words: say(0, 100) }], bad = [{ words: [...say(0, 1), ...say(101, 200)] }];
+  assert.ok(stepTranscript(t, 400, P, good));
+  // 第二遍：0–100 秒每说话分钟字数够（按段算）、没有 120 秒空洞 → 拼接过；整理后只剩 1 秒的字 → 不可用
+  const loose = [{ words: [...say(0, 1), ...say(60, 61), ...say(101, 300)] }];
+  assert.ok(stepStitch(t, P, loose));
+  assert.equal(stepTranscript(t, 400, P, loose), null);
+  assert.equal(stepTranscript(t, 400, P, bad), null);
 });
 
 test("腾讯兜底的句级整理：纯口水句删、句首口水词去掉、单字应答删、同人 8 秒内合段、长静音里整句删", () => {
@@ -81,13 +87,13 @@ test("建课定模式：开关、客户端能力、面授地点都满足才 loca
 });
 
 test("本机分人课 poll 的分支", () => {
-  assert.deepEqual(stepAction({ mode: "tencent" }, 0, false), { do: "tencent" });
-  assert.deepEqual(stepAction({ mode: "local", step: { submit: "ok", taskId: "t", submittedAt: 0, polls: 1 } }, 0, false), { do: "query" });
-  assert.deepEqual(stepAction({ mode: "local", step: { submit: "started", polls: 0 } }, 0, false), { do: "fallback", reason: "阶跃提交结果未知" });
-  assert.deepEqual(stepAction({ mode: "local", appFailed: "分人程序崩溃或超时" }, 0, false), { do: "fallback", reason: "分人程序崩溃或超时" });
-  assert.deepEqual(stepAction({ mode: "local", fallback: { reason: "阶跃识别失败", at: 0 }, tencentSubmit: "started" }, 0, false), { do: "review" });
-  assert.deepEqual(stepAction({ mode: "local", fallback: { reason: "阶跃识别失败", at: 0 }, tencentSubmit: "failed" }, 0, false), { do: "tencent" });
-  assert.ok(stepExpired({ mode: "local", step: { submit: "ok", taskId: "t", submittedAt: 0, polls: 1 } }, 2 * 3600_000));
+  const run = { run: "R1", attempt: 1 as const, startedAt: 0 };
+  assert.deepEqual(stepAction({ mode: "tencent" }, 0, false, true), { do: "tencent" });
+  assert.deepEqual(stepAction({ mode: "local", step: run }, 60_000, false, true), { do: "wait" });
+  assert.deepEqual(stepAction({ mode: "local" }, 0, false, true), { do: "fallback", reason: "阶跃提交结果未知" });
+  assert.deepEqual(stepAction({ mode: "local", appFailed: "分人程序崩溃或超时" }, 0, false, true), { do: "fallback", reason: "分人程序崩溃或超时" });
+  assert.deepEqual(stepAction({ mode: "local", fallback: { reason: "阶跃识别失败", at: 0 }, tencentSubmit: "started" }, 0, false, true), { do: "review" });
+  assert.deepEqual(stepAction({ mode: "local", fallback: { reason: "阶跃识别失败", at: 0 }, tencentSubmit: "failed" }, 0, false, true), { do: "tencent" });
 });
 
 test("兜底私信正文与周起点", () => {
@@ -98,15 +104,10 @@ test("兜底私信正文与周起点", () => {
   assert.equal(weekStartShanghai(now), Date.UTC(2026, 10, 29, 16, 0));
 });
 
-test("第 12 轮补：逐块核对、回包状态、每个字都要在录音范围内、无标点编造句按停顿切开、时间线内容校验", async () => {
-  const { partsMatch, stepStatus } = await import("../src/server/local-diar");
+test("第 12 轮补：逐块核对、无标点编造句按停顿切开、时间线内容校验", async () => {
+  const { partsMatch } = await import("../src/server/local-diar");
   assert.ok(partsMatch(base, [{ n: 0, bytes: 1_200_000 }, { n: 1, bytes: 1_200_000 }, { n: 2, bytes: 1_200_000 }]));
   assert.ok(!partsMatch(base, [{ n: 0, bytes: 1_300_000 }, { n: 1, bytes: 1_100_000 }, { n: 2, bytes: 1_200_000 }])); // 总量不变但一块多一块少
-  assert.equal(stepStatus({}), "pending");
-  assert.equal(stepStatus({ status: "QUEUED" }), "pending");
-  assert.equal(stepStatus({ status: "FAILED" }), "failed");
-  assert.equal(stepStatus({ result: [] }), "ok");
-  assert.equal(stepWords({ result: [{ utterances: [{ words: [{ text: "你", start_time: 0, end_time: 99_000 }, { text: "好", start_time: 1000, end_time: 1200 }] }] }] }, 10), null);
   const W = (t: string, a: number, b: number) => ({ text: t, start: a, end: b });
   const out = dropSilentSentences([W("编", 300, 300.2), W("的", 300.2, 300.4), W("老", 605, 605.2), W("师。", 605.2, 605.6)], [{ start: 290, end: 600 }]);
   assert.deepEqual(out.map((w) => w.text), ["老", "师。"]);
@@ -272,6 +273,9 @@ test("接缝核对：后一段首字紧贴切点、或前一段尾字贴着切�
   assert.deepEqual(seamsInSpeech(P, [{ words: [w(1999.5, 1999.9)] }, { words: [w(2001, 2001.2)] }]), [1]);
   // 英文粗逐字：一块从段首开始、长 80 秒，不当作切在说话上；某段没有字也不算
   assert.deepEqual(seamsInSpeech(P, [{ words: [] }, { words: [w(2000, 2080)] }]), []);
+  // 后一段先是粗字、紧跟一个贴着切点的短字；前一段字有重叠、贴着切点结束的短字不是最后一项 → 都要报
+  assert.deepEqual(seamsInSpeech(P, [{ words: [w(1990, 1991)] }, { words: [w(2000, 2003), w(2000.1, 2000.3)] }]), [1]);
+  assert.deepEqual(seamsInSpeech(P, [{ words: [w(1999.2, 1999.9), w(1999.3, 1999.5)] }, { words: [w(2002, 2002.2)] }]), [1]);
 });
 
 test("换切点：按第一遍逐字里的真空档换，只重跑一侧；找不到空档、延长超上限就照用", async () => {
@@ -297,6 +301,9 @@ test("换切点：按第一遍逐字里的真空档换，只重跑一侧；找�
   // 空档从此前所有字的最晚结束算：一个长字（1.9 秒）盖住了后面两个字之间的「空档」，不能切在那里
   const covered = [...talk(1000, 1030), { text: "长", start: 1030, end: 1031.9 }, { text: "字", start: 1030.2, end: 1030.4 }, ...talk(1031.95, 2000)];
   assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: covered }, R[2]], [1]), null);
+  // 粗字（3 秒）定下的最晚结束后夹一个重叠短字再空 1.5 秒：左边界是粗字的结束，时间不可信，不能切在这里
+  const afterCoarse = [...talk(1000, 1030), { text: "粗", start: 1030, end: 1033 }, { text: "字", start: 1031, end: 1031.2 }, ...talk(1034.5, 2000)];
+  assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: afterCoarse }, R[2]], [1]), null);
   // 找不到空档 / 英文粗逐字 / 延长后超上限 → 照用
   assert.equal(reseam(P, [{ words: talk(0, 1000) }, { words: talk(1000, 2000) }, R[2]], [1]), null);
   assert.equal(reseam(P, [{ words: [{ text: "x", start: 900, end: 990 }] }, { words: [{ text: "y", start: 1000, end: 1080 }, { text: "z", start: 1090, end: 1170 }] }, R[2]], [1]), null);
@@ -315,8 +322,7 @@ test("看门狗：每种状态的动作，只有 nudge 会投递且只一次，�
   const t0 = 1_000_000_000, m = 60_000;
   const w = (step: any, dt: number, creds = true) => stepWatch(step, t0 + dt, creds).do;
   assert.equal(w(undefined, 0), "fallback");
-  assert.equal(w({ submit: "started" }, 0), "fallback"); // 旧「提交中」无 run 无任务号
-  assert.equal(w({ taskId: "x", submit: "ok" }, 0), "legacyQuery"); // 旧按量任务：沿用旧查询（还在跑就等，满 2 小时才兜底）
+  assert.equal(w({}, 0), "fallback"); // 没有 run（不该出现的状态）
   const r = { run: "R1", attempt: 1, startedAt: t0 };
   assert.equal(w(r, 4 * m), "wait");
   assert.equal(w(r, 4 * m, false), "wait"); // 未满 5 分钟：没凭据也只等
@@ -333,4 +339,6 @@ test("看门狗：每种状态的动作，只有 nudge 会投递且只一次，�
   assert.equal(w({ ...r, claimedAt: t0 + m }, 6 * m), "wait");
   assert.equal(w({ ...r, claimedAt: t0 + m }, 7 * m), "fallback"); // 认领后被硬杀
   assert.equal(w({ ...r, claimedAt: t0 + 9 * m }, 12 * m), "wait"); // 已认领就不按未认领的 10 分钟截止
+  assert.equal(w({ ...r, dispatchFailed: true }, m), "fallback"); // 投递明确失败：不等 5 分钟
+  assert.equal(w({ ...r, dispatchFailed: true, claimedAt: t0 + m }, 2 * m), "wait"); // 事件其实到了、已认领：按认领算
 });
