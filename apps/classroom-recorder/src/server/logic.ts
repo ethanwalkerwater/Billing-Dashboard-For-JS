@@ -219,6 +219,8 @@ export interface LessonDoc {
   promptVersion?: number;
   /** 生成时用的老师总结风格（风格的 updatedAt）；null = 用的通用版 */
   styleAt?: number | null;
+  /** 课后总结用的模型：step-5 / deepseek / mixed（step-5 中途失败、后面改 DeepSeek）；deepseek、mixed 时这节课后面几步都用 DeepSeek */
+  summaryModel?: "step-5" | "deepseek" | "mixed" | null;
   copied?: boolean;
   kind?: LessonKind;
   /** 录音过了保留期被删掉的时间 */

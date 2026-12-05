@@ -32,11 +32,17 @@ const base = {
 let handler: (url: string, method: string, body?: string) => Response | Promise<Response> = () => { throw new Error("没装假云"); };
 globalThis.fetch = (async (input: string, init: RequestInit = {}) => handler(decodeURIComponent(String(input)), init.method ?? "GET", typeof init.body === "string" ? init.body : undefined)) as typeof fetch;
 
-function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown> } = {}) {
+function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown>; stepFails?: (text: string) => boolean } = {}) {
   const calls: Call[] = [];
   const ok = (b: unknown, status = 200) => new Response(b === null ? null : JSON.stringify(b), { status });
-  handler = (url, method, body) => {
+  handler = (url0, method, body) => {
+    let url = url0;
     calls.push({ method, url, body });
+    if (url.startsWith("https://api.stepfun.com/step_plan/v1/chat/completions")) {
+      const text = JSON.parse(body!).messages.map((m: { content: string }) => m.content).join("\n");
+      if (o.stepFails?.(text)) return ok({ error: { message: "busy" } }, 503);
+      url = "https://ai/"; // 内容和 DeepSeek 的假回复一样
+    }
     if (url.startsWith("https://ai/")) {
       const text = JSON.parse(body!).messages.map((m: { content: string }) => m.content).join("\n");
       if (text.includes("切成环节")) return ok({ choices: [{ message: { content: JSON.stringify({ segments: [{ start: "00:00", end: "10:00", kind: "讲解", title: "复述", detail: "练习复述" }, { start: "10:00", end: "20:00", kind: "练习", title: "造句", detail: "造句" }], moments: [], facts: [] }) } }] });
@@ -165,4 +171,51 @@ test("登录态给 App 稳定账号标识：同名的两位老师分得开", asy
   assert.equal(a.name, b.name);
   assert.match(a.id, /^[0-9a-f]{16}$/);
   assert.notEqual(a.id, b.id);
+});
+
+const ai = (calls: Call[]) => calls.filter((c) => c.url.startsWith("https://ai/") || c.url.includes("step_plan/v1/chat"));
+const isStep = (c: Call) => c.url.includes("step_plan/v1/chat");
+
+test("总结模型：SUMMARY_MODEL 没设按 DeepSeek；设成 step-5 全程走订阅（low、32000），课上记 step-5", async () => {
+  delete process.env.SUMMARY_MODEL;
+  let calls = fakeCloud(base);
+  await main({ action: "tick", lessonId: "recA" });
+  assert.ok(ai(calls).length > 0 && !ai(calls).some(isStep));
+  assert.ok(patches(calls).some((x) => x.summaryModel === "deepseek"));
+
+  process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
+  calls = fakeCloud(base);
+  await main({ action: "tick", lessonId: "recA" });
+  assert.ok(ai(calls).every(isStep), "抽档案、写总结、归章节都走 step-5");
+  const req = JSON.parse(ai(calls)[0].body!);
+  assert.deepEqual([req.model, req.reasoning_effort, req.max_tokens], ["step-5", "low", 32000]);
+  assert.ok(patches(calls).some((x) => x.summaryModel === "step-5"));
+  assert.ok(patches(calls).some((x) => x.stage === "done"));
+  delete process.env.SUMMARY_MODEL;
+});
+
+test("总结模型回退闸：step-5 写总结失败 → 当次改 DeepSeek 重写，后面归章节也直接用 DeepSeek；档案先单独写库", async () => {
+  process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
+  const calls = fakeCloud(base, { stepFails: (text) => !text.includes("切成环节") });
+  await main({ action: "tick", lessonId: "recA" });
+  const seq = ai(calls).map((c) => (isStep(c) ? "step" : "ds") + ":" + (c.body!.includes("切成环节") ? "档案" : c.body!.includes("归成") ? "章节" : "总结"));
+  assert.equal(seq[0], "step:档案");
+  assert.ok(seq.includes("step:总结") && seq.includes("ds:总结"));
+  assert.ok(!seq.some((x) => x === "step:章节"), "闸关了以后不再试 step-5");
+  const p = patches(calls);
+  const archiveAt = p.findIndex((x) => x.archive && !x.summary), summaryAt = p.findIndex((x) => x.summary);
+  assert.ok(archiveAt >= 0 && archiveAt < summaryAt, "档案先单独写库");
+  assert.deepEqual(p.filter((x) => x.summaryModel).map((x) => x.summaryModel), ["step-5", "mixed"]);
+  assert.ok(p.some((x) => x.stage === "done"));
+  delete process.env.SUMMARY_MODEL;
+});
+
+test("总结模型：这节课已回退过就不再试 step-5；有档案没总结（上次写总结失败）就从写总结续跑，不重抽档案", async () => {
+  process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
+  const calls = fakeCloud({ ...base, archive, summaryModel: "deepseek" });
+  await main({ action: "tick", lessonId: "recA" });
+  assert.ok(!ai(calls).some(isStep));
+  assert.ok(!ai(calls).some((c) => c.body!.includes("切成环节")), "不重抽档案");
+  assert.ok(patches(calls).some((x) => x.stage === "done"));
+  delete process.env.SUMMARY_MODEL;
 });

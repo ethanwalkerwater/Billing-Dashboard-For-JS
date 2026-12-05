@@ -677,6 +677,52 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
   return content;
 }
 
+type Chat = typeof chat;
+const STEP_CHAT = "https://api.stepfun.com/step_plan/v1/chat/completions";
+/** 剩余时间不够 DeepSeek 跑一步：已完成的进度都已写库，放锁后投一次 tick 交下一次调用续跑，不算失败 */
+class NeedMoreTime extends Error {}
+
+/** Step Plan 的 step-5（订阅额度）：单次 ≤ 90 s 且离本次调用结束至少留 20 s；非 200、空、被截断（length）都抛错，交回退闸改 DeepSeek */
+async function stepChat(messages: Array<{ role: string; content: string }>, jsonMode = false): Promise<string> {
+  const response = await fetch(STEP_CHAT, {
+    method: "POST",
+    headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json" },
+    // max_tokens 含思考；32000 是盲评时的成功配置
+    body: JSON.stringify({ model: "step-5", messages, temperature: 0.3, max_tokens: 32000, reasoning_effort: "low", ...(jsonMode ? { response_format: { type: "json_object" } } : {}) }),
+    signal: AbortSignal.timeout(Math.max(1_000, Math.min(90_000, hardStop - 20_000 - Date.now()))),
+  });
+  const body = (await response.json().catch(() => ({}))) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
+  const choice = body.choices?.[0], content = choice?.message?.content?.trim();
+  if (!response.ok || !content || choice?.finish_reason === "length") throw new Error(`step-5 调用失败：${response.status} ${choice?.finish_reason ?? ""} ${body.error?.message ?? ""}`);
+  return content;
+}
+
+/**
+ * 总结的回退闸：SUMMARY_MODEL=step-5（未设置按 deepseek）、这节课没回退过、本次还剩 ≥ 130 s，这一步才用 step-5；
+ * step-5 这一步失败（调用出错，或输出两次没过校验——run 自己的重试也失败）→ 当次改 DeepSeek 重做，并把闸写进课记录，这节课后面几步都直接用 DeepSeek。
+ * doc 为空（后台预览、rebuild：一次调用包住全部步骤，不写库）时只在本次请求里回退。剩余 < 40 s（DeepSeek 也不够）→ NeedMoreTime。
+ */
+async function withSummaryModel<T>(doc: LessonDoc | null, run: (c: Chat) => Promise<T>): Promise<T> {
+  const set = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
+    if (!doc || doc.summaryModel === model) return;
+    doc.summaryModel = model;
+    await updateLesson(doc._id, { summaryModel: model });
+  };
+  const current = doc?.summaryModel;
+  if (process.env.SUMMARY_MODEL === "step-5" && current !== "deepseek" && current !== "mixed" && hardStop - Date.now() >= 130_000) {
+    try {
+      const out = await run(stepChat);
+      await set("step-5");
+      return out;
+    } catch (error) {
+      console.warn("step-5 失败，这节课后面改用 DeepSeek", doc?._id ?? "预览", (error as Error).message);
+      await set(current === "step-5" ? "mixed" : "deepseek");
+    }
+  } else if (!current) await set("deepseek");
+  if (hardStop - Date.now() < 40_000) throw new NeedMoreTime("剩余时间不够，交下一次调用续跑");
+  return run(chat);
+}
+
 /** 让大模型判断哪个「说话人N」是老师，改成「老师 / 学生」；判断失败就保持原样，不影响出总结 */
 async function withRoles(transcript: string): Promise<string> {
   if (L.speakerStats(transcript).size < 2) return transcript;
@@ -692,17 +738,17 @@ async function withRoles(transcript: string): Promise<string> {
  * 转写 → 课堂时间档案 → 家长总结 + 学情报告；流水线、后台预览、重建旧报告共用。
  * 第一步整节课一次抽档案（超过 12 万字才切开），程序检查；第二步只拿学习环节：A 写总结和报告，B 用 A 的知识点名归章节。
  */
-async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Prompts, pauses: Array<[number, number]> = []) {
-  const archive = L.applyPauses(await extractArchive(transcript, prompts), pauses);
-  return { archive, ...(await writeReport(meta, archive, prompts)) };
+async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Prompts, pauses: Array<[number, number]> = [], c: Chat = chat) {
+  const archive = L.applyPauses(await extractArchive(transcript, prompts, c), pauses);
+  return { archive, ...(await writeReport(meta, archive, prompts, c)) };
 }
 
 /** 第一步：整节课 → 课堂时间档案 */
-async function extractArchive(transcript: string, prompts: L.Prompts) {
+async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat) {
   if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
   const chunks = L.chunkTranscript(transcript, L.ARCHIVE_CHARS);
   // ponytail: 输出上限 8000 token 够 3 小时内的课（实测 2 小时约 5000）；更长的课被截断会走重试再失败，到时把切段阈值调小
-  const extract = (retry = "") => Promise.all(chunks.map((chunk) => chat([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
+  const extract = (retry = "") => Promise.all(chunks.map((chunk) => c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
   try {
     return L.parseArchive(await extract(), transcript);
   } catch (error) {
@@ -711,17 +757,17 @@ async function extractArchive(transcript: string, prompts: L.Prompts) {
 }
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
-async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts) {
-  const out = await L.writeSummary(chat, meta, archive, prompts);
-  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive) };
+async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat = chat) {
+  const out = await L.writeSummary(c, meta, archive, prompts);
+  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, c) };
 }
 
 /** 第三步：用报告草稿的知识点把学习环节归成章节，拼成完整报告。总结先出时（正式流水线）这一步在总结写库之后单独做 */
-async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive) {
+async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive, c: Chat = chat) {
   const points = draft.mastery.map((m) => m.name);
-  let chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
+  let chapters = await c([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
   const problem = L.chapterProblem(chapters, archive);
-  if (problem) chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points, `${problem}请重新归组。`) }], true);
+  if (problem) chapters = await c([{ role: "user", content: L.chapterPrompt(archive, points, `${problem}请重新归组。`) }], true);
   return L.assembleReport(draft, archive, chapters); // 重试后还不合格，由程序修正
 }
 
@@ -783,22 +829,22 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
 }
 
 /** 转写 → 结构化会议纪要 + 纯文本；分段规则同 generate */
-async function meetingMinutes(meta: { topic: string; monthDay: string }, transcript: string, prompt: string) {
+async function meetingMinutes(meta: { topic: string; monthDay: string }, transcript: string, prompt: string, c: Chat = chat) {
   if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
   const chunks = L.chunkTranscript(transcript);
   const material = chunks.length === 1
     ? transcript
-    : (await Promise.all(chunks.map((chunk, index) => chat([{ role: "user", content: L.meetingChunkPrompt(chunk, index, chunks.length) }]))))
+    : (await Promise.all(chunks.map((chunk, index) => c([{ role: "user", content: L.meetingChunkPrompt(chunk, index, chunks.length) }]))))
         .map((notes, index) => `【第 ${index + 1} 段】\n${notes}`)
         .join("\n\n");
   const messages = L.meetingMessages(meta, material, chunks.length > 1, prompt);
   const speakers = L.meetingSpeakers(transcript);
-  const raw = await chat(messages, true, 8000); // 长会的议题多，4000 token 会把 JSON 截断
+  const raw = await c(messages, true, 8000); // 长会的议题多，4000 token 会把 JSON 截断
   let report: L.MeetingReport;
   try {
     report = L.parseMeetingReport(raw, speakers);
   } catch (error) {
-    report = L.parseMeetingReport(await chat([...messages, { role: "assistant", content: raw }, { role: "user", content: `上面的输出不符合要求：${(error as Error).message}。请重新只输出符合结构的 JSON。` }], true, 8000), speakers);
+    report = L.parseMeetingReport(await c([...messages, { role: "assistant", content: raw }, { role: "user", content: `上面的输出不符合要求：${(error as Error).message}。请重新只输出符合结构的 JSON。` }], true, 8000), speakers);
   }
   return { report, text: L.meetingText(report, meta.monthDay) };
 }
@@ -1061,14 +1107,17 @@ async function dispatchStepPoll(id: string, window: number, taskId: string) {
   }
 }
 
-async function dispatchTick(id: string) {
+/** 投一次 tick 给这节课（异步，另起一次完整的函数调用）；没有运行角色凭据或投递失败返回 false */
+async function dispatchTick(id: string): Promise<boolean> {
   const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
-  if (!secretId || !secretKey || !token) return;
+  if (!secretId || !secretKey || !token) return false;
   try {
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
     await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify({ action: "tick", lessonId: id }) });
+    return true;
   } catch (error) {
     console.error("总结投递失败", id, error instanceof Error ? error.message : error);
+    return false;
   }
 }
 
@@ -1203,7 +1252,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
   }
   if (step.action === "summarize" && doc.kind === "meeting") {
     const prompts = await livePrompts();
-    const { report, text } = await meetingMinutes({ topic: doc.course, monthDay: L.shMonthDay(doc.startAt) }, doc.transcript ?? "", prompts.meeting);
+    const { report, text } = await withSummaryModel(doc, (c) => meetingMinutes({ topic: doc.course, monthDay: L.shMonthDay(doc.startAt) }, doc.transcript ?? "", prompts.meeting, c));
     return { stage: "done", summary: text, report, reportToken: randomBytes(24).toString("base64url"), promptVersion: prompts.version, error: "" };
   }
   if (step.action === "summarize" && doc.kind === "merged") {
@@ -1217,8 +1266,14 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     let { archive, report } = doc;
     if (!(report?.draft && archive && doc.summary)) {
       const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
-      archive = L.applyPauses(await extractArchive(doc.transcript ?? "", prompts), pausesOf(doc));
-      const out = await L.writeSummary(chat, metaOf(doc), archive, prompts);
+      // 档案抽完先单独写库：写总结失败或时间不够时，下一次从写总结续跑，不重抽（省约 25 s 和一次额度）
+      if (!archive || doc.summary) {
+        archive = L.applyPauses(await withSummaryModel(doc, (c) => extractArchive(doc.transcript ?? "", prompts, c)), pausesOf(doc));
+        await updateLesson(doc._id, { archive });
+        doc.archive = archive;
+      }
+      const a = archive;
+      const out = await withSummaryModel(doc, (c) => L.writeSummary(c, metaOf(doc), a, prompts));
       const early: Partial<LessonDoc> = {
         summary: out.parentSummary, archive, report: { ...(out.report as L.ClassReport), draft: true }, reportToken: doc.reportToken || randomBytes(24).toString("base64url"),
         promptVersion: version, styleAt, error: "",
@@ -1229,7 +1284,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     }
     await sendNotice(doc);
     const { draft: _draft, ...draft } = report as L.ClassReport & { draft?: true };
-    return { stage: "done", report: { ...(await finishReport(draft, archive!)), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
+    return { stage: "done", report: { ...(await withSummaryModel(doc, (c) => finishReport(draft, archive!, c))), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
   }
   return null;
 }
@@ -1291,6 +1346,7 @@ async function processLesson(id: string, deadline: number) {
   const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
   if (!leased.length) return; // 另一个实例正在处理
   let doc = (await getLesson(id))!;
+  let later = false;
   try {
     while (Date.now() < deadline) {
       const step = L.nextStep(doc, Date.now());
@@ -1314,6 +1370,10 @@ async function processLesson(id: string, deadline: number) {
       }
     }
   } catch (error) {
+    if (error instanceof NeedMoreTime) {
+      later = true;
+      return;
+    }
     console.error("处理失败", id, error);
     const attempts = (doc.attempts ?? 0) + 1;
     await updateLesson(id, { stage: "failed", failedStage: doc.stage as Stage, attempts, error: (error as Error).message?.slice(0, 500) ?? String(error) });
@@ -1330,6 +1390,7 @@ async function processLesson(id: string, deadline: number) {
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
+  if (later) await dispatchTick(id);
   // 阶跃没有回调：刚提交（或通用路径查了一次还没好）就开一个专门的查询窗口；释放租约之后再投递
   if (needsStepPoll(doc)) await dispatchStepPoll(id, doc.diar!.step!.polls + 1, doc.diar!.step!.taskId!);
 }
@@ -1381,7 +1442,7 @@ async function rebuild(lessonId: string, override?: L.Prompts) {
   if (!doc || doc.stage !== "done" || doc.kind === "meeting" || !doc.transcript?.trim()) return { ok: false, error: "不是有转写的已完成课程" };
   // 试跑新提示词（override）也叠上这位老师的风格，和真正下课出报告一致
   const prompts = L.withStyle(override ?? (await livePrompts()), await styleOf(doc.teacherOpenId));
-  const out = await generate(metaOf(doc), doc.transcript, prompts, pausesOf(doc));
+  const out = await withSummaryModel(null, (c) => generate(metaOf(doc), doc.transcript!, prompts, pausesOf(doc), c));
   const report = { ...out.report, gapMinutes: doc.gapMinutes ?? 0 };
   return { ok: true, parentSummary: out.parentSummary, archive: out.archive, reportData: L.reportData({ ...doc, report, archive: out.archive }) };
 }
@@ -1786,10 +1847,10 @@ async function previewPrompts(event: HttpEvent, admin: AdminSession) {
   const monthDay = L.shMonthDay(doc.startAt);
   try {
     if (body.kind === "meeting") {
-      const out = await meetingMinutes({ topic: doc.course || "会议", monthDay }, transcript, prompts.meeting);
+      const out = await withSummaryModel(null, (c) => meetingMinutes({ topic: doc.course || "会议", monthDay }, transcript, prompts.meeting, c));
       return json(200, { parentSummary: out.text, reportData: L.reportData({ ...doc, kind: "meeting", report: out.report, archive: null }) });
     }
-    const out = await generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts);
+    const out = await withSummaryModel(null, (c) => generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts, [], c));
     return json(200, { parentSummary: out.parentSummary, reportData: L.reportData({ ...doc, kind: doc.kind === "meeting" ? "lesson" : doc.kind, report: out.report, archive: out.archive }) });
   } catch (error) {
     return fail(422, "GENERATE_FAILED", `生成失败：${(error as Error).message}`);
@@ -1914,7 +1975,8 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
     // 腾讯提交结果不明、管理员核对过没收单：标成 failed，下一步重提腾讯（条件写入，重复点只生效一次）
     const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(m[1])}&select=diar&stage=eq.transcribing&asrTaskId=is.null&diar->>tencentSubmit=eq.started`);
     if (row?.diar) await pg("PATCH", LESSONS, `_id=${eq(m[1])}&diar->>tencentSubmit=eq.started`, { diar: { ...row.diar, tencentSubmit: "failed" } }, "return=minimal");
-    await processLesson(m[1], Date.now() + 40_000); // 从失败的那一步立刻重跑；没跑完的交给回调 / 定时器
+    // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
+    if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);
     return json(200, { ok: true });
   }
   if (path === "/admin/styles" && method === "GET") return listStyles(admin);
