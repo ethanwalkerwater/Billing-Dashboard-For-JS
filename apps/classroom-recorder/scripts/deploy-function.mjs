@@ -3,12 +3,13 @@
  * 定时器独立切换，部署函数时保留线上现有定时器。
  * --build-only：只打包和生成配置，不部署；没有 server.env 时也能跑（用于检查打包）。
  */
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
+
+import { deployFunction } from "../../../scripts/cloudbase-deploy-function.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const buildOnly = process.argv.includes("--build-only");
@@ -53,4 +54,5 @@ config.functions = config.functions.map(({ triggers, ...fn }) => ({ ...fn, envVa
 const generated = resolve(root, "cloudbaserc.local.json");
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 
-execFileSync("tcb", ["fn", "deploy", "classroom-api", "--force", "--config-file", generated], { cwd: root, stdio: "inherit" });
+// 先和线上比对功能清单再部署（scripts/cloudbase-deploy-function.mjs）
+deployFunction({ root, name: "classroom-api", configFile: generated });
