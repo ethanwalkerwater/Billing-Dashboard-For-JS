@@ -271,7 +271,7 @@ function renderDetail(l: Lesson | undefined) {
   const away = !player && !l.kind && ['processing', 'done', 'failed'].includes(l.status) && Date.now() - l.endAt < 7 * 86_400_000;
   swap('dh', $('#dh'), head);
   if (!l.needsName && !isMeeting(l) && (player || ['done', 'failed', 'processing'].includes(l.status))) {
-    body += '<section class="card report-cta"><div><h3>课后手动分课</h3><p>回听原录音，核对换课和课间，分别导出每节课。</p></div><button class="ghost" data-act="split">手动分课</button></section>';
+    body += '<section class="card report-cta"><div><h3>手动分课</h3><p>连堂未自动切分或合并未完成时，可按时间轴切开并分别导出音频。</p></div><button class="ghost" data-act="split">手动分课</button></section>';
   }
   const changed = swap('dm', $('#dm'), body);
   swap('dr', $('#dr'), report);
