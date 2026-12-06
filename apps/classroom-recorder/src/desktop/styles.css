@@ -336,3 +336,21 @@ a:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-off
 .pick .keep{margin-top:12px;padding:10px 12px;border-radius:10px;background:var(--accent-soft);color:var(--text);font-size:14px;line-height:1.6}
 .pick .who{font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .pick .pn{margin-left:auto;font-size:12px;color:var(--faint)}
+
+
+.split-review {width:min(680px,94vw);max-height:88vh;overflow:auto;border:1px solid #d4dce7;border-radius:16px;color:#242f40;background:#fff;padding:22px 26px;box-shadow:0 20px 80px #17283d36;font:inherit}
+.split-review::backdrop{background:#17283d66}
+.split-review header,.split-review .split-row,.split-review .split-load{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.split-review header{justify-content:space-between}.split-review h2{margin:3px 0;font-size:24px}.split-review small,.split-review p{color:#536277}.split-review p{font-size:13px;line-height:1.55}.split-review h3{margin:18px 0 8px;font-size:16px}
+.split-review label.ghost{position:relative;cursor:pointer;display:inline-flex;align-items:center}.split-review [type=file]{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}.split-review label:focus-within{outline:2px solid #326eb9}
+.split-review canvas,.split-review [type=range]{width:100%;display:block}.split-review canvas{height:52px;border-radius:6px;background:#eef3f9}
+.split-review fieldset{display:flex;align-items:end;gap:6px;flex-wrap:wrap;border:1px solid #d5dde7;margin:10px 0;padding:10px;border-radius:8px}.split-review fieldset label{display:grid;gap:4px;font-size:13px}.split-review fieldset input{width:90px;font:inherit;padding:5px;border:1px solid #a8b6c8;border-radius:4px}
+.split-review #hints button{margin:3px}.split-review #result .split-row{margin:8px 0}.split-review output{font-variant-numeric:tabular-nums}.split-review #message{background:#f0f4fa;padding:9px;border-radius:6px}
+.split-review #select-sources{margin:12px 0;font-size:13px}.split-review #course-list{display:grid;gap:4px;margin:8px}.split-review #course-list label{display:flex;align-items:center;gap:8px}
+.split-review{width:min(900px,95vw);color-scheme:light;--surface:#fff;--surface-2:#f1f3f6;--text:#182332;--line:#d9e0e9;--accent:#245fd4;--muted:#536277}
+.split-review .split-grid{display:grid;grid-template-columns:minmax(230px,.84fr) minmax(320px,1.3fr);gap:24px}
+.split-review .split-hint{display:grid;grid-template-columns:auto auto;justify-content:start;align-items:center;gap:4px 8px;border-top:1px solid #dce3ed;padding:8px 0}
+.split-review .split-hint b{font-variant-numeric:tabular-nums;color:#19355b}.split-review .split-hint span{color:#536277;font-size:12px}.split-review #hints button{margin:0}
+.split-review fieldset label input{background:#fff;color:#182332;font-variant-numeric:tabular-nums}
+.split-review .source-title{font-weight:600;letter-spacing:.02em}.split-review .split-load label{border:1px solid #cad5e3;border-radius:7px;padding:4px 12px}
+@media(max-width:700px){.split-review .split-grid{grid-template-columns:1fr;gap:0}}

@@ -26,6 +26,7 @@ sha2 = "0.10"
 # 模型包解压（已在依赖树里，随 tauri-plugin-updater）
 tar = "0.4"
 flate2 = "1"
+tempfile = "3"
 keepawake = "0.5"
 sonora = "0.3"
 

@@ -35,7 +35,7 @@ export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) 
 export const isMeeting = (l?: Lesson) => l?.kind === 'meeting';
 export type RecMode = 'idle' | 'pre' | 'recording' | 'paused' | 'confirm' | 'warn' | 'quiet' | 'ending' | 'processing' | 'naming' | 'gone';
 export interface AppState {
-  teacher: { name: string } | null;
+  teacher: { name: string; id?: string } | null;
   loggingIn: boolean;
   lessons: Lesson[];
   rec: {

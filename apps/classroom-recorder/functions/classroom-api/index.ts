@@ -622,6 +622,40 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   return json(200, { ok: true });
 }
 
+/** 老师主动打开课后复核才读取。私有源音频签名只发给当前课程的老师。 */
+async function reviewAudio(session: Session, id: string) {
+  const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}&teacherOpenId=${eq(session.openId)}&select=kind,stage,finish,startAt,mergedFileId,audioDeletedAt,gapMinutes,device,finalUploadAt`);
+  if (!doc || doc.kind === "meeting") return fail(404, "NOT_FOUND", "找不到可复核的课程");
+  if (doc.stage === "recording") return fail(409, "RECORDING", "请在结束录制后打开");
+  if (doc.audioDeletedAt || doc.startAt < Date.now() - L.AUDIO_KEEP_MS) return fail(410, "EXPIRED", "云端原录音已过保留期");
+  if (doc.gapMinutes || !doc.finish) return fail(409, "MISSING", "云端录音有缺段，请核对本机原文件");
+  if (doc.mergedFileId) return json(200, { urls: [await signedUrl(doc.mergedFileId, 1800)] });
+  if (doc.finish.audio && doc.finalUploadAt && await objectSize(`${id}/${L.AUDIO_FILE}`) === doc.finish.audio.bytes) {
+    return json(200, { urls: [await signedUrl(`${id}/${L.AUDIO_FILE}`, 1800)] });
+  }
+  if (doc.finish.parts?.length) {
+    const dir = partDir(id, session.openId, doc.device ?? "");
+    const stored = await listParts(dir);
+    const plan = L.planParts(doc.finish.parts, new Map([...stored].map(([n, p]) => [n, p.size])), Date.now(), Date.now());
+    if (plan.missing.length) return fail(409, "MISSING", "云端录音有缺块，可改用本机原录音");
+    const ordered = plan.use.map(n => partName(dir, n));
+    return json(200, { urls: await reviewUrls(ordered) });
+  }
+  const parts = await pg<{ seq: number; fileId: string; sha256: string }>("GET", SEGMENTS, `lessonId=${eq(id)}&select=seq,fileId,sha256&order=seq.asc`);
+  const expected = doc.finish?.segments;
+  if (!expected?.length || expected.length !== parts.length || parts.some((part, i) => part.seq !== i + 1)
+      || [...expected].sort((a, b) => a.seq - b.seq).some((seg, i) => seg.seq !== i + 1 || parts[i].sha256 !== seg.sha256)) {
+    return fail(409, "MISSING", "原片段不齐，无法还原整段录音，可改用本机文件");
+  }
+  return json(200, { urls: await reviewUrls(parts.map(p => p.fileId)) });
+}
+
+async function reviewUrls(files: string[]) {
+  const urls: string[] = [];
+  for (let i = 0; i < files.length; i += 8) urls.push(...await Promise.all(files.slice(i, i + 8).map(file => signedUrl(file, 1800))));
+  return urls;
+}
+
 async function ownedPatch(id: string, session: Session, patch: Record<string, unknown>) {
   const lesson = await getRow<LessonDoc>(LESSONS, id);
   if (!lesson || lesson.teacherOpenId !== session.openId) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课的录音");
@@ -1999,6 +2033,9 @@ export async function main(event: HttpEvent) {
 async function desktopRoute(method: string, path: string, event: HttpEvent, query: Record<string, string>, session: Session) {
   if (method === "GET" && path === "/me") return json(200, { teacher: { name: session.name, id: teacherIdOf(session.openId) } });
   if (method === "GET" && (path === "/lessons" || path === "/schedule")) return await listLessons(session, path === "/schedule");
+
+  const review = path.match(/^\/lessons\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})\/review-audio$/);
+  if (review && method === "GET") return await reviewAudio(session, review[1]);
 
   const merge = path.match(/^\/merges\/(merged-[0-9a-f]{16})$/);
   if (merge && method === "POST") return await saveMerge(event, session, merge[1]);

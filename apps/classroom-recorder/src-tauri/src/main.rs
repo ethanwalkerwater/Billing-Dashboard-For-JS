@@ -4,6 +4,7 @@ mod cloud;
 mod diar;
 mod engine;
 mod recorder;
+mod review;
 mod sysaudio;
 mod update;
 
@@ -499,6 +500,9 @@ fn main() {
             open_report,
             open_main,
             local_audio,
+            review::review_identity,
+            review::review_audio,
+            review::export_slice,
             local_info,
             peek_status,
             hide_toast,
