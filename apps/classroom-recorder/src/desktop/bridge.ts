@@ -16,30 +16,56 @@ export interface Lesson {
   student?: string;
   /** 合并反馈由哪几节课合并 */
   sources?: string[];
+  /** 本机已录完、录音还没交给云端（断网时恢复后自动上传） */
+  pendingUpload?: boolean;
+  uploadFailed?: boolean;
+  /** 录制中和没传完的课：云端已收到 / 本机一共录了多少秒（上课时每 5 分钟传一块） */
+  cloudSec?: number; audioSec?: number;
+  /** 云端整理到哪一步（0.1.16 起）：report = 总结已出、学情在做；report-failed = 学情没成、总结可用；little = 识别到的内容太少 */
+  phase?: 'transcribing' | 'report' | 'report-failed' | 'little';
+  /** 本机可回听的秒数（0 / 没有 = 这台电脑上没有这节课的录音，或不是当前老师录的） */
+  localSec?: number;
+  /** 本机录音不完整：tail = 最后一段没写成；gap = 中间有中断 */
+  localNote?: '' | 'tail' | 'gap' | 'bad';
+  /** 课表上课地点是「网课」：麦克风之外再录电脑声音 */
+  onlineClass?: boolean;
 }
+/** 还差几分钟没传到云端（向上取整） */
+export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) - (l?.cloudSec ?? 0)) / 60);
 export const isMeeting = (l?: Lesson) => l?.kind === 'meeting';
 export type RecMode = 'idle' | 'pre' | 'recording' | 'paused' | 'confirm' | 'warn' | 'quiet' | 'ending' | 'processing' | 'naming' | 'gone';
 export interface AppState {
-  teacher: { name: string } | null;
+  teacher: { name: string; id?: string } | null;
   loggingIn: boolean;
   lessons: Lesson[];
   rec: {
     mode: RecMode; lessonId: string | null; sec: number; endLeft: number; autoStopAt: string; autoStartAt: string;
     /** 暂停着（「结束？」确认时 mode 是 confirm，靠它知道底下是不是暂停）；pausedSec = 这次暂停了多久；nudge = 胶囊上的暂停提醒 */
     paused: boolean; pausedSec: number; nudge: '' | 'long' | 'voice';
-    savedSegments: number; uploadedSegments: number; online: boolean;
+    /** 上课时每 5 分钟传一块、下课后补传最后一块；uploading = 刚结束的那节还在上传 */
+    savedSegments: number; uploading: boolean; online: boolean;
+    /** 网课：on = 在录电脑声音；wait = 还没听到，先等；warn = 胶囊提醒；miss = 提醒过老师点了「知道了」。sysErr = 打不开的原因（系统太旧等） */
+    sys?: '' | 'on' | 'wait' | 'warn' | 'miss'; sysErr?: string;
   };
   mics: string[]; mic: string;
   autostart: boolean;
+  /** 这台电脑能录电脑声音（macOS 14.2 以下不能）；旧版没有这个字段 */
+  sysOk?: boolean;
   /** 设置里「悬浮录制按钮」开着 */
   fab: boolean;
   /** kind = pause：暂停满 10 分钟的提醒，按钮换成「继续录」 */
-  toast: { lessonId: string; title: string; body: string; kind?: 'pause' } | null;
+  toast: { lessonId: string; title: string; body: string; kind?: 'pause' | 'updated' } | null;
   selectedLessonId: string | null;
   /** App 版本号（设置里显示） */
   version?: string;
-  /** 已下载好、等老师点「重启更新」的新版本号 */
+  /** 已下载好、等老师点「立即更新」的新版本号 */
   updateReady?: string | null;
+  /** 新版本的更新内容，一行一条（发版时写进 latest.json 的 notes） */
+  updateNotes?: string[];
+  /** installing / failed：新版本弹窗一直在 */
+  updatePhase?: '' | 'installing' | 'failed';
+  /** 现在能更新：不在课前 30 分钟到下课后 40 分钟之间，没在录、传、填主题；0.1.20 及以前没有这个字段 */
+  updateIdle?: boolean;
 }
 
 export interface Backend {

@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cloud;
+mod diar;
 mod engine;
 mod recorder;
+mod review;
+mod sysaudio;
 mod update;
 
 use engine::Core;
@@ -12,6 +15,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, WebviewWindow, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_opener::OpenerExt;
 
 type St<'a> = tauri::State<'a, Arc<Core>>;
@@ -41,10 +45,26 @@ async fn check_update(core: St<'_>) -> R<String> {
     update::check(core.inner()).await
 }
 
-/// 「重启更新」
+/// 「立即更新」
 #[tauri::command]
 async fn install_update(core: St<'_>) -> R {
     update::install(core.inner())
+}
+
+/// 新版本弹窗里的「稍后」
+#[tauri::command]
+async fn snooze_update(core: St<'_>) -> R {
+    update::snooze(core.inner());
+    Ok(())
+}
+
+/// 新版本弹窗按内容定高，保持在屏幕中间
+#[tauri::command]
+async fn fit_update(app: AppHandle, height: f64) -> R {
+    let w = app.get_webview_window("update").ok_or("没有更新窗口")?;
+    let e = |e: tauri::Error| e.to_string();
+    w.set_size(LogicalSize::new(w.inner_size().map_err(e)?.to_logical::<f64>(w.scale_factor().map_err(e)?).width, height)).map_err(e)?;
+    w.center().map_err(e)
 }
 
 /// 手动刷新课表
@@ -124,6 +144,20 @@ async fn pause_recording(core: St<'_>) -> R {
     Ok(())
 }
 
+/// 网课「没录到电脑里的声音」提醒点了「知道了」
+#[tauri::command]
+async fn dismiss_sys(core: St<'_>) -> R {
+    core.with_active(|c, g, _| c.dismiss_sys(g));
+    Ok(())
+}
+
+/// 网课提醒里的「去设置」：打开 macOS「隐私与安全性 → 录屏与系统录音」，老师在那里打开菁仕课堂
+#[tauri::command]
+async fn open_sys_settings(app: AppHandle, core: St<'_>) -> R {
+    core.retry_sys();
+    app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture", None::<&str>).map_err(|e| e.to_string())
+}
+
 /// 暂停提醒里点了「还在聊」
 #[tauri::command]
 async fn still_chatting(core: St<'_>) -> R {
@@ -163,7 +197,8 @@ async fn save_summary(core: St<'_>, lesson_id: String, text: String) -> R {
 /// 先写剪贴板并在本地标记已复制（立即生效），再同步到云端；云端失败会返回错误，但剪贴板已经有内容。
 #[tauri::command]
 async fn copy_summary(app: AppHandle, core: St<'_>, lesson_id: String, text: String) -> R {
-    app.clipboard().write_text(text.clone()).map_err(|e| e.to_string())?;
+    let url = core.lock().lessons.iter().find(|l| l.id == lesson_id).and_then(|l| l.report_url.clone());
+    app.clipboard().write_text(with_report_link(&text, url.as_deref())).map_err(|e| e.to_string())?;
     {
         let mut g = core.lock();
         g.lessons.iter_mut().filter(|l| l.id == lesson_id).for_each(|l| {
@@ -174,6 +209,23 @@ async fn copy_summary(app: AppHandle, core: St<'_>, lesson_id: String, text: Str
     core.publish();
     cloud::save_summary(core.inner(), &lesson_id, &text).await?;
     cloud::mark_copied(core.inner(), &lesson_id).await
+}
+
+/// 剪贴板里的文字和飞书私信一样，末尾带完整报告链接，老师复制后直接发家长；保存的总结本身不带链接
+fn with_report_link(text: &str, url: Option<&str>) -> String {
+    match url {
+        Some(u) if !text.contains(u) => format!("{}\n\n完整报告：{u}", text.trim_end()),
+        _ => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn report_link_appended_once() {
+    let u = "https://app.jsjy.asia/classroom/report.html?t=abc";
+    assert_eq!(with_report_link("总结\n", Some(u)), format!("总结\n\n完整报告：{u}"));
+    assert_eq!(with_report_link(&format!("总结 {u}"), Some(u)), format!("总结 {u}"));
+    assert_eq!(with_report_link("总结", None), "总结");
 }
 
 #[tauri::command]
@@ -190,6 +242,56 @@ async fn open_main(app: AppHandle, core: St<'_>, lesson_id: Option<String>) -> R
     core.lock().selected = lesson_id;
     core.publish();
     show_main(&app);
+    Ok(())
+}
+
+/// 本机回放要读的目录：课程编号合法、录音是当前老师的（见 Inner::owns_local）
+fn own_lesson_dir(core: &Core, lesson_id: &str) -> R<std::path::PathBuf> {
+    let dir = core.lesson_dir(lesson_id).ok_or("课程编号无效")?;
+    let owner = recorder::read(&dir).map_err(|_| "读不到本机录音")?.owner;
+    if !core.lock().owns_local(lesson_id, &owner) {
+        return Err("这台电脑上没有你的这节课录音".into());
+    }
+    Ok(dir)
+}
+
+/// 本机回放的整节 MP3（只拼校验通过的分段）。读盘和校验放在阻塞线程里，不占引擎锁；二进制直接返回，不走 JSON
+#[tauri::command]
+async fn local_audio(core: St<'_>, lesson_id: String) -> Result<tauri::ipc::Response, String> {
+    let dir = own_lesson_dir(&core, &lesson_id)?;
+    let (p, segs) = tauri::async_runtime::spawn_blocking(move || recorder::read(&dir).map(|lf| (recorder::playable(&dir, &lf), lf.segments.len())))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|_| "读不到本机录音")?;
+    // 这次读的时候校验出的坏段记下来，local_info 不用再读一遍
+    core.lock().verified.insert(lesson_id, (segs, p.bad.clone()));
+    if p.bytes.is_empty() {
+        return Err("读不到本机录音".into());
+    }
+    Ok(tauri::ipc::Response::new(p.bytes))
+}
+
+/// 录音条要的概况：可播秒数、每秒电平（旧录音为空）、坏段、不完整类型。只读 lesson.json；坏段用最近一次真读录音时的校验结果
+#[tauri::command]
+async fn local_info(core: St<'_>, lesson_id: String) -> R<Value> {
+    let dir = own_lesson_dir(&core, &lesson_id)?;
+    let verified = core.lock().verified.get(&lesson_id).cloned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let lf = recorder::read(&dir).map_err(|_| "读不到本机录音")?;
+        let bad = verified.filter(|(n, _)| *n == lf.segments.len()).map(|(_, b)| b).unwrap_or_default();
+        let p = recorder::outline(&lf, &bad);
+        // 暂停时段换成录音里的秒（录音中途断过时会有偏差，只用来在「声音很小」的判断里排除暂停）
+        let pauses: Vec<(i64, i64)> = lf.pauses.iter().map(|(a, b)| ((a - lf.started_at) / 1000, (b - lf.started_at) / 1000)).collect();
+        Ok(serde_json::json!({ "sec": p.sec, "levels": p.levels, "bad": p.bad, "note": recorder::local_note(&lf, &p.bad), "pauses": pauses }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 老师点开一节「整理中」的课：同切回窗口的规则
+#[tauri::command]
+async fn peek_status(core: St<'_>) -> R {
+    core.inner().status_if_stale();
     Ok(())
 }
 
@@ -242,11 +344,12 @@ fn show_main(app: &AppHandle) {
         let _ = w.set_focus();
     }
     if let Some(core) = app.try_state::<Arc<Core>>() {
-        let last = core.last_fetch.load(std::sync::atomic::Ordering::Relaxed);
-        if last != 0 && engine::now_ms() - last > 10 * engine::MIN {
-            core.kick_fetch.notify_one();
+        let last = core.last_status_fetch.load(std::sync::atomic::Ordering::Relaxed);
+        if engine::now_ms() - last > 10 * engine::MIN {
+            core.request_status();
         }
         update::on_open(core.inner());
+        diar::maybe_download(core.inner());
     }
 }
 
@@ -288,19 +391,82 @@ fn on_menu(app: AppHandle, id: String) {
             show_main(&app);
             let _ = app.emit("open-settings", ());
         }
-        "quit" => {
-            core.shutdown(); // 先把最后一段写盘、记 endedAt
-            app.exit(0);
+        "install" => {
+            if let Err(e) = update::install(&core) {
+                eprintln!("[menu] install: {e}");
+            }
         }
+        "quit" => confirm_quit(&app),
         _ => {}
     }
 }
 
+/// macOS 菜单栏「菁仕课堂 → 退出」（Cmd+Q）：系统自带的退出项直接结束进程、拦不住，换成自己的，同样先问
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(app)?;
+    if let Some(MenuItemKind::Submenu(first)) = menu.items()?.into_iter().next() {
+        let n = first.items()?.len();
+        first.remove_at(n.saturating_sub(1))?; // 默认菜单里最后一项是「退出」
+        first.append(&MenuItem::with_id(app, "app-quit", "退出菁仕课堂", true, Some("CmdOrCtrl+Q"))?)?;
+    }
+    Ok(menu)
+}
+
+/// 老师点了「退出」并确认过（或没有要传的）：ExitRequested 里不再拦
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 弹窗已经开着：再按 Cmd+Q 不叠第二个
+static ASKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 退出前：正在录或还有录音没传到云端，弹窗问一下，点「仍然退出」才退。录音都在本机，下次打开接着传。
+fn confirm_quit(app: &AppHandle) {
+    let core = app.state::<Arc<Core>>().inner().clone();
+    let quit = {
+        let (app, core) = (app.clone(), core.clone());
+        move || {
+            QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+            core.shutdown(); // 先把最后一段写盘、记 endedAt
+            app.exit(0);
+        }
+    };
+    let Some((recording, minutes)) = core.unsent_minutes() else { return quit() };
+    if ASKING.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let left = if minutes > 0 { format!("还有约 {minutes} 分钟录音没传到云端") } else { "还有录音没传到云端".into() };
+    let text = if recording {
+        format!("正在录制这节课，退出会结束录制。{left}，录音保存在这台电脑上，下次打开菁仕课堂会接着上传，传完才出报告。")
+    } else {
+        format!("{left}。录音保存在这台电脑上，下次打开菁仕课堂会接着上传，传完才出报告。")
+    };
+    app.dialog()
+        .message(text)
+        .title(if recording { "正在录制" } else { "录音还没传完" })
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("仍然退出".into(), "先不退出".into()))
+        .show(move |ok| {
+            ASKING.store(false, std::sync::atomic::Ordering::Relaxed);
+            if ok {
+                quit();
+            }
+        });
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu);
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
+        .on_menu_event(|app, e| {
+            if e.id().as_ref() == "app-quit" {
+                confirm_quit(app);
+            }
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
         .invoke_handler(tauri::generate_handler![
@@ -310,6 +476,8 @@ fn main() {
             refresh_lessons,
             check_update,
             install_update,
+            snooze_update,
+            fit_update,
             delete_lesson,
             start_recording,
             start_adhoc,
@@ -321,6 +489,8 @@ fn main() {
             pause_recording,
             cancel_stop,
             still_chatting,
+            dismiss_sys,
+            open_sys_settings,
             merge_lessons,
             end_recording,
             keep_recording,
@@ -329,6 +499,15 @@ fn main() {
             copy_summary,
             open_report,
             open_main,
+            local_audio,
+            review::review_identity,
+            review::review_audio,
+            review::export_slice,
+            review::pick_export_dir,
+            review::export_slice_to_dir,
+            review::open_export_dir,
+            local_info,
+            peek_status,
             hide_toast,
             set_autostart,
             resize_pill,
@@ -338,6 +517,7 @@ fn main() {
         .setup(|app| {
             let core = Core::new(app.handle().clone())?;
             app.manage(core.clone());
+            update::after_restart(&core);
 
             // 首次运行默认开机自启（开发构建不注册，免得把 debug 二进制加进登录项）
             let al = app.autolaunch();
@@ -387,6 +567,15 @@ fn main() {
             });
             tauri::async_runtime::spawn(cloud::fetch_loop(core.clone()));
             tauri::async_runtime::spawn(update::on_start(core.clone()));
+            // 本机分人模型包：启动 1 分钟后补下一次（功能关着时什么都不做）；之后只在打开主窗口、一节课传完时再试
+            if diar::enabled() {
+                let c = core.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    diar::maybe_download(&c);
+                });
+            }
+            tauri::async_runtime::spawn(cloud::fetch_teacher_id(core.clone()));
             tauri::async_runtime::spawn(cloud::upload_loop(core));
             Ok(())
         })
@@ -396,12 +585,23 @@ fn main() {
                 api.prevent_close();
                 let _ = w.hide();
             }
+            // 切回主窗口：有课在整理就看一眼（总结可能先出来了），30 秒内拉过不拉。不定时查
+            if let (WindowEvent::Focused(true), "main") = (e, w.label()) {
+                if let Some(core) = w.try_state::<Arc<Core>>() {
+                    core.inner().status_if_stale();
+                }
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while building 菁仕课堂")
         .run(|app, e| match e {
-            RunEvent::ExitRequested { .. } => {
-                if let Some(core) = app.try_state::<Arc<Core>>() {
+            RunEvent::ExitRequested { api, code, .. } => {
+                // Cmd+Q、Dock 退出也先问：还有录音没传完时拦下来弹窗
+                let pending = app.try_state::<Arc<Core>>().is_some_and(|core| core.unsent_minutes().is_some());
+                if code.is_none() && pending && !QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+                    api.prevent_exit();
+                    confirm_quit(app);
+                } else if let Some(core) = app.try_state::<Arc<Core>>() {
                     core.shutdown();
                 }
             }

@@ -8,13 +8,14 @@ UI / UX 唯一依据：`docs/MVP.html`（老师端，含「随时录制」三步
 - **桌面端：Tauri 2**（一套代码出 macOS `.dmg` 与 Windows `.msi/.exe`，安装包约 10 MB）。
   - 录音、切段、上传、课表轮询、状态机全部在 **Rust** 里跑，窗口关掉 / 隐藏都不影响录音；
     规避了方案文档里担心的「Mac WebView 后台录音受限」。
-  - 录音：`cpal` 采集 → 单声道 → 线性重采样 16 kHz → `mp3lame-encoder` 32 kbps MP3，每 30 秒一段（约 120 KB，一小时约 14 MB）。
+  - 录音：`cpal` 采集 → 单声道 → `sonora`（WebRTC 声音处理的纯 Rust 移植：高通、低档降噪、AGC2 自动增益加限幅，同时降到 16 kHz） → `mp3lame-encoder` 32 kbps MP3，每 30 秒一段（约 120 KB，一小时约 14 MB）。
+    电平、「有人在说话」看的是处理前的原始音量，增益不影响自动结束和空录音判断。finish 里带 `mic`：设备名、系统、采样率、每个声道处理前的平均 dBFS（`chDb`）、前两路相关系数（`corr`，≈-1 为反相），排查 Windows 阵列麦空声道或反相用（0.1.15 起）。
     MP3 帧可直接按字节拼接，云端不需要 ffmpeg。
-  - Web 层（Vite + 原生 TS，无框架）只负责渲染三个窗口：`main`（主窗口）、`pill`（顶部胶囊）、`toast`（右上角通知）。
+  - Web 层（Vite + 原生 TS，无框架）只负责渲染这几个窗口：`main`（主窗口）、`pill`（顶部胶囊）、`toast`（右上角通知）、`fab`（随时录制悬浮按钮）、`update`（屏幕中间的新版本弹窗，0.1.21 起）。
   - 菜单栏 / 托盘用 Tauri 原生托盘菜单；macOS 菜单栏标题显示录制计时。
 - **云端：CloudBase（环境 `jingshi-test-d5gp401i44a0fa7a7`）**
-  - HTTP 云函数 `classroom-api`（路径 `https://app.jsjy.asia/classroom-api`）+ 腾讯云转写完成回调推进处理流水线，每 30 分钟定时触发兜底。
-  - PostgreSQL 表 `classroom_lessons`、`classroom_segments`、`classroom_sessions`、`classroom_auth`（本环境没有文档型数据库）；Storage 私有桶 `classroom` 放录音分段与合并后的 MP3。
+  - HTTP 云函数 `classroom-api`（路径 `https://app.jsjy.asia/classroom-api`）+ 腾讯云转写完成回调推进处理流水线，北京时间 03:00、22:45 定时兜底，录课请求到来时也会顺带推进待办。
+  - PostgreSQL 表 `classroom_lessons`、`classroom_segments`、`classroom_sessions`、`classroom_auth`（本环境没有文档型数据库）；Storage 私有桶 `classroom` 放直传的整段 MP3、保险录音和旧版分段。
   - 静态托管 `https://app.jsjy.asia/classroom/report.html?t=<token>` 承载完整报告。
 - **登录：飞书网页授权**（应用 = 机器人「课表分析」`cli_a93a4faca0f8dcb6`，与老师档案「飞书账号」同一应用，open_id 一致）。
 
@@ -22,7 +23,7 @@ UI / UX 唯一依据：`docs/MVP.html`（老师端，含「随时录制」三步
 
 1. App `GET /auth/start` → `{ state, url }`，用系统浏览器打开 `url`（飞书授权页，redirect_uri = `/classroom-api/auth/callback`）。
 2. 飞书回调 `/auth/callback?code&state`：云函数换 user_access_token → 取 open_id/姓名 → 在老师档案表按「飞书账号」找老师（课表名优先，否则姓名）→ 生成 session token 写库，页面显示「登录成功，可以回到菁仕课堂」。
-3. App 每 2 秒 `GET /auth/poll?state=` 直到拿到 `{ token, teacher }`（state 10 分钟过期）。token 存本机 app 数据目录。
+3. App 每 2 秒 `GET /auth/poll?state=` 直到拿到 `{ token, teacher }`（state 10 分钟过期）。token 存本机 app 数据目录。0.1.12 起使用有效期 30 天的签名令牌，距过期 7 天内有成功请求就续期。升级时旧令牌首次请求换成签名令牌。
 
 ## HTTP 接口（除 auth/* 与 report 外均需 `Authorization: Bearer <token>`）
 
@@ -34,9 +35,12 @@ UI / UX 唯一依据：`docs/MVP.html`（老师端，含「随时录制」三步
 | `GET /auth/callback?code&state` | HTML 页面 |
 | `GET /auth/poll?state` | 202 `{ pending: true }` / 200 `{ token, teacher: { name } }` |
 | `GET /me` | `{ teacher: { name } }` |
-| `GET /lessons` | 这位老师最近 7 天 + 明天的课，见下方 `Lesson` |
+| `GET /schedule` | 同一时间范围的飞书课表，不取录音或报告状态，签名会话无需查库 |
+| `GET /lessons` | 这位老师最近 7 天 + 明天的课及录音、报告状态，见下方 `Lesson` |
+| `POST /lessons/:id/part-url?n=&first=1?&fails=&last=` | 0.1.14 起分块：给第 n 块（分段 n*10+1…n*10+10）签发 60 秒 PUT 地址 `{url}`，对象名 `{id}/p-{sha256(openId\|device) 前 16 位}/{n:03}.mp3`。第一块带 `first=1`：认课、认电脑、记 `partsAt`，云端已接手时返回 `{done:true}`；之后的块只验签名令牌、不查库 |
+| `POST /lessons/:id/upload-url?kind=final\|early` | 给本人的课签发 60 秒 PUT 地址。返回 `{url}`；云端已接手时返回 `{done:true}`；随时录制只有 final |
 | `POST /lessons/:id/segments/:seq` | body = 原始 MP3 字节（HTTP 访问层以 base64 传入），header `x-sha256`；重复上传覆盖 → `{ ok: true }` |
-| `POST /lessons/:id/finish` | `{ startedAt, endedAt, segments: [{ seq, sha256, bytes }], topic?, kind?, pauses? }`（ISO 时间；`topic` / `kind = adhoc | meeting` 只对随时录制有效；`pauses = [{ start, end }]` 是老师点了暂停的时段，0.1.9 起）→ `{ missing: number[] }`；为空即开始处理 |
+| `POST /lessons/:id/finish` | `{ startedAt, endedAt, audio: { sha256, bytes }, topic?, kind?, pauses? }`。旧版用 `segments: [{ seq, sha256, bytes }]`（ISO 时间；`topic` / `kind = adhoc \| meeting` 只对随时录制有效；`pauses = [{ start, end }]` 是老师点了暂停的时段，0.1.9 起）→ `{ missing: number[] }`；为空即开始处理。直传对象大小不符时还会返回 `reupload: true`。0.1.14 起分块的课另带 `parts: [{ n, bytes }]`，`audio` 是整节的校验值：云端按块大小核对，`missing` 是要补传的块号；齐了马上拼（拼好的 sha256 必须对上），缺块等到 endedAt 后 2 小时再用已到的块出报告 |
 | `PUT /lessons/:id/summary` | `{ text }` 保存老师改过的总结 |
 | `POST /lessons/:id/copied` | 标记已复制 |
 | `POST /lessons/:id/discard` | 老师在 App 里删了这节课：没出报告的不再处理（标失败、次数用满）；合并反馈直接删掉那一行 |
@@ -57,17 +61,22 @@ UI / UX 唯一依据：`docs/MVP.html`（老师端，含「随时录制」三步
 | 请求头 `x-view-as: <open_id>` | 超级管理员切到某位老师的视角：之后的请求按这位老师的权限（只看、只改他的课） |
 | `PUT /admin/lessons/:id/transcript` | 后台改转写（错字、划词全部替换、说话人改名）。body `{transcript, base}`，`base` 是打开编辑时转写的 sha256，对不上返回 409；第一次改时机器原文存进 `rawTranscript`；会议按新名字重算发言占比 |
 | `POST /admin/lessons/:id/retry` | 失败的课把 `attempts` 清零并立刻重跑 |
-| `POST /asr/callback?lesson=` | 腾讯云录音识别转完的回调（不鉴权，只按编号推进，实际状态以 DescribeTaskStatus 为准） |
+| `POST /asr/callback?lesson=` | 腾讯云录音识别转完的回调（不鉴权，只按编号推进，实际状态以 DescribeTaskStatus 为准）。腾讯云的回调带整份转写（1～4 MB），超过 HTTP 访问服务 100 KB 的文本请求体上限会被网关直接拒掉，所以 CallbackUrl 填官网 `https://jsjy.asia/api/asr-callback`（菁仕官网仓库），由它丢掉请求体再转到这里 |
 | `GET /admin/prompts` | 最近 30 个版本，第一个是线上 |
 | `POST /admin/prompts` | `{ prompts, base }`，`base` 不是当前线上版本号时 409 |
 | `POST /admin/preview` | `{ prompts, lessonId }` 或 `{ prompts, transcript }` → `{ parentSummary, reportData }`，不写库 |
+| `GET /admin/styles` | 老师的总结风格：超级管理员拿全部，老师只拿自己的；`base` / `baseVersion` = 线上通用版的家长总结和版本号 |
+| `PUT /admin/styles/:openId` | `{ parent, base, baseVersion, teacherName }` 保存风格，`base` = 起草时风格的 `updatedAt`（没有是 0），从通用版起草的还要带起草时的通用版本号 `baseVersion`；新建靠主键冲突、更新带 `updatedAt=eq.base` 条件，撞上返回 409 `STALE` / `STALE_BASE`；老师只能改自己的 |
+| `DELETE /admin/styles/:openId?base=` | 恢复通用版，同样带 `base` 条件 |
+| `POST /admin/styles/preview` | `{ parent, lessonId, openId }` → `{ parentSummary, sent }`：课必须是 `openId` 这位老师的；用存好的课堂档案只重写家长总结（约 10–15 秒），不写库；`sent` = 这节课当时的总结。按存下去以后真正会怎么跑：这位老师还没有风格且草稿和线上通用版一字不差 = 通用版，否则套底线 |
+| `GET /admin/lessons?tryable=1&teacherOpenId=` | 试写可选的课：有课堂档案的课程 / 随时录制（`teacherOpenId` 只给超级管理员用） |
 | `POST /admin/uploads/:uid/:n`、`POST /admin/uploads/:uid/finish`、`GET /admin/asr/:taskId` | 测试音频分块上传（每块 ≤ 2 MB）→ 拼回 → 腾讯云识别 → 轮询转写 |
 
 学情报告预览复用 `report.html`：后台把 `reportData` 写进同域 localStorage（`classroom-preview:draft|live`），用 `report.html#preview=draft` 打开。
 
-随时录制：课程编号 `adhoc-<16 位 hex>` 由 App 生成，`:id` 同样接受。第一次上传分段时按当前老师建档（不查课表），finish 时写入主题、类型和真实起止时间。
+随时录制：课程编号 `adhoc-<16 位 hex>` 由 App 生成，`:id` 同样接受。第一次申请上传地址或上传分段时按当前老师建档（不查课表），finish 时写入主题、类型和真实起止时间。
 `kind = meeting` 的整理成结构化会议纪要（`MeetingReport`：板块 → 议题、决定、待办、待跟进、发言占比；提示词是后台第四栏「会议纪要」，不套通用规则），纯文本【决定】【待办】【待跟进】由程序从同一份数据拼出，纪要网页同样走 `report.html?t=`（版式见 `docs/meeting-report.html`）；不判断老师 / 学生，不出家长总结和学情报告；`adhoc` 与课表课一样出家长总结和学情报告。
-录音（分段 + merged.mp3）保留 30 天，转写入库后先删分段；过期后删 merged.mp3、记 `audioDeletedAt`，转写和总结一直保留。
+录音保留 30 天。转写入库后删分段和未使用的保险音频；过期后删本课剩余的录音并记 `audioDeletedAt`，转写和总结一直保留。
 
 ```ts
 type LessonStatus = "upcoming" | "recording" | "processing" | "done" | "cancelled" | "failed" | "empty"; // failed、empty 从 0.1.10 起
@@ -80,7 +89,7 @@ interface Lesson {
   endAt: number;
   title: string;       // "IG 物理 · 小雨"  = 课程类型 · 学生
   topic: string;       // 云端整理出的主题 · 上课地点，可为空
-  status: LessonStatus;// 服务端视角；recording = 已收到分段但未 finish
+  status: LessonStatus;// 服务端视角；recording = 已签发上传地址或收到旧版分段，尚未 finish
   copied: boolean;
   summary?: string;    // done 时给出（老师改过的版本优先）
   reportUrl?: string;  // done 时给出
@@ -116,38 +125,44 @@ interface AppState {
     autoStopAt: string;                    // "17:10"
     autoStartAt: string;                   // "15:57"（pre 模式）
     savedSegments: number;
-    uploadedSegments: number;
+    uploading: boolean;
     online: boolean;
+    sys: "" | "on" | "wait" | "warn" | "miss"; // 网课（0.1.18）：on = 听到过电脑声音；wait = 还没听到先等；warn = 胶囊提醒（打不开马上、没声音开课 5 分钟后）；miss = 提醒后点了「知道了」
+    sysErr: string;                        // 网课：电脑声音打不开的原因（系统太旧等）
   };
   mics: string[]; mic: string;             // 当前麦克风
   autostart: boolean;
+  sysOk: boolean;                          // 0.1.18：这台电脑能录电脑声音（macOS 14.2 以下不能）
   fab: boolean;                            // 设置里「悬浮录制按钮」开着
   toast: { lessonId: string; title: string; body: string; kind?: "pause" } | null; // pause = 暂停满 10 分钟的提醒
   selectedLessonId: string | null;         // 托盘/通知「查看」时让主窗口选中
 }
+// Lesson（0.1.16 起多的字段）：phase（云端整理到哪一步）、recorded（云端有当前老师的录课记录）、localSec / localNote（本机能回听多少秒、哪里不完整）
+// Lesson（0.1.18）：onlineClass = 课表上课地点是「网课」，麦克风之外再录电脑声音
+// Commands（0.1.18）：dismiss_sys（网课提醒「知道了」）、open_sys_settings（macOS 打开「录屏与系统录音」设置）
 ```
 
 Commands（`invoke(name, args)`）：
 `get_state`、`login`、`logout`、`start_recording { lessonId }`、`request_stop`（菜单栏「结束录制…」→ 胶囊 confirm）、`resume_recording`（收起确认 / 暂停后继续）、`cancel_stop`（暂停着收起确认）、
 `pause_recording`、`still_chatting`（暂停提醒里点「还在聊」）、`merge_lessons { mergeId, lessonIds }`（合并反馈，完了重拉课表）、
 `end_recording`、`keep_recording`（问「是否结束」时继续录）、`switch_mic { name }`、`save_summary { lessonId, text }`、
-`copy_summary { lessonId, text }`（写剪贴板 + 保存 + 标记已复制）、`open_report { lessonId }`（系统浏览器）、
-`open_main { lessonId? }`、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
+`copy_summary { lessonId, text }`（写剪贴板，末尾附「完整报告：链接」，和飞书私信一样；保存的总结不带链接 + 保存 + 标记已复制）、`open_report { lessonId }`（系统浏览器）、
+`open_main { lessonId? }`、`local_audio { lessonId }`（本机整节 MP3，二进制）、`local_info { lessonId }`（可播秒数、每秒电平、坏段、不完整类型、暂停时段）、`peek_status`（点开整理中的课：30 秒节流地拉一次）、`hide_toast`、`start_adhoc`（随时录制）、`name_adhoc { lessonId, topic, kind }`、`set_fab { enabled }`、`resize_fab { width, height }`、`set_autostart { enabled }`、`resize_pill { width, height }`、`start_level_preview` / `stop_level_preview`（设置页试音）。
 
 ## 录制规则（来自产品方案）
 
 - 随时录制：屏幕右侧悬浮按钮（`fab` 窗口，4 秒不碰淡成 25% 透明，悬停恢复，可拖动，设置里可关）或菜单栏「随时录制」，点一下开录，不需要课表、不参与自动开录，最长 3 小时。
-  结束后胶囊（和主窗口详情）请老师填主题、选「课程 / 会议」，分段照常上传，填好才提交 finish；10 分钟不填或又开始新的录制，按「课程 · 随时录制 HH:MM」处理。连堂的课到点自动开录时会先停掉随时录制。
+  结束后胶囊（和主窗口详情）请老师填主题、选「课程 / 会议」，停止后先传完整录音，填好才提交 finish；10 分钟不填或又开始新的录制，按「课程 · 随时录制 HH:MM」处理。连堂的课到点自动开录时会先停掉随时录制。
 
-- 拉课表：启动、登录、打开主窗口（10 分钟内不重复）、手动刷新、每天北京时间 7:00；不轮询报告状态（报告好了云端飞书私信老师）。老师可在 App 里删除某节课（只本机隐藏，录音丢弃并通知云端放弃）。开课前 10 分钟 → `pre`（胶囊出现，试音电平）；开课前 3 分钟自动开录；可提前最多 30 分钟手动开录。
+- 后台启动和每天北京时间 7:00 只拉飞书课表。登录、打开主窗口（10 分钟内不重复）和手动刷新会同时拉报告状态；报告好了云端飞书私信老师。老师可在 App 里删除某节课（只本机隐藏，录音丢弃并通知云端放弃）。开课前 10 分钟 → `pre`（胶囊出现，试音电平）；开课前 3 分钟自动开录；可提前最多 30 分钟手动开录。
 - 课表课下课后按声音停：下课时间后连续 3 分钟没人说话（麦克风电平约 -40 dBFS 以下）→ `quiet`，胶囊问「要结束录制吗」并倒计时 1 分钟，没人理就停，点「继续录」或又有人说话就接着按声音判断。上限下课后 30 分钟（最后 1 分钟 `ending` 倒计时，只能「现在停止」），连堂时下一节开录先到就先停。手动结束需二次确认（`confirm`）。
 - 结束要两步：胶囊上「暂停」是实心按钮、「结束」是文字按钮；确认卡片写清已录多久、结束后不能再接着录，红色按钮要按住 1 秒（松手取消），白色「继续录」在原来「结束」的位置，另有「改成暂停」。窗口里点「结束录制」，确认框就出在窗口里。「好像下课了」「下课后 30 分钟」这两个系统提醒仍是一键结束。
 - 暂停：胶囊、窗口、菜单栏都能暂停 / 继续。暂停时录音线程照常每 30 秒切段，但写的是静音（时间轴不断，云端流程不变），「已录」停表；继续时把暂停时段记进 `lesson.json`，finish 时报给云端，档案里挖成「暂停 N 分钟」（算上课时间、不算学习时间，同闲聊）。一次暂停最多提醒两次：满 10 分钟（胶囊 + 通知）、连续 1 分钟听到有人说话（只看音量），点「还在聊」就不再提醒；不会自动继续录。暂停到最晚停止时间照常自动结束。
-- 合盖睡眠：睡着期间不录；睡醒时已过了该停的时间就立刻停，结束时间记成睡着那一刻；没过就接着录。一直不打开电脑，云端在下课后、分段停传 15 分钟（随时录制停传 30 分钟）就用已收到的分段出报告，定时器每 30 分钟一次，所以总结约在下课后 15–45 分钟到；之后 App 补发的 finish 不再重出。
+- 合盖睡眠：睡着期间不录；睡醒时已过了该停的时间就立刻停，结束时间记成睡着那一刻；没过就接着录。0.1.14 起上课时已经边录边传，一直不开电脑的：课表课计划下课 2 小时后（随时录制最后一块传上来 2 小时后），后续录课请求或定时兜底用已到的块出报告并通知管理员。0.1.12–0.1.13 仍用保险录音，更早的版本用分段收尾。
 - 开录 2 分钟仍几乎无声 → `warn`，给出可切换的麦克风；录音不中断。麦克风断开 → 自动切到系统默认。
 - 「临时取消」的课不自动录。连堂：下一节自动开录时间点先停上一节再开下一节。
-- 录制中阻止系统睡眠；关窗只隐藏到菜单栏 / 托盘；App 崩溃重启后若仍在上课时间内自动续录，已录分段继续上传。
-- 分段先落盘（app 数据目录 `recordings/<lessonId>/<seq>.mp3` + `lesson.json` 上传记录）再上传；失败退避 1s→2s→…→5min；云端确认后本机保留 7 天。
+- 录制中阻止系统睡眠；关窗只隐藏到菜单栏 / 托盘；App 崩溃重启后若仍在上课时间内自动续录。
+- 录制时分段落盘（app 数据目录 `recordings/<lessonId>/<seq>.mp3` 和 `lesson.json`），每满 10 段拼成一块直传，`lesson.json` 的 `parts` 记已传的块（字节数对不上就重传）；有块没一次传上记 `partTrouble`，下课后就不再整段直传。退出 App 时正在录或还有没传完的，弹窗确认（「仍然退出」/「先不退出」）。失败退避 1s→2s→…→5min；云端确认后本机保留 7 天。
 
 ## 课堂时间档案与家长报告的时间（2026-10-27）
 
@@ -168,3 +183,16 @@ Commands（`invoke(name, args)`）：
 - 报告：课堂时长 = 各节相加（中间隔多久都不算），「比计划多」按各节计划之和算；时间分布按「第 N 节」分组；不跨天时总结开头写「今天」，跨天写「这两次课（10月22日、10月24日）」。
 - 随时录制（选「课程」的）也能合并（2026-11-01）：它没有学生名，跟谁都能合；课表课仍只能是同一个学生（`mergeStudent`）。从随时录制点开，列出最近 7 天已出报告的随时录制和课表课，勾了某个学生的课表课后别的学生的课变灰；全是随时录制时标题用最后一节的主题（如「雅思口语 · 合并反馈」）。会议不能合并。
 - 老师自己点的，不发飞书通知、App 不弹通知。「重新选课程」用同一编号重出（报告链接不变，老师改过的总结清掉）；删除只删这一行，单节不受影响。
+
+
+### 课后手动分课（桌面客户端）
+
+课程详情支持在合并失败或课后整理时打开原录音。合并反馈按其来源课程顺序读取，老师也可选择当天的课程或导入本机文件。时间轴使用录音内的累计播放时间。建议点来自文件交接处和两段有声之间的低音量间隔，老师试听后可以分别设置上一节结束和下一节开始。两端之间的课间排除出导出的 WAV。
+
+多段录音打开时已按接头预分。只有一段连续录音时，老师可以从建议位置试听，在局部波形确认换课点。保存全部时只选一次文件夹，每节生成一份 WAV。同名文件首次保存时自动加编号；改分界后，界面标出需要重存的节次，并列出本次窗口保存在该文件夹的旧版本，便于核对。课间裁剪只作用于导出文件。
+
+分界、试听和 WAV 编码在老师电脑上完成，新增云端计算资源点为 0。若本机缺原录音，老师打开或补读该录音时才请求现有云端文件，资源用量随实际请求和下载量计。日常无需人工同步；缺音频先看来源旁的读取提示，导出问题按课程行的实际文件名和保存目录核对。
+
+桌面优先检查当前教师在本机已结束、在保留期内且分段校验完整的录音。旧本机记录没有可核验的账号标记时，回退到 `GET /lessons/:id/review-audio`。云端按登录教师检查课程归属、结束状态、保留期和原录音完整性，按需签发 30 分钟下载链接。源文件不可用时可手动选文件。仅分界随教师和有序音频指纹保存在当前设备。导出直接写老师选择的文件。原总结和家长报告沿用原版本。
+
+运行成本按打开次数计算。本机命中时不请求云端；每节云端回退执行一次鉴权与课程查询，完整合并音频需一次签名和一次下载，分段回退按分段数签名和下载。没有新增轮询、转写或模型调用。遇到问题先检查教师账号、录音保留期和清单完整性。

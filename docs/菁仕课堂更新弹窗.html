@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>菁仕课堂 · 新版本弹窗</title>
+<style>
+/* 令牌取自 apps/classroom-recorder/src/desktop/styles.css（main 0.1.20），桌面外壳取自 docs/MVP.html；只做浅色 */
+:root{
+  color-scheme:light;
+  --bg:#f6f7f9; --surface:#fff; --surface-2:#f1f3f6; --text:#16181d; --muted:#5d6573; --faint:#8a919e;
+  --line:#e3e6eb; --accent:#2f6bff; --accent-soft:#e8efff; --rec:#e5484d; --rec-soft:#fdecec;
+  --ok:#1f9d63; --ok-soft:#e5f6ee; --warn:#b7791f; --warn-soft:#fbf3e2;
+  --wall:linear-gradient(135deg,#dfe7f5 0%,#eadff0 45%,#f6e6d8 100%);
+  --shadow:0 1px 2px rgba(16,24,40,.06),0 24px 60px rgba(16,24,40,.18);
+  --radius:14px;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:disabled{cursor:default}
+.num{font-variant-numeric:tabular-nums}
+@keyframes pulse{50%{opacity:.35}}
+@keyframes spin{to{transform:rotate(360deg)}}
+a:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+
+/* ---------- 桌面 ---------- */
+.stage{position:relative;height:100vh;min-height:680px;background:var(--wall);overflow:hidden}
+.menubar{position:absolute;inset:0 0 auto 0;height:28px;display:flex;align-items:center;gap:18px;padding:0 14px;background:rgba(255,255,255,.55);backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);font-size:13px;z-index:60}
+.menubar .spacer{flex:1}
+.tray{position:relative;display:flex;align-items:center;gap:6px;padding:2px 8px;border-radius:6px;cursor:default}
+.tray:hover,.tray.open{background:rgba(127,127,127,.18)}
+.tray svg{width:15px;height:15px}
+.tray .bdg{position:absolute;top:2px;right:5px;width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 1.5px #fff;display:none}
+.tray.has-up .bdg{display:block}
+.tray .rec{display:none;color:var(--rec);font-weight:600;align-items:center;gap:5px}
+.tray.recording .rec{display:inline-flex}
+.tray.recording .rec::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--rec);animation:pulse 1.4s infinite}
+.traymenu{position:absolute;top:26px;right:0;width:250px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:5px;display:none}
+.tray.open .traymenu{display:block}
+.traymenu .status{padding:6px 10px 8px;color:var(--muted);font-size:12px;border-bottom:1px solid var(--line);margin-bottom:4px}
+.traymenu .status b{display:block;color:var(--text);font-size:13px;font-weight:600}
+.traymenu button{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 10px;border-radius:6px}
+.traymenu button:hover{background:var(--accent);color:#fff}
+.traymenu button[disabled]{opacity:.45;pointer-events:none}
+.traymenu button.up{color:var(--accent);font-weight:600}
+.traymenu button.up:hover{color:#fff}
+.traymenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+
+/* ---------- 主窗口（980×620，与 tauri.conf.json 一致） ---------- */
+.win{position:absolute;left:50%;top:72px;transform:translateX(-50%);width:min(980px,calc(100% - 32px));height:min(620px,calc(100% - 100px));
+  background:var(--surface);border-radius:12px;box-shadow:var(--shadow),0 0 0 .5px rgba(0,0,0,.12);overflow:hidden;display:grid;grid-template-rows:42px 1fr;z-index:20;
+  transition:opacity .25s,transform .25s cubic-bezier(.2,.8,.2,1)}
+.win.hidden{opacity:0;transform:translateX(-50%) scale(.97);pointer-events:none}
+.titlebar{display:flex;align-items:center;gap:8px;padding:0 14px;border-bottom:1px solid var(--line);background:var(--surface-2);user-select:none}
+.lights{display:flex;gap:7px;margin-right:10px}
+.lights span{width:12px;height:12px;border-radius:50%;background:#d0d3d9}
+.lights .r{background:#ff5f57;cursor:pointer}.lights .y{background:#febc2e}.lights .g{background:#28c840}
+.titlebar .name{font-weight:600}
+.titlebar .who{margin-left:auto;font-size:12px;color:var(--muted)}
+.recbtn{display:inline-flex;align-items:center;gap:6px;margin-left:6px;padding:4px 11px;border-radius:8px;background:var(--rec-soft);color:var(--rec);font-size:12px;font-weight:600}
+.recbtn i{width:8px;height:8px;border-radius:50%;background:currentColor}
+.recbtn.on i{border-radius:2px;animation:pulse 1.4s infinite}
+.recbtn.paused{background:var(--warn-soft);color:var(--warn)}
+.recbtn.paused i{border-radius:1px;width:8px;background:none;border-left:3px solid currentColor;border-right:3px solid currentColor}
+.iconbtn{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--muted)}
+.iconbtn:hover{background:var(--line);color:var(--text)}
+.iconbtn svg{width:16px;height:16px}
+/* 新：标题栏的更新按钮，比原来的 upchip 大一号、实心 */
+.upbtn{display:inline-flex;align-items:center;gap:6px;margin-left:6px;height:28px;padding:0 12px;border-radius:8px;background:var(--accent);color:#fff;font-size:13px;font-weight:600;white-space:nowrap}
+.upbtn svg{width:14px;height:14px}
+.upbtn:hover{filter:brightness(1.08)}
+.upbtn:disabled{background:var(--surface);color:var(--faint);box-shadow:inset 0 0 0 1px var(--line);filter:none}
+.upbtn.hidden{display:none}
+
+.body{display:grid;grid-template-columns:300px 1fr;min-height:0}
+.list{border-right:1px solid var(--line);overflow:auto;padding:6px 8px 16px}
+.group{padding:12px 8px 4px;font-size:12px;color:var(--faint);font-weight:600}
+.row{display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:10px;width:100%;text-align:left;padding:9px 8px;border-radius:10px}
+.row:hover{background:var(--surface-2)}
+.row.sel{background:var(--accent-soft)}
+.row .time{font-size:12px;color:var(--muted)}
+.row .title{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .side{font-size:12px;color:var(--faint)}
+.row .side.rec{color:var(--rec);font-weight:600}
+.row .side.pz{color:var(--warn);font-weight:600}
+.st{width:14px;height:14px;border-radius:50%;flex:none}
+.st.upcoming{border:2px solid var(--faint)}
+.st.recording{background:var(--rec);box-shadow:0 0 0 3px var(--rec-soft);animation:pulse 1.4s infinite}
+.st.processing{border:2px solid var(--line);border-top-color:var(--accent);animation:spin .8s linear infinite}
+.st.done{background:var(--ok);position:relative}
+.st.done::after{content:"";position:absolute;left:4px;top:2px;width:4px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.detail{overflow:auto;padding:26px 32px 40px}
+.detail h2{margin:0;font-size:22px;letter-spacing:-.2px}
+.meta{color:var(--muted);margin-top:4px;font-size:13px}
+.hero{margin-top:22px;border-radius:var(--radius);padding:28px;text-align:center;border:1px solid var(--line)}
+.hero.rec{background:var(--rec-soft);border-color:transparent}
+.hero.paused{background:var(--warn-soft);border-color:transparent}
+.hero .big{font-size:44px;font-weight:700;letter-spacing:1px}
+.hero .big.red{color:var(--rec)}
+.hero .big.amber{color:var(--warn)}
+.hero .sub{color:var(--muted);margin-top:4px}
+.card{margin-top:22px;border:1px solid var(--line);border-radius:var(--radius)}
+.card-h{padding:12px 16px;border-bottom:1px solid var(--line);font-weight:600}
+.card p{margin:0;padding:14px 16px;line-height:1.75;color:var(--text)}
+
+.primary{background:var(--accent);color:#fff;padding:8px 18px;border-radius:10px;font-weight:600}
+.primary:hover{filter:brightness(1.08)}
+.primary:disabled{opacity:.55;filter:none}
+.ghost{background:var(--surface-2);padding:8px 16px;border-radius:10px;font-weight:600}
+.ghost:hover{background:var(--line)}
+.appicon{width:20px;height:20px;border-radius:6px;background:linear-gradient(135deg,#4c7dff,#2f56d9);display:grid;place-items:center;color:#fff;flex:none}
+.appicon svg{width:12px;height:12px}
+.appicon.lg{width:52px;height:52px;border-radius:13px}
+.appicon.lg svg{width:26px;height:26px}
+.spin{width:14px;height:14px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:spin .8s linear infinite;flex:none}
+
+/* ---------- 胶囊 ---------- */
+.pill{position:absolute;top:40px;left:50%;transform:translateX(-50%);z-index:50;background:rgba(17,18,22,.92);color:#fff;border-radius:999px;padding:7px 8px 7px 16px;display:inline-flex;align-items:center;gap:12px;
+  box-shadow:0 10px 30px rgba(0,0,0,.28);font-size:13px;white-space:nowrap;transition:opacity .3s,transform .3s}
+.pill.hidden{opacity:0;transform:translate(-50%,-14px) scale(.94);pointer-events:none}
+.pill.paused{background:rgba(58,62,70,.95)}
+.pill .t1{font-weight:600}
+.pill .t2{color:rgba(255,255,255,.62);font-size:12px}
+.pill .col{display:flex;flex-direction:column;line-height:1.3}
+.pill .btn{background:rgba(255,255,255,.14);padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
+.pill .btn.red{background:#e5484d}
+.pill .dot{width:9px;height:9px;border-radius:50%;background:#ff5a5f;animation:pulse 1.4s infinite;flex:none}
+.pill .pz{width:9px;height:11px;border-left:3px solid #f5c26b;border-right:3px solid #f5c26b;flex:none}
+.pill.paused .t1{color:#f5c26b}
+.pill .timer{font-weight:600;font-size:15px}
+.pill.form{flex-direction:column;align-items:stretch;gap:10px;width:300px;padding:14px;border-radius:18px;white-space:normal}
+.pill input{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.16);color:#fff;border-radius:10px;padding:8px 10px;font:inherit;outline:none}
+.pill input::placeholder{color:rgba(255,255,255,.4)}
+.pill .foot{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:3px;border-radius:10px;padding:3px;background:rgba(255,255,255,.1)}
+.seg button{padding:5px 12px;border-radius:8px;font-size:13px;font-weight:600;color:rgba(255,255,255,.7)}
+.seg button.on{background:#fff;color:#111}
+
+/* ---------- 通知（右上角，同一个位置一次只放一条） ---------- */
+.toast{position:absolute;top:40px;right:14px;width:360px;background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:12px 14px;z-index:55;
+  transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .3s}
+.toast.hidden{transform:translateX(120%);opacity:0;pointer-events:none}
+.toast .head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.toast .head .ago{margin-left:auto}
+.toast .head .x{width:22px;height:22px;margin:-2px -4px -2px 0;border-radius:6px;display:grid;place-items:center;color:var(--faint);font-size:16px;line-height:1}
+.toast .head .x:hover{background:var(--surface-2);color:var(--text)}
+.toast h4{margin:8px 0 2px;font-size:14px}
+.toast p{margin:0;color:var(--muted);font-size:13px}
+.toast .actions{display:flex;gap:8px;margin-top:10px}
+.toast .actions button{flex:1;padding:7px;border-radius:9px;background:var(--surface-2);font-weight:600;font-size:13px}
+.toast .actions button.primary{background:var(--accent);color:#fff}
+
+/* ---------- 新：更新弹窗（独立置顶窗口，屏幕居中；主窗口关着也会出现） ---------- */
+.veil{position:absolute;inset:28px 0 0;background:rgba(16,24,40,.12);z-index:44;opacity:0;pointer-events:none;transition:opacity .3s}
+.veil.on{opacity:1}
+.upd{position:absolute;left:50%;top:50%;width:min(400px,calc(100% - 32px));z-index:45;background:var(--surface);border-radius:18px;box-shadow:var(--shadow),0 0 0 .5px rgba(0,0,0,.1);padding:26px 26px 20px;
+  transform:translate(-50%,-46%) scale(.96);opacity:0;pointer-events:none;transition:opacity .25s,transform .35s cubic-bezier(.2,.8,.2,1)}
+.upd.on{transform:translate(-50%,-50%) scale(1);opacity:1;pointer-events:auto}
+.upd .top{display:flex;align-items:center;gap:14px}
+.upd h3{margin:0;font-size:18px;letter-spacing:-.2px}
+.upd .ver{font-size:13px;color:var(--muted);margin-top:2px}
+.upd ul{margin:18px 0 0;padding:12px 14px 12px 30px;border-radius:12px;background:var(--surface-2);line-height:1.8}
+.upd li::marker{color:var(--accent)}
+.upd .fail{margin:18px 0 0;padding:10px 14px;border-radius:12px;background:var(--warn-soft);color:var(--warn);font-weight:600;display:flex;align-items:center;gap:8px}
+.upd .fail::before{content:"!";width:18px;height:18px;border-radius:50%;border:2px solid currentColor;display:grid;place-items:center;font-size:11px;line-height:1;flex:none}
+.upd .acts{display:flex;gap:10px;margin-top:20px}
+.upd .acts .primary{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 18px;font-size:15px}
+.upd .acts .ghost{padding:11px 20px;font-size:15px}
+
+/* ---------- 调场景 ---------- */
+.dm{position:fixed;left:14px;bottom:14px;width:316px;z-index:100;background:rgba(255,255,255,.96);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);font-size:13px;backdrop-filter:blur(20px)}
+.dm > summary{list-style:none;cursor:pointer;padding:10px 14px;font-weight:600;display:flex;align-items:center;justify-content:space-between}
+.dm > summary::-webkit-details-marker{display:none}
+.dm > summary::after{content:"▾";color:var(--faint)}
+.dm:not([open]) > summary::after{content:"▸"}
+.dm .in{padding:0 14px 14px;max-height:calc(100vh - 80px);overflow:auto}
+.dm h5{margin:12px 0 6px;font-size:12px;color:var(--faint)}
+.dm .sc{display:flex;flex-wrap:wrap;gap:6px}
+.dm .sc button{padding:4px 10px;border-radius:8px;background:var(--surface-2);font-size:12px;font-weight:600;color:var(--muted)}
+.dm .sc button:hover{color:var(--text)}
+.dm .sc button.on{background:var(--accent);color:#fff}
+.tl{position:relative;height:30px;margin-top:4px;border-radius:6px;background:var(--accent-soft);overflow:hidden}
+.tl i{position:absolute;top:0;bottom:0}
+.tl i.buf{background:repeating-linear-gradient(135deg,#f6dfae 0 4px,#fbf3e2 4px 8px)}
+.tl i.les{background:#c9ced8}
+.tl i.now{width:2px;background:var(--text);margin-left:-1px}
+.tlx{display:flex;justify-content:space-between;font-size:11px;color:var(--faint);margin-top:2px}
+.dm input[type=range]{width:100%;margin:6px 0 0;accent-color:var(--text)}
+.legend{display:flex;gap:12px;font-size:11px;color:var(--muted);margin-top:4px}
+.legend span{display:inline-flex;align-items:center;gap:4px}
+.legend b{width:12px;height:10px;border-radius:2px;display:inline-block}
+.tg{display:flex;align-items:center;justify-content:space-between;margin-top:10px}
+.switch{width:36px;height:22px;border-radius:11px;background:var(--accent);position:relative;flex:none}
+.switch::after{content:"";position:absolute;right:3px;top:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:right .2s}
+.switch.off{background:var(--line)}.switch.off::after{right:17px}
+
+@media (max-width:900px){
+  .body{grid-template-columns:1fr}
+  .list{display:none}
+  .toast{width:calc(100% - 28px)}
+}
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage">
+  <div class="menubar">
+    <span style="font-weight:700"></span><span>Finder</span><span>文件</span><span>编辑</span>
+    <span class="spacer"></span>
+    <div class="tray" id="tray">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <span class="bdg"></span>
+      <span class="rec num" id="trayTimer"></span>
+      <div class="traymenu" id="trayMenu"></div>
+    </div>
+    <span class="num" id="clock"></span>
+  </div>
+
+  <div class="pill hidden" id="pill"></div>
+  <div class="toast hidden" id="toast"></div>
+
+  <div class="win" id="win">
+    <div class="titlebar">
+      <div class="lights"><span class="r" data-act="close" title="关闭窗口"></span><span class="y"></span><span class="g"></span></div>
+      <span class="name">菁仕课堂</span>
+      <span class="who">王老师 · 飞书已登录</span>
+      <button class="upbtn hidden" id="upbtn" data-act="install"></button>
+      <button class="recbtn" id="recbtn"><i></i><span>开始录制</span></button>
+      <button class="iconbtn" title="刷新课表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg></button>
+      <button class="iconbtn" title="设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    </div>
+    <div class="body"><div class="list" id="list"></div><div class="detail" id="detail"></div></div>
+  </div>
+
+  <div class="veil" id="veil"></div>
+  <div class="upd" id="upd" role="dialog" aria-modal="true" aria-labelledby="updTitle"></div>
+</div>
+
+<details class="dm" id="dm" open>
+  <summary>调场景</summary>
+  <div class="in">
+    <div class="tl" id="tl"></div>
+    <div class="tlx"><span>8:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>22:00</span></div>
+    <input type="range" id="clockRange" min="480" max="1320" step="5" aria-label="现在几点">
+    <div class="legend"><span><b style="background:var(--accent-soft)"></b>可弹出</span><span><b style="background:#f6dfae"></b>课前 30 / 课后 40 分钟</span><span><b style="background:#c9ced8"></b>上课</span></div>
+    <div class="tg"><span>主窗口</span><button class="switch" id="mainSw" aria-label="主窗口开关"></button></div>
+    <h5>空闲</h5><div class="sc" data-g="idle"></div>
+    <h5>不打扰</h5><div class="sc" data-g="busy"></div>
+    <h5>更新</h5><div class="sc" data-g="up"></div>
+  </div>
+</details>
+
+<script>
+const OLD = '0.1.20', NEW = '0.1.21';
+const NOTES = ['网课能同时录到电脑里的声音', '录完马上能回放', '断网后自动补传录音'];
+const BUF = 30, AUTO = 3, PILL = 10, UPLOAD = 4, AFTER = 40; // 分钟：课前不打扰 / 自动开录 / 胶囊出现 / 下课后补传 / 下课后不打扰（可能拖堂）
+const L = [
+  { id: 'a', s: '10:00', e: '11:30', title: '小雨 · 雅思口语' },
+  { id: 'b', s: '13:30', e: '15:00', title: '浩然 · 托福阅读' },
+  { id: 'c', s: '15:15', e: '16:45', title: '浩然 · 托福写作' },
+  { id: 'd', s: '19:00', e: '20:30', title: '子涵 · SAT 数学' },
+].map(l => ({ ...l, S: m(l.s), E: m(l.e) }));
+function m(hm) { const [h, mm] = hm.split(':').map(Number); return h * 60 + mm; }
+const hm = t => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+const MIC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/></svg>';
+const UP = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+
+// phase：ready 待更新 · installing 正在更新 · failed 没成功 · done 已更新
+let S = { t: 12 * 60 + 20, main: false, paused: false, naming: false, summary: false, snooze: 0, phase: 'ready', sel: null, scene: 'idle-closed' };
+
+/** 现在 App 在干什么（只看课表 + 录制状态，不用额外检查） */
+function base(t) {
+  for (const l of L) {
+    if (t >= l.S - AUTO && t < l.E) return { k: 'rec', l };
+    if (t >= l.E && t < l.E + UPLOAD) return { k: 'upload', l };
+  }
+  for (const l of L) if (t >= l.E && t < l.E + AFTER) return { k: 'after', l };
+  for (const l of L) if (t >= l.S - BUF && t < l.S - AUTO) return { k: 'pre', l };
+  return { k: 'idle' };
+}
+const busy = () => base(S.t).k !== 'idle' || S.naming;
+/** 「稍后」= 下一节课下课 40 分钟后；今天没课了就明天打开 App 时 */
+const snoozeEnd = t => { const n = L.find(l => l.E > t); return n ? n.E + AFTER : 24 * 60; };
+const showUpd = () => S.phase === 'installing' || S.phase === 'failed' || (S.phase === 'ready' && !busy() && !S.summary && S.t >= S.snooze);
+const status = l => S.t < l.S - AUTO ? 'upcoming' : S.t < l.E ? 'recording' : S.t < l.E + UPLOAD ? 'processing' : 'done';
+const secOf = l => Math.max(0, (S.t - (l.S - AUTO)) * 60 + 23);
+const mmss = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+
+const $ = id => document.getElementById(id);
+function render() {
+  const b = base(S.t), rec = b.k === 'rec', canUp = S.phase !== 'done';
+  if (!rec) S.paused = false;
+  $('clock').textContent = `周四 ${hm(S.t)}`;
+  $('clockRange').value = S.t;
+
+  // 托盘
+  const tray = $('tray');
+  tray.classList.toggle('recording', rec);
+  tray.classList.toggle('has-up', canUp && S.phase !== 'installing');
+  $('trayTimer').textContent = rec ? mmss(secOf(b.l)) : '';
+  $('trayMenu').innerHTML = `<div class="status"><b>${rec ? (S.paused ? '已暂停' : '正在录制') : '菁仕课堂'}</b>${rec ? b.l.title : `版本 ${S.phase === 'done' ? NEW : OLD}`}</div>
+    ${canUp ? `<button class="up" data-act="install"${busy() ? ' disabled' : ''}>${busy() ? `下课后可更新到 ${NEW}` : `更新到 ${NEW}`}</button><hr>` : ''}
+    <button data-act="open">打开菁仕课堂</button><button>随时录制</button><hr><button>退出</button>`;
+
+  // 主窗口
+  $('win').classList.toggle('hidden', !S.main || S.phase === 'restart');
+  const ub = $('upbtn');
+  ub.classList.toggle('hidden', !canUp);
+  ub.disabled = busy() || S.phase === 'installing';
+  ub.innerHTML = S.phase === 'installing' ? '<span class="spin" style="border-color:var(--line);border-top-color:var(--faint)"></span>正在更新' : busy() ? `下课后可更新到 ${NEW}` : `${UP}更新到 ${NEW}`;
+  const rb = $('recbtn');
+  rb.className = `recbtn${rec ? (S.paused ? ' paused' : ' on') : ''}`;
+  rb.querySelector('span').textContent = rec ? (S.paused ? '继续录制' : '结束录制') : '开始录制';
+  renderList(b);
+
+  // 胶囊
+  const pill = $('pill');
+  let ph = '';
+  if (S.naming) {
+    ph = `<form onsubmit="return false"><div class="t1" style="margin-bottom:8px">这段录音是关于什么？</div><input placeholder="例如：教研周会、雅思口语试讲" style="width:100%"><div class="foot" style="margin-top:10px"><span class="seg"><button class="on" type="button">课程</button><button type="button">会议</button></span><button class="btn" type="button" data-act="named">完成</button></div></form>`;
+  } else if (rec) {
+    ph = S.paused
+      ? `<span class="pz"></span><span class="col"><span class="t1">已暂停</span><span class="t2">${b.l.title}</span></span><button class="btn">继续录</button>`
+      : `<span class="dot"></span><span class="timer num">${mmss(secOf(b.l))}</span><span class="t2">${b.l.title}</span><button class="btn red">结束</button>`;
+  } else if (b.k === 'pre' && S.t >= b.l.S - PILL) {
+    ph = `<span class="col"><span class="t1">${b.l.title}</span><span class="t2">${hm(b.l.S - AUTO)} 自动开始录制</span></span><button class="btn">现在开始</button>`;
+  }
+  pill.className = `pill${S.naming ? ' form' : ''}${S.paused ? ' paused' : ''}${ph ? '' : ' hidden'}`;
+  if (ph) pill.innerHTML = ph;
+
+  // 通知：总结优先，更新弹窗排在它后面
+  const toast = $('toast');
+  if (S.summary) {
+    toast.innerHTML = `<div class="head"><span class="appicon">${MIC}</span>菁仕课堂<span class="ago">现在</span><button class="x" data-act="toast-x" aria-label="关闭">×</button></div>
+      <h4>小雨今天的课堂总结好了</h4><p>今天练了 Part 2 人物描述，小雨能用上周的连接词把故事讲完整，时态还需要再…</p>
+      <div class="actions"><button class="primary" data-act="toast-x">复制总结</button><button data-act="toast-x">查看</button></div>`;
+    toast.classList.remove('hidden');
+  } else if (S.phase === 'done') {
+    toast.innerHTML = `<div class="head"><span class="appicon">${MIC}</span>菁仕课堂<span class="ago">现在</span><button class="x" data-act="done-x" aria-label="关闭">×</button></div>
+      <h4>已更新到 ${NEW}</h4><p>${NOTES.join(' · ')}</p>`;
+    toast.classList.remove('hidden');
+  } else toast.classList.add('hidden');
+
+  // 更新弹窗
+  const on = showUpd();
+  $('upd').classList.toggle('on', on);
+  $('veil').classList.toggle('on', on);
+  if (on) $('upd').innerHTML = S.phase === 'failed'
+    ? `<div class="top"><span class="appicon lg">${MIC}</span><div><h3 id="updTitle">更新到 ${NEW}</h3><div class="ver">当前 ${OLD}</div></div></div>
+       <div class="fail">这次没有更新成功，App 还是 ${OLD}，可以照常录课</div>
+       <div class="acts"><button class="ghost" data-act="later">稍后</button><button class="primary" data-act="install">重试</button></div>`
+    : `<div class="top"><span class="appicon lg">${MIC}</span><div><h3 id="updTitle">菁仕课堂有新版本 ${NEW}</h3><div class="ver">当前 ${OLD}</div></div></div>
+       <ul>${NOTES.map(n => `<li>${n}</li>`).join('')}</ul>
+       <div class="acts">${S.phase === 'installing'
+         ? '<button class="primary" disabled><span class="spin"></span>正在更新，App 会自动重新打开</button>'
+         : '<button class="ghost" data-act="later">稍后</button><button class="primary" data-act="install">立即更新</button>'}</div>`;
+
+  // 调场景
+  $('tl').innerHTML = L.map(l => `<i class="buf" style="${pos(l.S - BUF, l.S - AUTO)}"></i><i class="buf" style="${pos(l.E, l.E + AFTER)}"></i><i class="les" style="${pos(l.S - AUTO, l.E)}"></i>`).join('') + `<i class="now" style="left:${pct(S.t)}%"></i>`;
+  $('mainSw').classList.toggle('off', !S.main);
+  document.querySelectorAll('.dm .sc button').forEach(x => x.classList.toggle('on', x.dataset.s === S.scene));
+}
+const pct = t => ((t - 480) / 840) * 100;
+const pos = (a, z) => `left:${pct(a)}%;width:${pct(z) - pct(a)}%`;
+
+function renderList(b) {
+  let html = '<div class="group">今天</div>';
+  for (const l of L) {
+    const st = status(l);
+    const side = st === 'recording' ? (S.paused ? '<span class="side pz">已暂停</span>' : `<span class="side rec num">${mmss(secOf(l))}</span>`)
+      : st === 'processing' ? '<span class="side">整理中</span>' : st === 'upcoming' ? '<span class="side">待开始</span>' : '<span class="side"></span>';
+    html += `<button class="row ${l.id === selId(b) ? 'sel' : ''}" data-id="${l.id}"><span class="st ${st}"></span><span style="min-width:0"><div class="title">${l.title}</div><div class="time num">${l.s}–${l.e}</div></span>${side}</button>`;
+  }
+  $('list').innerHTML = html;
+  const l = L.find(x => x.id === selId(b)), st = status(l);
+  $('detail').innerHTML = `<h2>${l.title}</h2><div class="meta num">12/03 · ${l.s}–${l.e}</div>` + (
+    st === 'recording' ? (S.paused
+      ? `<div class="hero paused"><div class="big amber num">已暂停</div><div class="sub">这段不录音 · 已录 ${mmss(secOf(l))}</div></div>`
+      : `<div class="hero rec"><div class="big red num">${mmss(secOf(l))}</div><div class="sub">正在录制 · 下课后自动结束</div></div>`)
+    : st === 'processing' ? '<div class="hero"><div class="sub">正在整理课堂总结</div></div>'
+    : st === 'upcoming' ? `<div class="hero"><div class="big num">${l.s}</div><div class="sub">开课前 3 分钟自动开始录制，你什么都不用做</div></div>`
+    : '<div class="card"><div class="card-h">家长总结</div><p>今天练了 Part 2 人物描述，能用上周学的连接词把故事讲完整；过去时还会混用，下节课先做 5 分钟时态快练。</p></div>');
+}
+const selId = b => S.sel ?? (b.l ? b.l.id : (L.find(l => l.E > S.t) ?? L[L.length - 1]).id);
+
+const SCENES = {
+  idle: [
+    ['idle-closed', '弹出 · 主窗口关着', { t: 12 * 60 + 20, main: false }],
+    ['idle-open', '弹出 · 主窗口开着', { t: 12 * 60 + 20, main: true }],
+    ['later', '点了稍后', { t: 12 * 60 + 20, main: true, snooze: snoozeEnd(12 * 60 + 20) }],
+    ['evening', '晚上下课 40 分钟后', { t: 21 * 60 + 15, main: false }],
+  ],
+  busy: [
+    ['pre30', '课前 30 分钟', { t: 9 * 60 + 40, main: true }],
+    ['pre10', '课前 10 分钟', { t: 9 * 60 + 52, main: false }],
+    ['rec', '录制中', { t: 10 * 60 + 35, main: true }],
+    ['paused', '已暂停', { t: 10 * 60 + 35, main: true, paused: true }],
+    ['upload', '下课补传', { t: 11 * 60 + 32, main: true }],
+    ['after', '下课 40 分钟内', { t: 11 * 60 + 55, main: true }],
+    ['naming', '随时录制填主题', { t: 12 * 60 + 40, main: false, naming: true }],
+    ['gap', '连堂课间', { t: 15 * 60 + 6, main: true }],
+    ['summary', '总结通知在前', { t: 12 * 60 + 20, main: false, summary: true }],
+  ],
+  up: [
+    ['installing', '正在更新', { t: 12 * 60 + 20, main: false, phase: 'installing' }],
+    ['failed', '没更新成功', { t: 12 * 60 + 20, main: false, phase: 'failed' }],
+    ['done', '已更新', { t: 12 * 60 + 20, main: true, phase: 'done' }],
+  ],
+};
+const FRESH = { paused: false, naming: false, summary: false, snooze: 0, phase: 'ready', sel: null };
+function scene(id) {
+  for (const g of Object.values(SCENES)) for (const [k, , p] of g) if (k === id) { S = { ...S, ...FRESH, ...p, scene: k }; }
+  clearTimeout(timer);
+  history.replaceState(null, '', `#${id}`);
+  render();
+}
+for (const [g, list] of Object.entries(SCENES))
+  document.querySelector(`.sc[data-g="${g}"]`).innerHTML = list.map(([k, n]) => `<button data-s="${k}">${n}</button>`).join('');
+
+let timer = 0;
+function install() {
+  if (busy()) return;
+  S.phase = 'installing'; S.scene = ''; render();
+  timer = setTimeout(() => { S.phase = 'restart'; render(); timer = setTimeout(() => { S.phase = 'done'; S.main = true; render(); }, 900); }, 2200);
+}
+
+document.addEventListener('click', e => {
+  const sc = e.target.closest('.dm .sc button');
+  if (sc) return scene(sc.dataset.s);
+  if (e.target.closest('#mainSw')) { S.main = !S.main; return render(); }
+  const tray = e.target.closest('#tray');
+  const a = e.target.closest('[data-act]')?.dataset.act;
+  if (!a && tray) { tray.classList.toggle('open'); return; }
+  $('tray').classList.remove('open');
+  const row = e.target.closest('.row');
+  if (row) { S.sel = row.dataset.id; return render(); }
+  if (a === 'install') install();
+  else if (a === 'later') { S.snooze = snoozeEnd(S.t); S.phase = 'ready'; S.scene = ''; render(); }
+  else if (a === 'close') { S.main = false; render(); }
+  else if (a === 'open') { S.main = true; render(); }
+  else if (a === 'named') { S.naming = false; S.scene = ''; render(); }
+  else if (a === 'toast-x') { S.summary = false; S.scene = ''; $('toast').classList.add('hidden'); setTimeout(render, 700); }
+  else if (a === 'done-x') { $('toast').classList.add('hidden'); }
+});
+$('clockRange').addEventListener('input', e => {
+  S = { ...S, t: +e.target.value, paused: false, naming: false, summary: false, scene: '' };
+  if (S.phase === 'failed') S.phase = 'ready';
+  render();
+});
+
+if (innerWidth < 1100) $('dm').open = false; // 窄屏先收起，别挡住弹窗
+const fromHash = () => scene(Object.values(SCENES).flat().some(([k]) => k === location.hash.slice(1)) ? location.hash.slice(1) : 'idle-closed');
+window.addEventListener('hashchange', fromHash);
+fromHash();
+</script>
+</body>
+</html>

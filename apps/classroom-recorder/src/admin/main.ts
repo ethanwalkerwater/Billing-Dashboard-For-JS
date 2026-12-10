@@ -1,6 +1,7 @@
 /**
  * 菁仕课堂后台（/classroom/admin/）：
  * - 课程：录音、转写、家长总结、学情报告（报告直接嵌线上 report.html）
+ * - 总结风格：每位老师自己的家长总结写法（老师改自己的，超级管理员改任何人的），用这位老师的课试写后保存
  * - 提示词：草稿只存在本机浏览器，试生成时草稿和线上各跑一次对比；「应用到全部老师」才写入新版本
  * 接口：classroom-api 的 /admin/*，飞书登录后 token 放 localStorage。
  */
@@ -45,6 +46,7 @@ const ICON = {
   chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m7 10 5 5 5-5"/></svg>',
   people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
   edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  style: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
 };
 
@@ -64,13 +66,21 @@ const when = (ms: number) => {
 const mmss = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const vname = (v: Version) => (v.version ? `v${v.version}` : '默认');
 
-function toast(message: string) {
+/** 右下角提示；带 action 时多一个按钮（如「撤销」），停留久一点 */
+function toast(message: string, action?: { label: string; run: () => void }) {
+  document.querySelector('.toast')?.remove();
   const el = document.createElement('div');
   el.className = 'toast';
   el.setAttribute('role', 'status');
   el.textContent = message;
+  if (action) {
+    const btn = document.createElement('button');
+    btn.textContent = action.label;
+    btn.onclick = () => { el.remove(); action.run(); };
+    el.append(btn);
+  }
   document.body.append(el);
-  setTimeout(() => el.remove(), 2600);
+  setTimeout(() => el.remove(), action ? 8000 : 2600);
 }
 async function copy(text: string, what: string) {
   try {
@@ -113,7 +123,7 @@ async function api<T = any>(path: string, init: RequestInit = {}, asSelf = false
     logout();
     throw new Error('登录已失效，请重新登录');
   }
-  if (!response.ok) throw new Error(body.message || `请求失败（${response.status}）`);
+  if (!response.ok) throw Object.assign(new Error(body.message || `请求失败（${response.status}）`), { code: body.error as string | undefined });
   return body as T;
 }
 const post = <T = any>(path: string, data: unknown) => api<T>(path, { method: 'POST', body: JSON.stringify(data) });
@@ -123,10 +133,12 @@ let main: HTMLElement;
 let isAdmin = false;
 let realAdmin = false;
 let myName = '';
+let myOpenId = '';
 let viewAs: { openId: string; name: string } | null = (() => {
   try { return JSON.parse(sessionStorage.getItem('classroom-admin-view') ?? 'null'); } catch { return null; }
 })();
 let teacherList: { openId: string; name: string }[] = [];
+let teacherListFailed = false;
 
 function setView(next: typeof viewAs) {
   viewAs = next;
@@ -143,6 +155,7 @@ function shell(name: string) {
     <aside>
       <div class="brand"><div class="logo">菁</div><span>菁仕课堂后台</span></div>
       <a class="nav" href="#/lessons" data-nav="lessons">${ICON.lessons}课程</a>
+      <a class="nav" href="#/styles" data-nav="styles">${ICON.style}总结风格</a>
       ${isAdmin ? `<a class="nav" href="#/prompts" data-nav="prompts">${ICON.prompts}提示词</a>
       <a class="nav" href="#/admins" data-nav="admins">${ICON.people}管理员</a>` : ''}
       ${realAdmin ? `<label class="view">查看视角<select id="viewAs">
@@ -154,14 +167,22 @@ function shell(name: string) {
   main = $('#main');
 }
 
+let routeSeq = 0;
 function route() {
-  let [, page = 'lessons', id] = location.hash.match(/^#\/(lessons|prompts|admins)(?:\/(rec\w+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16}))?/) ?? [];
-  if (!isAdmin && page !== 'lessons') page = 'lessons';
+  const mySeq = ++routeSeq;
+  document.querySelector('.toast')?.remove(); // 撤销只对当前页面有效
+  let [, page = 'lessons', id] = location.hash.match(/^#\/(lessons|styles|prompts|admins)(?:\/(rec\w+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16}))?/) ?? [];
+  if (!isAdmin && page !== 'lessons' && page !== 'styles') page = 'lessons';
   document.querySelectorAll('[data-nav]').forEach((a) => a.toggleAttribute('aria-current', false));
   document.querySelector(`[data-nav="${page}"]`)?.setAttribute('aria-current', 'page');
-  const run = (page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons())
-    .then(() => { if (viewAs) main.insertAdjacentHTML('afterbegin', `<div class="viewas">正在以 <b>${esc(viewAs.name)}</b> 的视角查看，看到和能改的都和这位老师一样<button class="btn sm" id="viewExit">回到超级管理员</button></div>`); });
-  run.catch((error: Error) => { if (token) main.innerHTML = `<div class="card empty err">${esc(error.message)}</div>`; });
+  const run = (page === 'styles' ? showStyles() : page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons())
+    .then(viewBanner);
+  run.catch((error: Error) => { if (token && mySeq === routeSeq) main.innerHTML = `<div class="card empty err">${esc(error.message)}</div>`; });
+}
+
+/** 切视角横幅：每次整页重绘后补上 */
+function viewBanner() {
+  if (viewAs && !main.querySelector('.viewas')) main.insertAdjacentHTML('afterbegin', `<div class="viewas">正在以 <b>${esc(viewAs.name)}</b> 的视角查看，看到和能改的都和这位老师一样<button class="btn sm" id="viewExit">回到超级管理员</button></div>`);
 }
 
 // ---------- 课程列表 ----------
@@ -413,6 +434,322 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
 }
 
+// ---------- 总结风格 ----------
+
+interface Style { teacherOpenId: string; teacherName: string; parent: string; updatedAt: number; updatedBy: string }
+interface Draft { text: string; base: number; baseVersion: number }
+/**
+ * 本机草稿：正文 + 起草时看到的版本（个人风格的 updatedAt；从通用版起草时 base = 0、baseVersion = 通用版版本号）。
+ * 保存时带上，别人中途改过或通用版更新过就 409，草稿不丢。
+ */
+const STYLE_DRAFT = (openId: string) => `classroom-style-draft:${openId}`;
+const STYLE_MAX = 20_000;
+const sty = {
+  styles: [] as Style[],
+  base: '',
+  baseVersion: 0,
+  who: { openId: '', name: '' },
+  draft: '',
+  draftBase: 0,
+  draftBaseVersion: 0,
+  lessons: [] as Row[],
+  lessonId: '',
+  out: null as null | { busy?: boolean; error?: string; draft?: string; sent?: string; label?: string },
+  /** 哪份正文试写成功过：只有当前正文试写过才能保存 */
+  tried: null as null | { who: string; text: string },
+  /** 换老师 / 重新加载就 +1：迟到的响应对不上就丢掉 */
+  seq: 0,
+  /** 每次输入 +1：请求回来时正文又改过，就不拿响应覆盖编辑器 */
+  edits: 0,
+  /** 试写、保存、恢复进行中：整页锁住（换老师、换课、改正文、其它按钮、撤销都不能点）；lock 是当前这把锁的编号，只有拿锁的请求能解锁 */
+  busy: false,
+  lock: 0,
+};
+const styleOfWho = () => sty.styles.find((s) => s.teacherOpenId === sty.who.openId);
+/** 编辑器里的起点：自己的风格，没有就是线上通用版 */
+const styleSaved = () => styleOfWho()?.parent ?? sty.base;
+const norm = (t: string) => t.replace(/\r\n?/g, '\n').trim();
+const styleText = () => norm(sty.draft);
+const styleDirty = () => styleText() !== norm(styleSaved());
+const styleValid = () => styleText().length > 0 && styleText().length <= STYLE_MAX;
+const styleTried = () => sty.tried?.who === sty.who.openId && sty.tried.text === styleText();
+const isSelf = () => sty.who.openId === (viewAs?.openId ?? myOpenId);
+/** 请求发出时的页面：老师、加载序号、输入次数都没变，响应才能回填 */
+const snap = () => ({ who: sty.who.openId, seq: sty.seq, edits: sty.edits });
+const onStylesPage = () => location.hash.startsWith('#/styles');
+const onPage = (s: { who: string; seq: number }) => s.who === sty.who.openId && s.seq === sty.seq && onStylesPage();
+/** 锁住整页跑一个请求，跑完（成功失败都）解锁 */
+async function locked<T>(fn: () => Promise<T>): Promise<T> {
+  const mine = ++sty.lock;
+  sty.busy = true;
+  renderStyleOut();
+  try { return await fn(); } finally { if (sty.lock === mine) { sty.busy = false; renderStyleOut(); } }
+}
+/** 撤销提示条：只在还停在原页面时出现；点的时候页面没锁、原老师没换、之后也没再改过才执行 */
+function undoToast(message: string, at: ReturnType<typeof snap>, run: () => Promise<unknown>) {
+  if (!onPage(at)) return;
+  const mark = sty.edits;
+  toast(message, { label: '撤销', run: () => {
+    if (sty.busy || !onPage(at) || sty.edits !== mark) return toast('这一步已经撤销不了了（页面有新的改动）');
+    run().catch((e: Error) => toast(e.message));
+  } });
+}
+/** 超级管理员能选的老师：上过课的 + 已经有风格的 */
+const styleTeachers = () => [...new Map([...teacherList.map((t) => [t.openId, t.name] as const), ...sty.styles.map((x) => [x.teacherOpenId, x.teacherName] as const)]).entries()]
+  .map(([openId, name]) => ({ openId, name })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+
+function readDraft(openId: string): Draft | null {
+  try {
+    const d = JSON.parse(store.get(STYLE_DRAFT(openId)) ?? 'null');
+    return typeof d?.text === 'string' && Number.isFinite(d.base) && Number.isFinite(d.baseVersion) ? d : null;
+  } catch { return null; }
+}
+const writeDraft = (openId: string, d: Draft) => store.set(STYLE_DRAFT(openId), JSON.stringify(d));
+/** 编辑器从「线上现在的样子」重新开始：草稿基于当前版本 */
+function fromSaved() {
+  sty.draft = styleSaved();
+  sty.draftBase = styleOfWho()?.updatedAt ?? 0;
+  sty.draftBaseVersion = sty.baseVersion;
+}
+
+async function showStyles() {
+  main.innerHTML = '<div class="empty"><span class="spin"></span></div>';
+  const seq = ++sty.seq;
+  const { styles, base, baseVersion } = await api<{ styles: Style[]; base: string; baseVersion: number }>('/admin/styles');
+  if (seq !== sty.seq || !onStylesPage()) return; // 加载途中离开了这一页
+  Object.assign(sty, { styles, base, baseVersion, busy: false, lock: sty.lock + 1 }); // 重进页面：之前没回来的请求不能再解这一页的锁
+  const list = styleTeachers();
+  if (isAdmin && !list.length) {
+    main.innerHTML = `<div class="head"><h1>总结风格</h1></div><div class="card empty">${teacherListFailed
+      ? '老师名单没有加载出来 <button class="btn sm" id="styleRetry">重新加载</button>' : '老师录过课以后会出现在这里'}</div>`;
+    return;
+  }
+  // 超级管理员：默认第一位有自己风格的老师；老师（含切视角）：就是自己
+  const keep = isAdmin && list.find((t) => t.openId === sty.who.openId);
+  sty.who = isAdmin ? keep || list.find((t) => styles.some((x) => x.teacherOpenId === t.openId)) || list[0] : viewAs ?? { openId: myOpenId, name: myName };
+  await pickWho();
+}
+
+async function pickWho() {
+  if (!onStylesPage()) return;
+  document.querySelector('.toast')?.remove(); // 上一位老师的撤销不能带到这一位
+  const seq = ++sty.seq;
+  const who = sty.who.openId;
+  const d = readDraft(who);
+  if (d) Object.assign(sty, { draft: d.text, draftBase: d.base, draftBaseVersion: d.baseVersion });
+  else fromSaved();
+  Object.assign(sty, { out: null, tried: null, lessons: [], edits: sty.edits + 1 });
+  main.innerHTML = '<div class="empty"><span class="spin"></span></div>'; // 先撤掉上一位老师的编辑框，免得输入记到别人名下
+  const params = new URLSearchParams({ stage: 'done', tryable: '1' });
+  if (isAdmin) params.set('teacherOpenId', who);
+  const { lessons } = await api<{ lessons: Row[] }>(`/admin/lessons?${params}`);
+  if (!onPage({ who, seq })) return; // 连续切老师、或已经离开这一页
+  sty.lessons = lessons;
+  sty.lessonId = lessons[0]?._id ?? '';
+  renderStyles();
+}
+
+function styleBadge() {
+  const s = styleOfWho();
+  return s ? `<span class="badge b-info"><i></i>自己的风格 · ${when(s.updatedAt)} 保存</span>` : '<span class="badge"><i></i>通用版</span>';
+}
+const dirtyNote = () => (styleDirty()
+  ? `<span class="dot"></span>${styleTried() ? '未保存' : '未保存 · 试写后可保存'}<button class="btn ghost sm" id="styleDiscard">放弃</button>`
+  : '');
+const saveLabel = () => (isSelf() ? '保存为我的风格' : `保存为${esc(sty.who.name)}的风格`);
+
+function renderStyles() {
+  const s = styleOfWho();
+  const picker = isAdmin
+    ? `<select id="styleWho" class="input" aria-label="选择老师" style="width:auto">${styleTeachers().map((t) => `<option value="${esc(t.openId)}" ${t.openId === sty.who.openId ? 'selected' : ''}>${esc(t.name)}${sty.styles.some((x) => x.teacherOpenId === t.openId) ? ' ●' : ''}</option>`).join('')}</select>`
+    : '';
+  const partial = isAdmin && teacherListFailed ? '<div class="card steps">老师名单没有加载完整，有的老师可能不在下拉里 <button class="btn sm" id="styleRetry">重新加载</button></div>' : '';
+  main.innerHTML = `${partial}
+    <div class="head"><div class="row" style="gap:12px"><h1>${isAdmin ? '总结风格' : '我的总结风格'}</h1>${picker}${styleBadge()}<span class="saved" id="styleDirty">${dirtyNote()}</span></div>
+      <div class="row">${s ? '<button class="btn ghost" id="styleReset">恢复通用版</button>' : ''}<button class="btn pri" id="styleSave">${saveLabel()}</button></div></div>
+    <div class="split">
+      <div class="card editor">
+        <textarea class="code prose" id="styleEd" spellcheck="false" maxlength="${STYLE_MAX}" aria-label="家长总结写法">${esc(sty.draft)}</textarea>
+        <div class="hint">保存后只影响之后生成的总结 · {学生} {课程} {日期} {时间} {老师} 自动换成本课信息 · 「只写有依据的内容」等底线由系统自动加上</div>
+      </div>
+      <div class="card test">
+        <h2>试写</h2>
+        ${sty.lessons.length
+          ? `<select id="styleLesson" class="input" aria-label="选择一节课">${sty.lessons.map((l) => `<option value="${esc(l._id)}" ${l._id === sty.lessonId ? 'selected' : ''}>${when(l.startAt)} ${esc([l.student, l.course].filter(Boolean).join(' · '))}</option>`).join('')}</select>
+            <button class="btn pri" id="styleTry">${ICON.spark}用这份写法试写</button>`
+          : '<div class="muted small">还没有可以试写的课</div>'}
+      </div>
+    </div>
+    <span class="sr" aria-live="polite" id="styleSr"></span>
+    <div id="styleOut" class="out"></div>`;
+  viewBanner();
+  renderStyleOut();
+}
+
+/** 按钮、未保存提示、试写结果都跟着当前正文走；请求进行中整页锁住 */
+function renderStyleOut() {
+  const note = $('#styleDirty');
+  if (note) note.innerHTML = dirtyNote();
+  const save = $<HTMLButtonElement>('#styleSave');
+  if (save) save.disabled = sty.busy || !(styleDirty() && styleValid() && styleTried());
+  const btn = $<HTMLButtonElement>('#styleTry');
+  if (btn) btn.disabled = sty.busy || !sty.lessonId || !styleValid();
+  for (const sel of ['#styleWho', '#styleLesson', '#styleReset', '#styleDiscard']) {
+    const el = $<HTMLButtonElement>(sel);
+    if (el) el.disabled = sty.busy;
+  }
+  const ed = $<HTMLTextAreaElement>('#styleEd');
+  if (ed) ed.readOnly = sty.busy;
+  const el = $('#styleOut');
+  const o = sty.out;
+  if (!el) return;
+  if (!o) return void (el.innerHTML = '');
+  if (o.busy) return void (el.innerHTML = '<div class="card steps"><div><span class="spin"></span> 正在按这份写法重写，约 15 秒</div></div>');
+  if (o.error) return void (el.innerHTML = `<div class="card steps err">${esc(o.error)}</div>`);
+  const stale = !styleTried();
+  el.innerHTML = `<div class="row" style="gap:12px"><h2>试写结果</h2><span class="muted small">${esc(o.label)}</span></div>
+    <div class="cmp two">
+      <div><div class="card"><div class="tag${stale ? ' stale' : ''}">${stale ? '写法改过了，重新试写看效果' : '这份写法'}</div><pre class="summary${stale ? ' stale' : ''}">${esc(o.draft)}</pre></div></div>
+      <div><div class="card"><div class="tag">这节课当时的总结</div><pre class="summary">${esc(o.sent || '这节课还没有总结')}</pre></div></div>
+    </div>`;
+}
+const say = (text: string) => { const sr = $('#styleSr'); if (sr) sr.textContent = text; };
+
+function styleEdited() {
+  sty.edits++;
+  if (styleDirty()) writeDraft(sty.who.openId, { text: sty.draft, base: sty.draftBase, baseVersion: sty.draftBaseVersion });
+  else store.del(STYLE_DRAFT(sty.who.openId));
+  renderStyleOut();
+}
+
+async function tryStyle() {
+  const lesson = sty.lessons.find((l) => l._id === sty.lessonId);
+  if (!lesson || sty.busy) return;
+  const at = snap();
+  const text = styleText();
+  sty.out = { busy: true };
+  await locked(async () => {
+    try {
+      const r = await post<{ parentSummary: string; sent: string }>('/admin/styles/preview', { parent: text, lessonId: lesson._id, openId: at.who });
+      if (!onPage(at)) return;
+      sty.out = { draft: r.parentSummary, sent: r.sent, label: `${when(lesson.startAt)} ${[lesson.student, lesson.course].filter(Boolean).join(' · ')}` };
+      sty.tried = { who: at.who, text };
+      say('试写完成');
+    } catch (error) {
+      if (onPage(at)) sty.out = { error: (error as Error).message };
+    }
+  });
+}
+
+/**
+ * 写库成功后：数据总是更新；本机草稿只在内容就是刚提交的那份时才清；
+ * 还停在这位老师、而且提交后没再输入，编辑器才回到线上版本，否则留着新输入（改为基于新版本）。
+ */
+function afterWrite(at: ReturnType<typeof snap>, sentText: string | null, styles: Style[]) {
+  sty.styles = styles;
+  const d = readDraft(at.who);
+  if (d && sentText !== null && norm(d.text) === sentText) store.del(STYLE_DRAFT(at.who));
+  if (!onPage(at)) return;
+  if (sty.edits === at.edits) fromSaved();
+  else {
+    sty.draftBase = styleOfWho()?.updatedAt ?? 0;
+    sty.draftBaseVersion = sty.baseVersion;
+    if (styleDirty()) writeDraft(at.who, { text: sty.draft, base: sty.draftBase, baseVersion: sty.draftBaseVersion });
+  }
+  renderStyles();
+}
+
+/**
+ * 写库（保存、恢复通用版、撤销）都走这里：整个过程锁住页面；撞上冲突在锁里重新拉线上版本（之前的试写随之作废），
+ * 锁放开时页面已经是新版。at = 点按钮那一刻的页面快照，之后的回填、提示条、撤销都认它。
+ */
+function styleWrite(at: ReturnType<typeof snap>, op: () => Promise<void>) {
+  return locked(async () => {
+    try {
+      await op();
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === 'STALE' || code === 'STALE_BASE') return rebaseStyle(at, code);
+      throw error;
+    }
+  }).catch((e: Error) => toast(e.message));
+}
+
+async function saveStyle(text: string, base: number, baseVersion: number, at: ReturnType<typeof snap>, name: string) {
+  const prev = sty.styles.find((x) => x.teacherOpenId === at.who);
+  const { style } = await api<{ style: Style }>(`/admin/styles/${at.who}`, { method: 'PUT', body: JSON.stringify({ parent: text, base, baseVersion, teacherName: name }) });
+  afterWrite(at, text, [...sty.styles.filter((x) => x.teacherOpenId !== at.who), style]);
+  undoToast('已保存，之后下课的家长总结按这份写法', at, () => styleWrite(at, () => (prev
+    ? saveStyle(prev.parent, style.updatedAt, sty.baseVersion, at, name)
+    : resetStyle(style, at, name))));
+}
+
+/** 恢复通用版：删掉这位老师的个人风格；点按钮时的本机草稿一起清掉（之后新输入的保留），撤销时连这份草稿一起放回 */
+async function resetStyle(cur: Style, at: ReturnType<typeof snap>, name: string, undoable = false) {
+  const atClick = readDraft(at.who);
+  await api(`/admin/styles/${at.who}?base=${cur.updatedAt}`, { method: 'DELETE' });
+  const now = readDraft(at.who);
+  if (now && atClick && now.text === atClick.text && now.base === atClick.base) store.del(STYLE_DRAFT(at.who));
+  afterWrite(at, null, sty.styles.filter((x) => x.teacherOpenId !== at.who));
+  if (undoable) undoToast('已恢复通用版', at, () => styleWrite(at, async () => {
+    if (!atClick) {
+      await saveStyle(cur.parent, 0, sty.baseVersion, at, name); // 恢复前没有未保存的草稿：普通保存
+      const back = sty.styles.find((x) => x.teacherOpenId === at.who);
+      // 撤销途中重进过这位老师：页面上的徽标和草稿基线也同步成恢复出来的版本（正文保留新输入的）
+      if (!back || onPage(at) || sty.who.openId !== at.who || !onStylesPage()) return;
+      const d = readDraft(at.who);
+      if (d) writeDraft(at.who, { ...d, base: back.updatedAt, baseVersion: sty.baseVersion });
+      Object.assign(sty, { draftBase: back.updatedAt, draftBaseVersion: sty.baseVersion, tried: null });
+      return renderStyles();
+    }
+    // 先把恢复前没保存的草稿按原老师放回本机和编辑器：中途离开页面、撞上冲突、请求失败都不丢（冲突重载会把它改为基于新版）
+    writeDraft(at.who, { ...atClick, base: cur.updatedAt });
+    if (onPage(at)) {
+      Object.assign(sty, { draft: atClick.text, draftBase: cur.updatedAt, draftBaseVersion: atClick.baseVersion, tried: null });
+      renderStyles();
+    }
+    const mark = sty.edits;
+    await saveStyle(cur.parent, 0, sty.baseVersion, { ...at, edits: -1 }, name); // edits=-1：回来时不拿线上版本覆盖编辑器
+    const back = sty.styles.find((x) => x.teacherOpenId === at.who);
+    if (!back) return;
+    // 本机现在的草稿（可能是撤销途中又写的新稿）改为基于刚恢复出来的版本；和恢复出来的正文一样就不必留
+    const d = readDraft(at.who);
+    if (d && norm(d.text) === norm(back.parent)) store.del(STYLE_DRAFT(at.who));
+    else if (d) writeDraft(at.who, { ...d, base: back.updatedAt, baseVersion: sty.baseVersion });
+    // 还是这位老师的页面（哪怕中途重进过）就同步基线；正文只在原页面、没再输入时换成本机草稿
+    if (sty.who.openId !== at.who || !onStylesPage()) return;
+    if (onPage(at) && sty.edits === mark && d) sty.draft = d.text;
+    Object.assign(sty, { draftBase: back.updatedAt, draftBaseVersion: sty.baseVersion, tried: null });
+    renderStyles();
+  }));
+}
+
+/** 保存撞上别人刚存的新版（或通用版刚更新）：草稿留着、改为基于新版；点「放弃」看到的就是新版，再保存才覆盖 */
+async function rebaseStyle(at: ReturnType<typeof snap>, code?: string) {
+  const { styles, base, baseVersion } = await api<{ styles: Style[]; base: string; baseVersion: number }>('/admin/styles');
+  if (!onPage(at)) return; // 已经换了老师：那位老师的草稿保持原来的版本，下次保存再提醒
+  Object.assign(sty, { styles, base, baseVersion, tried: null }); // 线上变了，之前的试写不算数，要按新版再试
+  sty.draftBase = styleOfWho()?.updatedAt ?? 0;
+  sty.draftBaseVersion = baseVersion;
+  if (styleDirty()) writeDraft(at.who, { text: sty.draft, base: sty.draftBase, baseVersion: sty.draftBaseVersion });
+  renderStyles();
+  toast(`${code === 'STALE_BASE' ? '通用版刚更新过' : '这份风格刚被别人保存过'}。你的草稿还在：点「放弃」看最新版本，再点保存会覆盖它`);
+}
+
+function discardStyle() {
+  const at = snap();
+  const before = readDraft(at.who);
+  store.del(STYLE_DRAFT(at.who));
+  fromSaved();
+  sty.edits++;
+  renderStyles();
+  if (before) undoToast('已放弃改动', { ...at, edits: sty.edits }, async () => {
+    writeDraft(at.who, before);
+    Object.assign(sty, { draft: before.text, draftBase: before.base, draftBaseVersion: before.baseVersion });
+    renderStyles();
+  });
+}
+
 // ---------- 提示词 ----------
 
 const pr = {
@@ -555,6 +892,9 @@ async function transcribe(file: File): Promise<string> {
   for (;;) {
     setBusy(`腾讯云转写中，已等 ${Math.round((Date.now() - started) / 1000)} 秒（1 小时的录音约需几分钟）`);
     await new Promise((resolve) => setTimeout(resolve, 5000));
+    while (document.hidden) {
+      await new Promise<void>((resolve) => document.addEventListener('visibilitychange', () => resolve(), { once: true }));
+    }
     const s = await api<{ status: string; transcript?: string; message?: string }>(`/admin/asr/${taskId}`);
     if (s.status === 'failed') throw new Error(s.message);
     if (s.status === 'done') {
@@ -873,6 +1213,20 @@ document.addEventListener('click', (event) => {
       .then(() => { toast('已重新开始处理，几分钟内出结果'); return showLesson(detail!._id); })
       .catch((e: Error) => toast(e.message));
   }
+  // 总结风格
+  if (id === 'styleTry') return void tryStyle();
+  if (id === 'styleSave') {
+    const at = snap();
+    return void styleWrite(at, () => saveStyle(styleText(), sty.draftBase, sty.draftBaseVersion, at, sty.who.name));
+  }
+  if (id === 'styleRetry') return location.reload();
+  if (id === 'styleDiscard') return discardStyle();
+  if (id === 'styleReset') {
+    const cur = styleOfWho();
+    if (!cur || !confirm(`${isSelf() ? '你' : sty.who.name}之后的家长总结改回通用版？`)) return;
+    const at = snap();
+    return void styleWrite(at, () => resetStyle(cur, at, sty.who.name, true));
+  }
   // 提示词
   if (ds.ptab) return (pr.tab = ds.ptab as keyof Prompts), renderPrompts();
   if (ds.src) return (pr.src = ds.src as typeof pr.src), renderPrompts();
@@ -908,6 +1262,10 @@ document.addEventListener('input', (event) => {
     pr.paste = target.value;
     updateGen();
   }
+  if (target.id === 'styleEd') {
+    sty.draft = target.value;
+    styleEdited();
+  }
 });
 document.addEventListener('change', (event) => {
   const target = event.target as HTMLInputElement;
@@ -922,6 +1280,12 @@ document.addEventListener('change', (event) => {
     loadLessons().catch((e: Error) => toast(e.message));
   }
   if (target.id === 'srcLesson') pr.lessonId = target.value;
+  if (target.id === 'styleLesson') (sty.lessonId = target.value), (sty.out = null), renderStyleOut(); // 换了课，旧结果不再对应
+  if (target.id === 'styleWho') {
+    sty.who = styleTeachers().find((t) => t.openId === target.value) ?? sty.who;
+    const seq = sty.seq + 1; // pickWho 里会 +1，失败时对上了才写错误
+    pickWho().catch((e: Error) => { if (sty.seq === seq && onStylesPage()) main.innerHTML = `<div class="card empty err">${esc(e.message)}</div>`; });
+  }
   if (target.id === 'file' && target.files?.[0]) {
     pr.file = target.files[0];
     pr.fileTranscript = '';
@@ -960,20 +1324,22 @@ document.addEventListener('keydown', (e) => {
 
 if (!token) showLogin();
 else {
-  api<{ name: string; role: 'admin' | 'teacher' }>('/admin/me', {}, true)
-    .then(async ({ name, role }) => {
+  api<{ name: string; role: 'admin' | 'teacher'; openId: string }>('/admin/me', {}, true)
+    .then(async ({ name, role, openId }) => {
       realAdmin = role === 'admin';
       myName = name;
+      myOpenId = openId;
       if (!realAdmin) viewAs = null;
       isAdmin = realAdmin && !viewAs;
       if (realAdmin) {
         // 切视角用的老师名单：上过课的老师（只取一次）
-        const { people } = await api<{ people: { teacherName: string; teacherOpenId: string }[] }>('/admin/people', {}, true).catch(() => ({ people: [] }));
+        const { people } = await api<{ people: { teacherName: string; teacherOpenId: string }[] }>('/admin/people', {}, true)
+          .catch(() => ((teacherListFailed = true), { people: [] as { teacherName: string; teacherOpenId: string }[] }));
         teacherList = [...new Map(people.filter((p) => p.teacherOpenId).map((p) => [p.teacherOpenId, p.teacherName])).entries()]
           .map(([openId, n]) => ({ openId, name: n })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
       }
       shell(name);
-      if (location.hash && !/^#\/(lessons|prompts|admins)/.test(location.hash)) history.replaceState(null, '', location.pathname); // 没有 # = 课程列表
+      if (location.hash && !/^#\/(lessons|styles|prompts|admins)/.test(location.hash)) history.replaceState(null, '', location.pathname); // 没有 # = 课程列表
       route();
     })
     .catch((error: Error) => {

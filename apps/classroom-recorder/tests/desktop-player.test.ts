@@ -1,0 +1,44 @@
+/** 录音条第二行：此刻老师最需要知道的一件事（优先级：本机不完整 → 声音很小 → 云端进度；总结出来后不再说进度） */
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { Lesson } from "../src/desktop/bridge";
+import { clock, playerNote, quietSpans, type LocalInfo } from "../src/desktop/player-note";
+
+const lesson = (p: Partial<Lesson> = {}) => ({ id: "recA", status: "processing", localSec: 3130, ...p }) as Lesson;
+const info = (p: Partial<LocalInfo> = {}): LocalInfo => ({ sec: 3130, levels: Array(3130).fill(60), bad: [], note: "", pauses: [], ...p });
+
+test("时间写法：不到一小时 m:ss，超过 h:mm:ss", () => {
+  assert.equal(clock(0), "0:00");
+  assert.equal(clock(724), "12:04");
+  assert.equal(clock(3725), "1:02:05");
+});
+
+test("声音很小：连续 3 分钟以上才算，暂停的时段不算", () => {
+  const levels = Array(1000).fill(60);
+  levels.fill(5, 100, 279); // 179 秒：不够
+  levels.fill(5, 400, 600); // 200 秒
+  assert.deepEqual(quietSpans(levels), [[400, 600]]);
+  assert.deepEqual(quietSpans(levels, [[390, 610]]), [], "老师点了暂停的那段本来就是静音");
+  assert.deepEqual(quietSpans(Array(200).fill(0)), [[0, 200]], "一直到结尾都很小也要报");
+});
+
+test("第二行的优先级", () => {
+  assert.match(playerNote(lesson({ localNote: "tail" }), null, true)!.text, /最后约 30 秒可能没录上/, "快照里就知道不完整，不等读完");
+  assert.match(playerNote(lesson(), info({ note: "bad", bad: [3, 9], sec: 2760 }), true)!.text, /本机可回听 46 分钟（有 2 段读不出来）/);
+  const levels = Array(3130).fill(60).fill(3, 1082, 1540);
+  const quiet = playerNote(lesson(), info({ levels }), true)!;
+  assert.deepEqual([quiet.text, quiet.seek], ["▲ 18:02–25:40 声音很小，点这里听一下", 1082]);
+  assert.equal(playerNote(lesson({ localNote: "gap" }), info({ levels }), true)!.text, "▲ 本机已保存 52 分钟，中间有中断", "不完整比声音小更要紧");
+});
+
+test("云端进度：上传中 / 离线 / 整理中；总结出来后不再说；上传失败、内容太少照实说", () => {
+  assert.equal(playerNote(lesson({ pendingUpload: true, audioSec: 3130, cloudSec: 2950 }), info(), true)!.text, "正在上传最后 3 分钟");
+  assert.equal(playerNote(lesson({ pendingUpload: true, audioSec: 3130, cloudSec: 2280 }), info(), false)!.text, "云端已收到 38/53 分钟，联网后自动补传");
+  assert.equal(playerNote(lesson(), info(), true)!.text, "正在整理课堂内容，总结好了会出现在上面");
+  assert.equal(playerNote(lesson({ phase: "report", summary: "总结" }), info(), true), null, "总结已出：正常就不说话");
+  assert.equal(playerNote(lesson({ status: "done", summary: "总结" }), info(), true), null);
+  assert.equal(playerNote(lesson({ uploadFailed: true }), info(), true)!.text, "录音上传未完成，请联系教务");
+  assert.equal(playerNote(lesson({ status: "empty", phase: "little" }), info(), true)!.text, "识别到的课堂内容较少，没有生成总结");
+  assert.equal(playerNote(lesson({ status: "empty" }), info(), true)!.text, "云端还没收到，联网后自动补传");
+});
