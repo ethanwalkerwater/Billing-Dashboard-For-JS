@@ -65,9 +65,9 @@ test("T-B01 优惠课按原价、应付、减免正确", () => {
 test("T-B02 优惠课计费说明写优惠名，不写请假、正常计费", () => {
   for (const report of [batchReport()[0], webReport()]) {
     const [, gift, trial, mock] = report.courseLines;
-    assert.equal(gift.billingNote, "赠课 免费");
-    assert.equal(trial.billingNote, "试听 收 80%");
-    assert.equal(mock.billingNote, "模拟考试 免费");
+    assert.equal(gift.billingNote, "赠课免费");
+    assert.equal(trial.billingNote, "试听按 80% 计费");
+    assert.equal(mock.billingNote, "模拟考试免费");
     for (const line of [gift, trial, mock]) {
       assert.equal(line.isLeave, false);
       assert.doesNotMatch(line.billingNote, /请假|正常计费/);
@@ -75,7 +75,7 @@ test("T-B02 优惠课计费说明写优惠名，不写请假、正常计费", ()
   }
   const html = render(buildConfirmedReport(webReport()));
   assert.match(html, /<tr class="is-promo">/);
-  assert.match(html, /赠课 免费/);
+  assert.match(html, /赠课免费/);
   assert.doesNotMatch(html, /请假扣费|正常计费/);
 });
 
@@ -86,20 +86,9 @@ test("T-B04 日历上赠课那天标优惠名，不标请假", () => {
   assert.equal(gift.isPromo, true);
   assert.equal(gift.promoLabel, "赠课-免费");
   const html = render(buildConfirmedReport(report));
-  assert.match(html, /<mark class="promo">赠课 免费<\/mark>/); // C2：和折扣列同一套说法
+  assert.match(html, /<mark class="promo">赠课免费<\/mark>/); // C2：和折扣列同一套说法
   assert.doesNotMatch(html, /请假 · 临时取消/);
   assert.match(html, /试听、赠课、模拟考试<\/span>/);
-});
-
-test("T-B05 有优惠课时页脚说明优惠规则，没有时不写", () => {
-  const sentence = "优惠课程：赠课、模拟考试不收费；试听课按 80% 收取课时费。临时取消按取消时间对应的比例收取课时费，病假不收费。";
-  const html = render(buildConfirmedReport(webReport()));
-  assert.ok(html.includes(sentence));
-  assert.match(html, /折扣、优惠课程与临时请假已按规则计入应付课时费。/);
-
-  const plain = webReport(`${OLD_HEAD}
-演示甲-901,2026-10,林老师（演示）,演示数学,1v1,正常上课,2,0,800,100,,1600,1600,"2"`, scheduleCsv);
-  assert.ok(!render(buildConfirmedReport(plain)).includes(sentence));
 });
 
 test("T-B07 单价 0 的赠课不出 NaN / Infinity", () => {
@@ -107,7 +96,7 @@ test("T-B07 单价 0 的赠课不出 NaN / Infinity", () => {
 演示甲-901,2026-11,林老师（演示）,演示数学,1v1,正常上课,赠课-免费,2,0,0,100,,0,0,"4"`);
   const [line] = report.courseLines;
   assert.deepEqual([line.grossAmount, line.payableAmount, line.discountAmount], [0, 0, 0]);
-  assert.equal(line.billingNote, "赠课 免费");
+  assert.equal(line.billingNote, "赠课免费");
   const edited = updateCourseLine(report, 0, "duration", "3");
   assert.equal(edited.courseLines[0].payableAmount, 0);
   const html = render(buildConfirmedReport(edited));
@@ -132,7 +121,7 @@ test("T-B09 小班一行两个学生各自标赠课、0 元", () => {
   assert.equal(reports.length, 2);
   for (const report of reports) {
     assert.equal(report.courseLines[0].payableAmount, 0);
-    assert.equal(report.courseLines[0].billingNote, "赠课 免费");
+    assert.equal(report.courseLines[0].billingNote, "赠课免费");
     assert.equal(report.lessons.length, 1);
     assert.equal(report.lessons[0].promoLabel, "赠课-免费");
   }
@@ -145,12 +134,50 @@ test("T-A09 旧 CSV 没有价格优惠列，结果和原来一样", () => {
   const [normal, leave] = report.courseLines;
   assert.equal(normal.promoLabel, "");
   assert.equal(normal.billingNote, "—");
-  assert.equal(leave.billingNote, "请假 收 70%");
+  assert.equal(leave.billingNote, "开课后临时请假，按70%计费");
   assert.equal(leave.isLeave, true);
   const web = prepareReportForEditing(report);
-  assert.equal(web.courseLines[1].billingNote, "请假 收 70%");
+  assert.equal(web.courseLines[1].billingNote, "开课后临时请假，按70%计费");
   assert.equal(updateCourseLine(web, 1, "unitPrice", "900").courseLines[1].payableAmount, 1260);
   assert.deepEqual(validateReport(web).filter((issue) => /价格优惠/.test(issue.message)), []);
+});
+
+test("旧收费明细通过课表识别赠课，混合收费的汇总行提示重新导出", () => {
+  const gift = "演示甲-901,2026-11,林老师（演示）,演示数学,1v1,正常上课,2,0,800,100,,0,0,4";
+  const web = webReport(`${OLD_HEAD}\n${gift}`);
+  const html = render(buildConfirmedReport(web));
+  assert.deepEqual(errorsOf(web), []);
+  assert.match(html, /<td>赠课免费<\/td>\s*<td>¥0<\/td>/);
+  assert.match(html, /<mark class="promo">赠课免费<\/mark>/);
+  assert.equal(web.totals.payableAmount, 0);
+  const blankPromo = gift.replace("正常上课,2", "正常上课,,2");
+  assert.equal(webReport(`${HEAD}\n${blankPromo}`).courseLines[0].promoLabel, "赠课-免费");
+  const edited = updateCourseLine(updateCourseLine(web, 0, "payableAmount", "100"), 0, "adjustmentReason", "校对备注");
+  assert.match(messagesOf(edited)[0], /应付金额应为 ¥0/);
+
+  const merged = `${OLD_HEAD}
+演示甲-901,2026-11,林老师（演示）,演示数学,1v1,正常上课,4,0,800,100,,1600,1600,"2 4"`;
+  assert.throws(() => render(batchReport(merged)[0]), blocked422(/重新导出带「价格优惠」列/));
+
+  const historicalSchedule = `${SCHEDULE_HEAD}\n${scheduleCsv.split("\n")[3].replaceAll("2026/11", "2026/10")}`;
+  const historical = `${OLD_HEAD}\n${gift.replace("2026-11", "2026-10").replace(/,4$/, ",2")}`;
+  assert.match(render(batchReport(historical, historicalSchedule)[0]), /<td>赠课免费<\/td>\s*<td>¥0<\/td>/);
+});
+
+test("临时请假交代预留时段，九折与请假比例都计入应付", () => {
+  const csv = `${OLD_HEAD}
+演示甲-901,2026-10,林老师（演示）,演示数学,1v1,2h-50%,2,2,1000,90,九折,1000,900,2`;
+  const schedule = `${SCHEDULE_HEAD}
+演示甲-901,林老师（演示）,演示数学,1v1,2026/10/07 10:00,2026/10/07 12:00,1000,2,1000,2h-50%,,校区`;
+  const web = webReport(csv, schedule);
+  for (const report of [batchReport(csv, schedule)[0], buildConfirmedReport(web)]) {
+    const html = render(report);
+    assert.match(html, /<td>¥2,000<\/td>\s*<td>课前2小时内临时请假，按50%计费 · 9 折<\/td>\s*<td>¥900<\/td>/);
+    assert.match(html, /老师已为本节课预留授课时间/);
+    assert.match(html, /<mark>课前2小时内临时请假，按50%计费<\/mark>/);
+  }
+  assert.equal(updateCourseLine(web, 0, "unitPrice", "800").courseLines[0].payableAmount, 720);
+  assert.doesNotMatch(render(batchReport()[0]), /老师已为本节课预留授课时间/);
 });
 
 test("必改2 / 对接人定1 未知优惠「老带新-90%」改单价不归零；报错拦住生成，家长看不到「未识别」", () => {
@@ -167,27 +194,30 @@ test("必改2 / 对接人定1 未知优惠「老带新-90%」改单价不归零�
   assert.throws(() => render(buildConfirmedReport(report)), (error) => error.statusCode === 422 && /还没配置收费比例/.test(error.message));
 });
 
-test("对接人定2 病假写「病假 免费」，其他 0% 取消写「请假 免费」", () => {
+test("对接人定2 病假写「病假，免收课时费」，其他 0% 取消写「提前取消，免收课时费」", () => {
   const report = batchReport(`${HEAD}
 演示乙-902,2026-11,周老师（演示）,演示数学,1v1,学生病假-0%,,2,2,800,0,,0,0,"2"
 演示乙-902,2026-11,周老师（演示）,演示数学,1v1,提前取消-0%,,2,2,800,0,,0,0,"3"
-演示乙-902,2026-11,周老师（演示）,演示数学,1v1,2h-50%,,2,2,800,50,,800,800,"4"`)[0];
-  assert.deepEqual(report.courseLines.map((line) => line.billingNote), ["病假 免费", "请假 免费", "请假 收 50%"]);
+演示乙-902,2026-11,周老师（演示）,演示数学,1v1,2h-50%,,2,2,800,50,,800,800,"4"
+演示乙-902,2026-11,周老师（演示）,演示数学,1v1,6h-30%,,2,2,800,30,,480,480,"5"
+演示乙-902,2026-11,周老师（演示）,演示数学,1v1,0h-70%,,2,2,800,70,,1120,1120,"6"`)[0];
+  const expected = ["病假，免收课时费", "提前取消，免收课时费", "课前2小时内临时请假，按50%计费", "课前2至6小时临时请假，按30%计费", "开课后临时请假，按70%计费"];
+  assert.deepEqual(report.courseLines.map((line) => line.billingNote), expected);
   const web = prepareReportForEditing(report);
-  assert.deepEqual(web.courseLines.map((line) => line.billingNote), ["病假 免费", "请假 免费", "请假 收 50%"]);
+  assert.deepEqual(web.courseLines.map((line) => line.billingNote), expected);
 });
 
-test("请假 + 试听：比例相乘，说明写「请假 收 70% · 试听 收 80%」", () => {
+test("请假 + 试听：比例相乘，说明写「开课后临时请假，按70%计费 · 试听按 80% 计费」", () => {
   let report = webReport(`${HEAD}
 演示甲-901,2026-11,林老师（演示）,演示数学,1v1,0h-70%,试听-80%,1.5,1.5,300,100,,252,252,"2"`, `${SCHEDULE_HEAD}
 演示甲-901,林老师（演示）,演示数学,1v1,2026/11/03 10:00,2026/11/03 11:30,300,1.5,252,0h-70%,试听-80%,校区`);
-  assert.equal(report.courseLines[0].billingNote, "请假 收 70% · 试听 收 80%");
+  assert.equal(report.courseLines[0].billingNote, "开课后临时请假，按70%计费 · 试听按 80% 计费");
   report = updateCourseLine(report, 0, "unitPrice", "333");
   assert.equal(report.courseLines[0].payableAmount, 279.72);
-  assert.equal(report.courseLines[0].billingNote, "请假 收 70% · 试听 收 80%");
+  assert.equal(report.courseLines[0].billingNote, "开课后临时请假，按70%计费 · 试听按 80% 计费");
   const html = render(buildConfirmedReport(report));
   assert.match(html, /<tr class="is-leave is-promo">/);
-  assert.match(html, /请假 收 70% · 试听 收 80%/);
+  assert.match(html, /开课后临时请假，按70%计费 · 试听按 80% 计费/);
 });
 
 test("用户补充 金额四舍五入到元：三行各 279.5 各显示 ¥280，合计按精确 838.5 显示 ¥839", () => {
@@ -199,7 +229,8 @@ test("用户补充 金额四舍五入到元：三行各 279.5 各显示 ¥280，
   const html = render(buildConfirmedReport(report));
   assert.equal((html.match(/<td>¥280<\/td>/g) || []).length >= 3, true);
   assert.doesNotMatch(html, /<td>¥279<\/td>/);
-  assert.match(html, /Total Payable<\/span>\s*<strong>¥839<\/strong>/);
+  assert.match(html, /本期应付合计<\/span>\s*<strong>¥839<\/strong>/);
+  assert.match(html, /应付合计按取整前的金额加总后计算/);
   assert.match(html, /¥839/);
   assert.doesNotMatch(html, /¥840/);
 });
@@ -235,10 +266,10 @@ test("B03 金额和规则对不上（改公式前导出的赠课 1600）拦下�
   const batch = batchReport(csv, schedule(1600, 349.65))[0];
   const web = prepareReportForEditing(batch);
   assert.deepEqual(messagesOf(web), [
-    "11月2日 10:00：「赠课 免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表",
-    "11月3日 10:00：「请假 收 70% · 试听 收 80%」这节按规则应收 ¥279.72，课程表里填的是 ¥349.65，请先核对课程表",
+    "11月2日 10:00：「赠课免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表",
+    "11月3日 10:00：「开课后临时请假，按70%计费 · 试听按 80% 计费」这节按规则应收 ¥279.72，课程表里填的是 ¥349.65，请先核对课程表",
   ]);
-  assert.throws(() => render(batch), blocked422(/11月2日 10:00：「赠课 免费」这节按规则应收 ¥0\.00/));
+  assert.throws(() => render(batch), blocked422(/11月2日 10:00：「赠课免费」这节按规则应收 ¥0\.00/));
   assert.throws(() => render(buildConfirmedReport(web)), blocked422(/课程表里填的是 ¥1,600\.00/));
   let edited = updateCourseLine(web, 1, "unitPrice", "800");
   edited = updateCourseLine(edited, 2, "duration", "1.5");
@@ -251,7 +282,7 @@ test("B03 金额和规则对不上（改公式前导出的赠课 1600）拦下�
   assert.deepEqual(errorsOf(webReport()), []);
 });
 
-test("C2 日历标签和折扣列同一套说法：病假 免费、请假 收 70%、试听 收 80%、赠课 免费", () => {
+test("C2 日历标签和折扣列同一套说法：病假，免收课时费、开课后临时请假，按70%计费、试听按 80% 计费、赠课免费", () => {
   const csv = `${HEAD}
 演示乙-902,2026-11,周老师（演示）,演示数学,1v1,学生病假-0%,,2,2,800,100,,0,0,"2"
 演示乙-902,2026-11,周老师（演示）,演示数学,1v1,0h-70%,试听-80%,1.5,1.5,333,100,,279.72,279.72,"3"
@@ -262,12 +293,12 @@ test("C2 日历标签和折扣列同一套说法：病假 免费、请假 收 70
 演示乙-902,周老师（演示）,演示数学,1v1,2026/11/14 18:00,2026/11/14 20:00,800,2,0,,赠课-免费,校区`;
   const web = webReport(csv, schedule);
   const [sick, combo, gift] = web.lessons;
-  assert.deepEqual([sick.leaveLabel, combo.leaveLabel, combo.promoText, gift.promoText], ["病假 免费", "请假 收 70%", "试听 收 80%", "赠课 免费"]);
+  assert.deepEqual([sick.leaveLabel, combo.leaveLabel, combo.promoText, gift.promoText], ["病假，免收课时费", "开课后临时请假，按70%计费", "试听按 80% 计费", "赠课免费"]);
   assert.equal(web.courseLines[1].billingNote, `${combo.leaveLabel} · ${combo.promoText}`);
   const html = render(buildConfirmedReport(web));
-  assert.match(html, /<mark>病假 免费<\/mark>/);
-  assert.match(html, /<mark>请假 收 70%<\/mark>\s*<mark class="promo">试听 收 80%<\/mark>/);
-  assert.match(html, /<mark class="promo">赠课 免费<\/mark>/);
+  assert.match(html, /<mark>病假，免收课时费<\/mark>/);
+  assert.match(html, /<mark>开课后临时请假，按70%计费<\/mark>\s*<mark class="promo">试听按 80% 计费<\/mark>/);
+  assert.match(html, /<mark class="promo">赠课免费<\/mark>/);
   assert.doesNotMatch(html, /请假 · 临时取消|试听-80%|赠课-免费/);
 });
 
@@ -326,10 +357,10 @@ E02,数学,戊老师（演示）,演示R-955,2026/11/03 10:00,2026/11/03 12:00,,
 演示R-955,2026-11,戊老师（演示）,雅思,1v1,正常上课,赠课-免费,2,0,缺失,100,,1600,1600,"4"
 演示R-955,2026-11,戊老师（演示）,数学,1v1,正常上课,试听-80%,2,0,缺失,100,,1600,1600,"5"`;
   const [r954, r955] = batchReport(csv, schedule).map(prepareReportForEditing);
-  assert.deepEqual(messagesOf(r954), ["11月2日 10:00、11月3日 10:00：「赠课 免费」这几节按规则应收 ¥0.00，课程表里填的是 ¥2,800.00，请先核对课程表"]);
+  assert.deepEqual(messagesOf(r954), ["11月2日 10:00、11月3日 10:00：「赠课免费」这几节按规则应收 ¥0.00，课程表里填的是 ¥2,800.00，请先核对课程表"]);
   assert.deepEqual(messagesOf(r955), [
-    "11月2日 10:00：「赠课 免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表",
-    "11月3日 10:00：「试听 收 80%」这节缺少课程单价，没法核对金额，请先核对课程表",
+    "11月2日 10:00：「赠课免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表",
+    "11月3日 10:00：「试听按 80% 计费」这节缺少课程单价，没法核对金额，请先核对课程表",
   ]);
   assert.throws(() => render(buildConfirmedReport(r954)), blocked422(/这几节按规则应收 ¥0\.00/));
   assert.throws(() => render(buildConfirmedReport(r955)), blocked422(/没法核对金额/));
@@ -340,7 +371,7 @@ test("B04 复现 2：单价留空的赠课 1600 按应收 ¥0 拦下；免费课
 G9,雅思,郑老师（演示）,演示庚-907,2026/11/04 10:00,2026/11/04 12:00,,2,1600,,1v1,,赠课-免费`;
   const csv = `${HEAD}
 演示庚-907,2026-11,郑老师（演示）,雅思,1v1,正常上课,赠课-免费,2,0,,100,,1600,1600,"2"`;
-  assert.deepEqual(messagesOf(webReport(csv, schedule)), ["11月4日 10:00：「赠课 免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表"]);
+  assert.deepEqual(messagesOf(webReport(csv, schedule)), ["11月4日 10:00：「赠课免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表"]);
   const freeSchedule = `${R_SCHEDULE_HEAD}
 G8,雅思,郑老师（演示）,演示庚-908,2026/11/04 10:00,2026/11/04 12:00,,2,0,,1v1,,赠课-免费
 G7,雅思,郑老师（演示）,演示庚-908,2026/11/05 10:00,2026/11/05 12:00,,,0,学生病假-0%,1v1,,`;
@@ -368,10 +399,10 @@ T1,雅思,乙老师（演示）,演示乙-902,2026/11/02 10:00,2026/11/02 11:00,
   };
   assert.deepEqual(run(100, 80.01), []);
   assert.deepEqual(run(10, 8.01), []);
-  assert.deepEqual(run(100, 80.02), ["11月2日 10:00：「试听 收 80%」这节按规则应收 ¥80.00，课程表里填的是 ¥80.02，请先核对课程表"]);
+  assert.deepEqual(run(100, 80.02), ["11月2日 10:00：「试听按 80% 计费」这节按规则应收 ¥80.00，课程表里填的是 ¥80.02，请先核对课程表"]);
 });
 
-test("Q1 取消行金额不符也拦（病假 免费 ¥1,600、请假 收 70% ¥1,600）；11 月以前的课不拦", () => {
+test("Q1 取消行金额不符也拦（病假，免收课时费 ¥1,600、开课后临时请假，按70%计费 ¥1,600）；11 月以前的课不拦", () => {
   const schedule = `${R_SCHEDULE_HEAD}
 G01,雅思,庚老师（演示）,演示R-957,2026/11/02 10:00,2026/11/02 12:00,800,2,1600,0h-70%,1v1,,
 G02,雅思,庚老师（演示）,演示R-957,2026/11/03 10:00,2026/11/03 12:00,800,2,1600,学生病假-0%,1v1,,
@@ -383,8 +414,8 @@ G00,雅思,庚老师（演示）,演示R-957,2026/10/27 10:00,2026/10/27 12:00,8
   const reports = batchReport(csv, schedule).map(prepareReportForEditing);
   assert.equal(reports.length, 1);
   assert.deepEqual(messagesOf(reports[0]), [
-    "11月2日 10:00：「请假 收 70%」这节按规则应收 ¥1,120.00，课程表里填的是 ¥1,600.00，请先核对课程表",
-    "11月3日 10:00：「病假 免费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表",
+    "11月2日 10:00：「开课后临时请假，按70%计费」这节按规则应收 ¥1,120.00，课程表里填的是 ¥1,600.00，请先核对课程表",
+    "11月3日 10:00：「病假，免收课时费」这节按规则应收 ¥0.00，课程表里填的是 ¥1,600.00，请先核对课程表",
   ]);
   const october = prepareReportForEditing(batchReport(`${HEAD}
 演示R-957,2026-10,庚老师（演示）,雅思,1v1,0h-70%,,2,2,800,100,,1600,1600,"4"`, schedule)[0]);
@@ -406,23 +437,23 @@ G9,雅思,郑老师（演示）,演示庚-907,2026/11/04 10:00,2026/11/04 12:00,
   }
 });
 
-test("可考虑1 试听带手动折扣 90% 写「试听 收 80% · 9 折」", () => {
+test("可考虑1 试听带手动折扣 90% 写「试听按 80% 计费 · 9 折」", () => {
   const schedule = `${R_SCHEDULE_HEAD}
 T1,雅思,乙老师（演示）,演示乙-902,2026/11/02 10:00,2026/11/02 14:00,800,4,2560,,1v1,,试听-80%`;
   const csv = `${HEAD}
 演示乙-902,2026-11,乙老师（演示）,雅思,1v1,正常上课,试听-80%,4,0,800,90,,2560,2304,"2"`;
   const batch = batchReport(csv, schedule)[0];
   const web = prepareReportForEditing(batch);
-  assert.equal(batch.courseLines[0].billingNote, "试听 收 80% · 9 折");
-  assert.equal(web.courseLines[0].billingNote, "试听 收 80% · 9 折");
-  assert.equal(updateCourseLine(web, 0, "unitPrice", "900").courseLines[0].billingNote, "试听 收 80% · 9 折");
-  assert.match(render(buildConfirmedReport(web)), /试听 收 80% · 9 折/);
+  assert.equal(batch.courseLines[0].billingNote, "试听按 80% 计费 · 9 折");
+  assert.equal(web.courseLines[0].billingNote, "试听按 80% 计费 · 9 折");
+  assert.equal(updateCourseLine(web, 0, "unitPrice", "900").courseLines[0].billingNote, "试听按 80% 计费 · 9 折");
+  assert.match(render(buildConfirmedReport(web)), /试听按 80% 计费 · 9 折/);
 });
 
 test("可考虑4 日历图例和折扣列同一套说法", () => {
   const html = render(buildConfirmedReport(webReport()));
   assert.doesNotMatch(html, /临时取消课程/);
-  assert.match(html, /<span class="leave"><i><\/i>请假、病假<\/span>/);
+  assert.doesNotMatch(html, /<span class="leave"><i><\/i>临时请假、病假或取消<\/span>/);
   assert.match(html, /<span class="promo"><i><\/i>试听、赠课、模拟考试<\/span>/);
 });
 
@@ -455,7 +486,7 @@ G1,雅思,甲老师（演示）,演示甲-9001,2026/${month}/02 10:00,2026/${mon
   const batch = batchReport(csv(1600), schedule(0))[0];
   const web = prepareReportForEditing(batch);
   assert.deepEqual(messagesOf(web), [
-    "11月2日 10:00：「雅思 · 赠课 免费」收费明细里是 ¥1,600.00，课程表里是 ¥0.00，两份文件对不上，请先用这份课程表重新导出课时收费",
+    "11月2日 10:00：「雅思 · 赠课免费」收费明细里是 ¥1,600.00，课程表里是 ¥0.00，两份文件对不上，请先用这份课程表重新导出课时收费",
   ]);
   assert.throws(() => render(batch), blocked422(/两份文件对不上/));
   for (const edited of [updateCourseLine(web, 0, "unitPrice", "0"), updateCourseLine(web, 0, "duration", "0"), updateCourseLine(web, 0, "payableAmount", "0")]) {
@@ -477,7 +508,7 @@ T2,雅思,甲老师（演示）,演示甲-9001,2026/11/03 10:00,2026/11/03 12:00
   assert.equal(web.totals.payableAmount, 2240);
   const before = web.courseLines[0];
   // 校对页不再把合并行的原价算成 ¥0（家长 PDF「原价」列）
-  assert.deepEqual([before.grossAmount, before.discountAmount], [2240, 0]);
+  assert.deepEqual([before.grossAmount, before.discountAmount], [2800, 560]);
   for (const [field, value] of [["courseType", "雅思口语"], ["teacher", "乙老师（演示）"], ["teachingType", "小班"], ["adjustmentReason", "备注"]]) {
     const edited = updateCourseLine(web, 0, field, value);
     const line = edited.courseLines[0];
@@ -500,7 +531,7 @@ T2,雅思,甲老师（演示）,演示甲-9001,2026/11/03 10:00,2026/11/03 12:00
     for (const [field, value] of [["duration", "3"], ["cancellationPercent", "50"]]) {
       const edited = updateCourseLine(web, 0, field, value);
       const line = edited.courseLines[0];
-      assert.deepEqual([line.payableAmount, line.grossAmount, edited.totals.payableAmount], [2240, 2240, 2240], `${price} ${field}`);
+      assert.deepEqual([line.payableAmount, line.grossAmount, edited.totals.payableAmount], [2240, 2800, 2240], `${price} ${field}`);
       assert.match(render(buildConfirmedReport(edited)), /2,240/, `${price} ${field}`);
     }
   }

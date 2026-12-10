@@ -1,6 +1,7 @@
 import { DISCOUNT_EFFECTIVE_DATE, ISSUE_LABELS, NORMAL_STATUS, cleanText, normalizeRow, parseCancellationRate, parseCsv, parseDiscountRate, parseNumber } from "@jingshi/billing-core";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+const DISCOUNT_EFFECTIVE_MONTH = DISCOUNT_EFFECTIVE_DATE.slice(0, 7);
 
 export function cleanStudentName(value) {
   return cleanText(value)
@@ -36,8 +37,10 @@ export function parseCompleteBillingCsv(csvText, sourceName = "") {
     const unitPrice = parseNumber(row["课程单价（¥）"]);
     const grossAmount = parseNumber(row["总金额（¥）"]);
     const payableAmount = parseNumber(row["实际金额（¥）"]);
-    // 导出 CSV 的「价格优惠」只在生效（11-01 起）时有值；旧 CSV 没有这一列
-    const promoLabel = cleanText(row["价格优惠"]);
+    // 生效前有金额的历史赠课和模考仍按原账款显示。
+    const month = cleanText(row["月份"]);
+    let promoLabel = cleanText(row["价格优惠"]);
+    if (month && month < DISCOUNT_EFFECTIVE_MONTH && payableAmount > 0 && parseDiscountRate(promoLabel) === 0) promoLabel = "";
     const promoRate = promoLabel ? parseDiscountRate(promoLabel) : 1;
 
     return {
@@ -45,7 +48,7 @@ export function parseCompleteBillingCsv(csvText, sourceName = "") {
       sourceRow: index + 2,
       studentName,
       displayStudentName: cleanStudentName(studentName),
-      month: cleanText(row["月份"]),
+      month,
       teacher: cleanText(row["老师"]),
       courseType: cleanText(row["课程类型"]),
       // 课时账单导出用「未填写授课类型」占位，家长报告里按空值显示
@@ -142,21 +145,29 @@ export function buildRawScheduleLookup(scheduleCsvText) {
   return lookup;
 }
 
-// 折扣列统一「类型 + 收多少」，组合用「 · 」连接，如「请假 收 70% · 试听 收 80%」
+const leaveTiming = {
+  "0h-70%": "开课后临时请假",
+  "2h-50%": "课前2小时内临时请假",
+  "6h-30%": "课前2至6小时临时请假",
+  "提前取消-0%": "提前取消",
+  "学生病假-0%": "病假",
+};
+
 function chargeText(percent) {
   const value = Math.round(Number(percent) * 10) / 10;
-  return value === 0 ? "免费" : `收 ${value}%`;
+  return value === 0 ? "免收课时费" : `按 ${value}% 计费`;
 }
 
 export function leaveNote(status, percent) {
-  return `${String(status || "").includes("病假") ? "病假" : "请假"} ${chargeText(percent)}`;
+  const timing = leaveTiming[status] || "临时请假";
+  return `${timing}，${chargeText(percent).replaceAll(" ", "")}`;
 }
 
 // 未知优惠不会进家长 PDF（validateReport 报错、渲染时拦截），这里只留原文兜底
 function promoNote(label, rate) {
   if (!label) return "";
   if (rate == null) return label;
-  return `${label.split("-")[0]} ${chargeText(rate * 100)}`;
+  return `${label.split("-")[0]}${rate === 0 ? "免费" : chargeText(rate * 100)}`;
 }
 
 // 手填「折扣（%）」：90 → 「9 折」
@@ -164,9 +175,8 @@ export function discountText(percent) {
   return `${Number(percent) / 10} 折`;
 }
 
-// 优惠课带手填折扣时说明里也写出来（「试听 收 80% · 9 折」），不然说明和金额对不上；请假行不乘手填折扣
 export function composeBillingNote(leave, promoLabel, promoRate, manualPercent = null) {
-  const manual = !leave && promoLabel && manualPercent != null && Number.isFinite(Number(manualPercent)) && Number(manualPercent) !== 100
+  const manual = (leave || promoLabel) && promoRate !== 0 && manualPercent != null && manualPercent !== 100
     ? discountText(manualPercent)
     : "";
   return [leave, promoNote(promoLabel, promoRate), manual].filter(Boolean).join(" · ") || "—";
@@ -175,10 +185,10 @@ export function composeBillingNote(leave, promoLabel, promoRate, manualPercent =
 function billingNote(row) {
   let leave = "";
   if (row.status !== "正常上课") {
-    const match = row.status.match(/(\d+)%/);
-    leave = match ? leaveNote(row.status, match[1]) : row.status;
+    const rate = parseCancellationRate(row.status);
+    leave = rate == null ? row.status : leaveNote(row.status, rate * 100);
   }
-  return composeBillingNote(leave, row.promoLabel, row.promoRate, row.discountRate);
+  return composeBillingNote(leave, row.promoLabel, row.promoRate, row.manualDiscountRate);
 }
 
 function formatMoneyText(value) {
@@ -204,11 +214,48 @@ function amountIssueOf(record) {
   return null;
 }
 
-function buildCourseLine(row) {
-  // 优惠课导出的总金额已是优惠后金额，原价按单价 × 时长算，和网页编辑后一致
-  const grossAmount = row.promoLabel && row.unitPrice != null
-    ? row.unitPrice * row.duration
-    : row.grossAmount;
+function reportPromoLabel(record) {
+  // 生效前已记为 0 元的赠课可标注，历史账款仍以原导出为准。
+  return record.discountStatus || (record.discountRaw === "赠课-免费" && record.sourceAmount === 0 ? record.discountRaw : "");
+}
+
+function buildCourseLine(row, records) {
+  const rawRows = new Set(row.rawRows);
+  const candidates = records.filter((record) => record.month === row.month
+    && record.teacher === row.teacher
+    && record.courseType === row.courseType
+    && record.teachingType === row.teachingType
+    && record.cancellationStatus === row.status);
+  const referenced = candidates.filter((record) => rawRows.has(record.rawRow));
+  const matches = rawRows.size ? referenced : candidates;
+  const matchedDuration = matches.reduce((sum, record) => sum + Number(record.duration || 0), 0);
+  const completeMatch = (!rawRows.size || matches.length === rawRows.size) && roundMoney(matchedDuration) === roundMoney(row.duration);
+  const matched = completeMatch ? matches : [];
+
+  let legacyPromoIssue = false;
+  if (!row.promoLabel) {
+    const labels = new Set(matched.map(reportPromoLabel));
+    if (labels.size === 1 && !labels.has("") && (row.month >= DISCOUNT_EFFECTIVE_MONTH || row.payableAmount === 0)) {
+      const [promoLabel] = labels;
+      const promoRate = promoLabel ? parseDiscountRate(promoLabel) : 1;
+      row = { ...row, promoLabel, promoRate, promoUnknown: promoRate == null, rawRows: matched.map((record) => record.rawRow) };
+    } else if ((matched.length ? matched : candidates).some((record) => record.discountRate != null)) {
+      legacyPromoIssue = true;
+    }
+  }
+
+  const adjusted = row.status !== NORMAL_STATUS || Boolean(row.promoLabel);
+  let originalAmount = row.unitPrice == null ? null : row.unitPrice * row.duration;
+  if (adjusted && originalAmount == null && matched.length && matched.every((record) => record.unitPrice != null && record.duration != null)) {
+    originalAmount = matched.reduce((sum, record) => sum + record.unitPrice * record.duration, 0);
+  }
+  const grossAmount = adjusted ? originalAmount ?? row.grossAmount : row.grossAmount;
+  const cancellationRate = parseCancellationRate(row.status);
+  // 旧导出有时把请假比例填在「折扣」列。只有金额能对上时，才把它当作额外折扣。
+  const hasExtraDiscount = cancellationRate > 0 && grossAmount > 0
+    && row.discountRate != null && row.discountRate >= 0 && row.discountRate < 100
+    && Math.abs(roundMoney(grossAmount * cancellationRate * (row.promoRate ?? 1) * row.discountRate / 100) - row.payableAmount) <= 0.01;
+  const manualDiscountRate = cancellationRate == null || hasExtraDiscount ? row.discountRate : null;
   return {
     month: row.month,
     teacher: row.teacher,
@@ -230,7 +277,10 @@ function buildCourseLine(row) {
     grossAmount: roundMoney(grossAmount),
     payableAmount: roundMoney(row.payableAmount),
     discountAmount: roundMoney(grossAmount - row.payableAmount),
-    billingNote: billingNote(row),
+    billingNote: billingNote({ ...row, manualDiscountRate }),
+    manualDiscountRate,
+    ...(legacyPromoIssue ? { legacyPromoIssue } : {}),
+    ...(adjusted && originalAmount == null ? { grossUnverified: true } : {}),
     rawRows: row.rawRows,
     // 收费 CSV 导出时的原值，校对页改不动：reportBlockers 拿它和课表核对
     exportedAmount: roundMoney(row.grossAmount),
@@ -240,6 +290,7 @@ function buildCourseLine(row) {
 
 function lessonFromRecord(record) {
   const cancelLabel = record.isCancelled ? record.cancellationRaw : "";
+  const promoLabel = reportPromoLabel(record);
   const grossAmount = Number(record.unitPrice || 0) * Number(record.duration || 0);
   const payableAmount = Number(record.amount || 0);
   return {
@@ -256,9 +307,9 @@ function lessonFromRecord(record) {
     // 日历标签和折扣列同一套说法；原文留在 cancelLabel / promoLabel 给 reportBlockers 校验
     cancelLabel,
     leaveLabel: cancelLabel && (record.cancellationRate == null ? cancelLabel : leaveNote(cancelLabel, record.cancellationRate * 100)),
-    isPromo: Boolean(record.isDiscounted),
-    promoLabel: record.discountStatus || "",
-    promoText: promoNote(record.discountStatus, record.discountRate),
+    isPromo: Boolean(promoLabel),
+    promoLabel,
+    promoText: promoNote(promoLabel, parseDiscountRate(promoLabel)),
     grossAmount: roundMoney(grossAmount),
     payableAmount: roundMoney(payableAmount),
     amountIssue: amountIssueOf(record),
@@ -316,19 +367,24 @@ export function reportBlockers(report) {
     }
   }
   // 收费 CSV 里的标签也查一遍（课表里没有这几节时也拦）；日期取这一行「原始行」对应的课
-  const effectiveMonth = DISCOUNT_EFFECTIVE_DATE.slice(0, 7);
   for (const line of report.courseLines || []) {
     const rawRows = new Set(line.rawRows || []);
     const matched = lessons.filter((lesson) => rawRows.has(lesson.rawRow));
     const whens = matched.map(lessonWhen);
     checkLabels(line.status, line.promoLabel, whens);
+    if (line.legacyPromoIssue) {
+      const message = `「${line.courseType}」的收费明细无法区分优惠课时，请用这份课程表重新导出带「价格优惠」列的收费明细`;
+      add(message, whens, () => message);
+    }
     // 11-01 起收费 CSV 每行的金额要和它原始行那几节课表金额合计对上（按分比，容差 1 分）：
     // 课表改了、收费 CSV 没重新导出时，应付还是旧金额。课表里一节都找不到的行照旧不核对（只有课时不一致警告）
-    if (!matched.length || line.exportedAmount == null || !(line.month >= effectiveMonth)) continue;
     const label = [line.courseType, line.billingNote !== "—" && line.billingNote].filter(Boolean).join(" · ");
     const scheduleAmount = matched.reduce((sum, lesson) => sum + Number(lesson.payableAmount || 0), 0);
-    if (Math.abs(Math.round(line.exportedAmount * 100) - Math.round(scheduleAmount * 100)) > 1) {
+    if (line.month >= DISCOUNT_EFFECTIVE_MONTH && matched.length && line.exportedAmount != null && Math.abs(Math.round(line.exportedAmount * 100) - Math.round(scheduleAmount * 100)) > 1) {
       const message = `「${label}」收费明细里是 ${formatMoneyText(line.exportedAmount)}，课程表里是 ${formatMoneyText(scheduleAmount)}，两份文件对不上，请先用这份课程表重新导出课时收费`;
+      add(message, whens, () => message);
+    } else if (parseDiscountRate(line.promoLabel) === 0 && Math.abs(Math.round(line.payableAmount * 100)) > 1 && !matched.some((lesson) => lesson.amountIssue)) {
+      const message = `「${label}」应付金额应为 ¥0，请核对收费明细`;
       add(message, whens, () => message);
     }
   }
@@ -398,11 +454,11 @@ export function buildStudentReports(billingRows, scheduleLookup) {
     rows = [...rows].sort((a, b) => a.month.localeCompare(b.month));
     const months = [...new Set(rows.map((row) => row.month))];
     const month = months.length === 1 ? months[0] : `${months[0]}_${months.at(-1)}`;
-    const courseLines = rows.map(buildCourseLine);
-    const lessons = months.flatMap((value) => (
+    const records = months.flatMap((value) => (
       scheduleRecordsForStudentMonth(scheduleLookup, studentId, value, rows.filter((row) => row.month === value))
-        .map(lessonFromRecord)
     ));
+    const courseLines = rows.map((row) => buildCourseLine(row, records));
+    const lessons = records.map(lessonFromRecord);
     const activeTeacherNames = [...new Set(lessons.map((lesson) => lesson.teacher).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, "zh-CN"));
 

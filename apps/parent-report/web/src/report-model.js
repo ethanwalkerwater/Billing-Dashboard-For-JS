@@ -1,3 +1,4 @@
+import { NORMAL_STATUS, parseCancellationRate } from "@jingshi/billing-core";
 import { composeBillingNote, formatIntegerAmount, leaveNote, reportBlockers } from "../../src/student-billing-batch-data.mjs";
 
 const MONEY_PRECISION = 100;
@@ -42,9 +43,9 @@ function baselineLine(line) {
 }
 
 function inferCancellationPercent(line) {
-  if (!line.isLeave && line.status === "正常上课") return 0;
-  const match = String(line.status || "").match(/(\d+(?:\.\d+)?)%/);
-  if (match) return Number(match[1]);
+  if (!line.isLeave && line.status === NORMAL_STATUS) return 0;
+  const rate = parseCancellationRate(line.status);
+  if (rate != null) return rate * 100;
   const gross = Number(line.grossAmount || 0);
   const payable = Number(line.payableAmount || 0);
   if (gross > 0) return round((payable / gross) * 100);
@@ -73,16 +74,12 @@ function recalculateLine(line, { keepPayable = false } = {}) {
     ? round(Number(line.unitPrice) * Number(line.duration || 0))
     : round(line.grossAmount);
   const isLeave = line.isLeave || line.status !== "正常上课";
-  // 优惠课的 discountRate 重算后含优惠比例，手填折扣率用编辑前存下的那份，避免重复乘
-  const manualRate = line.manualDiscountRate ?? line.discountRate;
-  const normalRate = Number.isFinite(Number(manualRate))
-    ? Number(manualRate) / 100
-    : 1;
+  // 手填折扣独立于取消和优惠比例，重算时沿用导入值。
+  const manualRate = line.manualDiscountRate ?? 100;
   // 未知优惠（promoRate 为 null）不参与乘法：JS 里 x * null = 0，会把应付静默算成 0
   const promoRate = line.promoUnknown || line.promoRate == null ? 1 : Number(line.promoRate);
-  const automaticRate = (isLeave
-    ? Number(line.cancellationPercent || 0) / 100
-    : normalRate) * promoRate;
+  const cancellationRate = isLeave ? Number(line.cancellationPercent || 0) / 100 : 1;
+  const automaticRate = cancellationRate * promoRate * manualRate / 100;
   const payableAmount = keepPayable || !canCompute
     ? round(line.payableAmount)
     : round(grossAmount * automaticRate);
@@ -92,6 +89,7 @@ function recalculateLine(line, { keepPayable = false } = {}) {
     ...line,
     isLeave,
     grossAmount,
+    grossUnverified: !canCompute && line.grossUnverified,
     payableAmount,
     discountAmount,
     discountRate: grossAmount > 0 ? round((payableAmount / grossAmount) * 100) : 100,
@@ -99,7 +97,7 @@ function recalculateLine(line, { keepPayable = false } = {}) {
       isLeave ? leaveNote(line.status, line.cancellationPercent || 0) : "",
       line.promoLabel,
       line.promoUnknown ? null : line.promoRate ?? 1,
-      line.promoLabel ? manualRate : null,
+      line.cancellationPercent === 0 && isLeave ? null : manualRate,
     ),
     unitPriceLabel: line.unitPrice == null ? "—" : formatIntegerAmount(line.unitPrice),
   };
@@ -195,7 +193,7 @@ export function prepareReportForEditing(report) {
     const prepared = {
       ...line,
       cancellationPercent: inferCancellationPercent(line),
-      ...(line.promoLabel ? { manualDiscountRate: line.discountRate } : {}),
+      manualDiscountRate: line.manualDiscountRate ?? (line.isLeave ? 100 : line.discountRate),
       manualPayable: false,
       adjustmentReason: "",
       _baseline: baselineLine(line),

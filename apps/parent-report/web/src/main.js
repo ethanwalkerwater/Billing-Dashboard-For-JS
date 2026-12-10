@@ -822,7 +822,7 @@ function courseRows(report) {
           <div class="field-control">
             <input aria-label="第 ${index + 1} 行取消比例" type="number" min="0" max="100" step="1" value="${esc(fieldValue(index, "cancellationPercent", line.cancellationPercent))}" data-row="${index}" data-field="cancellationPercent" />
           </div>
-          <span class="original-value">${esc(line.promoLabel ? line.billingNote : line.status === "正常上课" ? "正常课程" : line.status)}</span>
+          <span class="original-value">${esc(line.isLeave || line.promoLabel ? line.billingNote : "正常课程")}</span>
         </div>
         <div class="course-cell payable-cell">
           <input aria-label="第 ${index + 1} 行应付金额" type="number" min="0" step="1" value="${esc(fieldValue(index, "payableAmount", line.payableAmount))}" data-row="${index}" data-field="payableAmount" />
@@ -948,6 +948,7 @@ function previewPages(report) {
             <div class="mini-bill-course">
               <strong>${esc(line.courseType || "—")}</strong>
               ${report.months?.length > 1 && line.month ? `<small>${esc(line.month)}</small>` : ""}
+              ${line.billingNote && line.billingNote !== "—" ? `<small>${esc(line.billingNote)}</small>` : ""}
             </div>
             <span>${line.duration == null ? "—" : `${esc(line.duration)}h`}</span>
             <span>${line.unitPrice == null ? "—" : esc(previewMoney(line.unitPrice))}</span>
@@ -955,7 +956,7 @@ function previewPages(report) {
           </div>
         `).join("")}
         <div class="mini-total">
-          <span>TOTAL PAYABLE</span>
+          <span>本期应付合计</span>
           <strong>${esc(previewMoney(report.totals.payableAmount))}</strong>
         </div>
         ${report.prepay?.enabled ? `

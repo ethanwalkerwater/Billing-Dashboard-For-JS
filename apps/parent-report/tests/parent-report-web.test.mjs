@@ -78,7 +78,7 @@ test("cancellation percentage follows billing-core cancellation semantics", () =
   assert.equal(report.courseLines[0].cancellationPercent, 70);
   report = updateCourseLine(report, 0, "cancellationPercent", "50");
   assert.equal(report.courseLines[0].payableAmount, 1000);
-  assert.equal(report.courseLines[0].billingNote, "请假 收 50%");
+  assert.equal(report.courseLines[0].billingNote, "开课后临时请假，按50%计费");
 });
 
 test("student-month schedule lookup excludes non-reportable blank placeholders", () => {
@@ -304,5 +304,5 @@ test("prepay mode shows the billing period's fee and the remaining prepaid balan
   report = updatePrepay(report, { enabled: false });
   html = renderStudentBillingReportHtml(buildConfirmedReport(report), [], { embedTeacherPhotos: false });
   assert.doesNotMatch(html, /预付/);
-  assert.match(html, /Total Payable/);
+  assert.match(html, /本期应付合计/);
 });
