@@ -58,3 +58,53 @@ jobs:
             apps/classroom-recorder/src-tauri/target/*/release/bundle/macos/*.app.tar.gz*
             apps/classroom-recorder/src-tauri/target/*/release/bundle/dmg/*.dmg
             apps/classroom-recorder/src-tauri/target/release/bundle/nsis/*-setup.exe*
+
+  # 本机分人 worker 的 Windows 版：编译 exe（下载后交给 scripts/build-diar-pack.sh 打 win-x64 模型包），列出它依赖的 DLL；
+  # 模型包已经传到静态托管时，再用合成两人对话冒烟（解到带中文和空格的目录里跑包里的 exe），和 Apple Silicon 的参考时间线逐 10 ms 比
+  diar-worker-win:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/classroom-recorder/diar-worker
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/classroom-recorder/diar-worker -> target
+
+      - run: cargo test --release
+
+      - run: cargo build --release
+
+      # ORT 预编译库要 VC++ 运行库（MSVCP140 等），老师电脑不一定装过：按微软允许的「随程序放」方式把 4 个 DLL 放进模型包，exe 同目录优先加载
+      - name: DLL 依赖 + 随包 VC++ 运行库
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $dumpbin = (Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1).FullName
+          & $dumpbin /dependents target\release\diar-worker.exe
+          $crt = (Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory | Sort-Object FullName | Select-Object -Last 1).FullName
+          foreach ($d in "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll") { Copy-Item "$crt\$d" target\release\ }
+          Get-ChildItem target\release\*.dll | Format-Table Name, Length
+
+      - name: 冒烟（模型包已上传才跑）
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path ..\src-tauri\src\diar.rs -Pattern 'MODEL_PACK_VERSION: &str = "([^"]*)"').Matches[0].Groups[1].Value
+          $url = "https://app.jsjy.asia/downloads/classroom-diar/$ver/diar-win-x64.tar.gz?ci=$env:GITHUB_RUN_ID"
+          try { Invoke-WebRequest -Method Head $url | Out-Null } catch { Write-Host "还没有 $url，跳过冒烟"; exit 0 }
+          python scripts/smoke.py --pack-url $url --out "$env:RUNNER_TEMP\smoke" --ref tests/fixtures/smoke-ref-mac-arm64.timeline.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diar-worker-win-x64
+          if-no-files-found: error
+          path: |
+            apps/classroom-recorder/diar-worker/target/release/diar-worker.exe
+            apps/classroom-recorder/diar-worker/target/release/*.dll
+            ${{ runner.temp }}/smoke/输出 目录/timeline.bin

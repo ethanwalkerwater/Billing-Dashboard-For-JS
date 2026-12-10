@@ -176,16 +176,25 @@ export class FeishuClient {
     return data.record;
   }
 
-  /** 机器人发消息；receiveIdType 为 open_id（私聊）或 chat_id（群）。 */
+  async createRecord(input: { appToken: string; tableId: string; fields: Record<string, unknown> }): Promise<FeishuRecord> {
+    const data = await this.request<{ record: FeishuRecord }>(
+      `/open-apis/bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records`,
+      { method: "POST", body: JSON.stringify({ fields: input.fields }) },
+    );
+    return data.record;
+  }
+
+  /** 机器人发消息；receiveIdType 为 open_id（私聊）或 chat_id（群）。uuid：同一 uuid 1 小时内飞书只发一次（重发不会出两条） */
   async sendMessage(input: {
     receiveIdType: "open_id" | "chat_id";
     receiveId: string;
     msgType: "text" | "interactive";
     content: Record<string, unknown>;
+    uuid?: string;
   }): Promise<void> {
     await this.request<unknown>(`/open-apis/im/v1/messages?receive_id_type=${input.receiveIdType}`, {
       method: "POST",
-      body: JSON.stringify({ receive_id: input.receiveId, msg_type: input.msgType, content: JSON.stringify(input.content) }),
+      body: JSON.stringify({ receive_id: input.receiveId, msg_type: input.msgType, content: JSON.stringify(input.content), ...(input.uuid ? { uuid: input.uuid } : {}) }),
     });
   }
 
