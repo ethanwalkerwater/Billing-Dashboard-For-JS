@@ -1,5 +1,10 @@
+import { createHash } from "node:crypto";
+
 import { reminderText } from "../lesson-reminder";
+import { readTeachers, text } from "./feishu-fields";
 import type { DiarState } from "./local-diar";
+
+export { readTeachers, text };
 /**
  * 菁仕课堂云端的纯逻辑（不碰飞书 / 数据库 / 腾讯云），云函数 classroom-api 负责 IO。
  * 课表字段名与 jingshi-vocal、取消课程模块一致；「老师课程ID」公式 = [请假前缀｜]HH:MM-HH:MM｜学生｜课程类型｜授课类型。
@@ -59,6 +64,8 @@ export function mergeStudent(rows: Array<{ kind?: LessonKind; student?: string }
   const names = new Set(rows.filter((r) => (r.kind ?? "lesson") === "lesson").map((r) => r.student ?? ""));
   return names.size > 1 ? null : ([...names][0] ?? "");
 }
+/** 合并反馈的来源是否同一组课（按编号去重、不看顺序） */
+export const sameSources = (a: string[], b: string[]) => { const x = new Set(a), y = new Set(b); return x.size === y.size && [...x].every((v) => y.has(v)); };
 /** 随时录制最长 3 小时（App 到点自动停）；建档时先按这个占位下课时间，finish 时改成真实时间 */
 export const ADHOC_MAX_MS = 3 * HOUR;
 /** 录音（分段 + merged.mp3）保留 30 天，转写和总结一直保留 */
@@ -139,9 +146,19 @@ export interface Segment { start: number; end: number; kind: Kind; title: string
  */
 export interface ArchivePart { lessonId: string; start: number; end: number; clock0: number; plan: number }
 /** 课堂时间档案：整节课从第一个环节到最后一个环节首尾相接；时间为录音里的秒。含闲聊，只在后台看 */
+/** 抽档案规则的版本：2 = 请学生帮忙、私事、报酬不进作业和课后约定（1166865）。合并反馈复用旧课档案时，低于它的重抽 */
+export const ARCHIVE_RULES = 2;
+export const archiveSrc = (transcript: string) => createHash("sha256").update(transcript).digest("hex").slice(0, 16);
+/** 档案能直接复用：按当前规则抽的，且抽档案用的就是现在这份转写 */
+export const archiveUsable = (a: Archive | null | undefined, transcript: string | null | undefined) =>
+  !!a && (a.rules ?? 1) >= ARCHIVE_RULES && a.src === archiveSrc(transcript ?? "");
 export interface Archive {
   /** 合并反馈才有 */
   parts?: ArchivePart[];
+  /** 抽档案时的规则版本（ARCHIVE_RULES）；旧档案没有，按 1 */
+  rules?: number;
+  /** 抽档案用的转写的指纹（archiveSrc）：老师之后改过转写就对不上 */
+  src?: string;
   segments: Segment[];
   moments: Array<{ time: number; type: string; text: string }>;
   facts: Array<{ time: number; type: string; text: string }>;
@@ -219,6 +236,8 @@ export interface LessonDoc {
   promptVersion?: number;
   /** 生成时用的老师总结风格（风格的 updatedAt）；null = 用的通用版 */
   styleAt?: number | null;
+  /** 课后总结用的模型：step-5 / deepseek / mixed（step-5 中途失败、后面改 DeepSeek）；deepseek、mixed 时这节课后面几步都用 DeepSeek */
+  summaryModel?: "step-5" | "deepseek" | "mixed" | null;
   /** 录课老师本人复制过家长总结（合上的课之前的旧数据也是这个意思） */
   copied?: boolean;
   /** 合上的课：课表上其他复制过的老师（openId），各自显示自己复制过没有 */
@@ -232,26 +251,6 @@ export interface LessonDoc {
 }
 
 // ---------- 飞书字段读取（search 接口：公式是 {type, value:[…]}，数字可能是字符串） ----------
-
-export function text(value: unknown): string {
-  if (value == null) return "";
-  if (typeof value === "string" || typeof value === "number") return String(value).trim();
-  if (Array.isArray(value)) return value.map(text).join("").trim();
-  if (typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if ("value" in record) return text(record.value);
-    if (typeof record.text === "string") return record.text.trim();
-    if (typeof record.name === "string") return record.name.trim();
-  }
-  return "";
-}
-
-/** 课表「老师」是多选，飞书给字符串数组；旧单选和测试夹具是字符串。读成去空、去重、保序的名字数组 */
-export function readTeachers(value: unknown): string[] {
-  if (value && typeof value === "object" && !Array.isArray(value) && "value" in value) return readTeachers((value as { value: unknown }).value);
-  const names = Array.isArray(value) ? value.map(text) : text(value).split(/[,，、]+/);
-  return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
-}
 
 export function readNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
@@ -789,7 +788,7 @@ export const DEFAULT_PROMPTS: Prompts = {
 
 3️⃣ 后续建议：2–3 条。每条对应 2️⃣ 里的同一个卡点，只针对这个卡点写「怎么做」，不能引入新问题；先做什么、再核对什么，或整理什么清单、先画什么图。一条一个动作，能当天照着做。不新增作业；不写「多练习」「注意审题」这种没有动作的话。转写说了下节课讲什么，可以在最后补一句，但下节课的内容不计为一条建议。
 
-4️⃣ 课后任务：只有老师明确布置了作业才写，按老师说的原意，不添加。
+4️⃣ 课后任务：只有老师明确布置的学习任务（做题、背诵、复习、预习、写作等）才写，按老师说的原意，不添加；请学生帮忙、私事、报酬、和学习无关的安排都不算。
 英文术语保留原词，括号中文最多 3 处。不写分数、正确率、百分比和优秀/良好这类等级，不写专注度。
 
 范例（只学写法和语气，不要照抄内容）：
@@ -801,7 +800,7 @@ ${SAMPLE}`,
 - performance：学生课堂表现，2–3 句：先写具体的进步，再写一个需要改进的地方
 - issue：最主要的一个易错点（title 15 字以内）和改进方法（fix 1–2 句，可直接照做）
 - review：复习方法，1–2 句
-- questions：学生主动提出的问题（不是回答老师的提问，也不是「听不清」「什么意思」这类），按时间顺序最多 5 个，没有就写 []。time 照抄时间；text 尽量保留学生原话，去掉口头语；answer 一句话，写老师怎么解答或学生由此弄懂了什么`,
+- questions：学生主动提出的、和本课学习有关的问题（不是回答老师的提问，不是「听不清」「什么意思」这类，也不是闲聊、私事、账号、报酬里的问题），按时间顺序最多 5 个，没有就写 []。time 照抄时间；text 尽量保留学生原话，去掉口头语；answer 一句话，写老师怎么解答或学生由此弄懂了什么`,
   meeting: `只写转写里有依据的内容，不编造人名、日期和数字；听不清、没结论的不要替它下结论，放进 followups。转写由机器识别，同音错字按上下文理解，不要照抄明显的错字。
 
 字段要求：
@@ -882,13 +881,13 @@ export const promptHeadings = (prompts: Prompts): string[] => {
 export function archivePrompt(transcript: string, rules = DEFAULT_PROMPTS.rules, retry = ""): string {
   return `下面是一节课录音的完整转写。${rules}${retry ? `\n注意：${retry}` : ""}
 把整节课按时间顺序切成环节：前后相接，从第一句到最后一句每一分钟都要落在某个环节里；一个环节通常 1–6 分钟，换了一道题或一个话题就切开。转写里时间跳过去的地方是没人说话（学生安静做题、课间），也要归进环节：前后在做题就算练习，否则算课间休息。
-kind 从这几类选一个：课前（第一句正式上课之前）/ 讲解（老师讲概念、方法）/ 讲题（师生一起做某道题）/ 练习（学生自己做、老师看）/ 答疑（学生提问、分析错题）/ 复习总结 / 学习规划（试卷分析、选课升学、学习方法与心态）/ 课堂交流（和学习无关的闲聊）/ 课间休息 / 课后。
+kind 从这几类选一个：课前（第一句正式上课之前）/ 讲解（老师讲概念、方法）/ 讲题（师生一起做某道题）/ 练习（学生自己做、老师看）/ 答疑（学生提问、分析错题）/ 复习总结 / 学习规划（试卷分析、选课升学、学习方法与心态）/ 课堂交流（和学习无关的闲聊、私事，包括老师请学生帮忙、谈报酬）/ 课间休息 / 课后。
 只输出 JSON：
 {"segments":[{"start":"mm:ss","end":"mm:ss","kind":"","title":"12 字以内","detail":"一句具体说明：哪道题、什么方法、学生怎么答的，60 字以内"}],
 "moments":[{"time":"mm:ss","type":"答对 / 答错 / 提问 / 老师纠正","text":"尽量保留学生原话"}],
 "facts":[{"time":"mm:ss","type":"作业 / 下节课 / 课后约定 / 考试成绩 / 选课规划","text":""}]}
-moments 里「提问」只算学生自己主动提出的问题（不是回答老师，也不是「听不清」「什么意思」），text 写学生原话。
-facts 里「作业」指老师让学生课后做的任何事（包括「回去再做一遍」「把过程写一遍」）；「下节课」只算明确说下次上课讲什么，「下半堂课」不算。「课后约定」记明确约定的资料发送或准备事项，即使在临下课时提到也保留，写清谁做什么；不要把老师要做的事记作学生作业。没有的写空列表。start / end / time 照抄转写里的时间。
+moments 里「提问」只算学生自己主动提出的、和学习有关的问题（不是回答老师，不是「听不清」「什么意思」，也不是闲聊、私事里的问题），text 写学生原话。
+facts 里「作业」指老师让学生课后做的学习任务（包括「回去再做一遍」「把过程写一遍」）；请学生帮忙（比如陪老师家人练口语、试教）、私事、报酬、和学习无关的安排一律不记进 facts；「下节课」只算明确说下次上课讲什么，「下半堂课」不算。「课后约定」记明确约定的资料发送或准备事项，即使在临下课时提到也保留，写清谁做什么；不要把老师要做的事记作学生作业。没有的写空列表。start / end / time 照抄转写里的时间。
 
 ${transcript}`;
 }
@@ -1052,7 +1051,7 @@ ${SKELETON}
 
 report 各字段要求：
 ${fill(prompts.report, meta)}
-- reminder（课后提醒）是可选项。给学生写最值得带走的一件事，1–2 句。优先从下方“作业”“课后约定”或“下节课”提取明确要做或准备的事，保留谁负责，写清材料和动作。题号、数量、截止时间只有原文明确时才写。
+- reminder（课后提醒）是可选项。给学生写最值得带走的一件事，1–2 句。优先从下方“作业”“课后约定”或“下节课”提取明确要做或准备的事，保留谁负责，写清材料和动作。题号、数量、截止时间只有原文明确时才写。请学生帮忙、私事、报酬这类和学习无关的约定不写。
   没有明确任务时，只有课堂记录里出现了具体卡点或未完成的步骤，且能给出一个学生自己能检查结果的小动作，才用“可以……”提出建议。不要把建议写成老师布置的作业。
   只有下节课讲什么、泛泛的复习建议、或只能重复 issue.fix 时，写空字符串 ""。不要输出“暂无”“本课数据不足”。
 

@@ -215,7 +215,7 @@ const LEASE_MS = 6 * 60_000; // > 函数超时 300 s，进程被杀后 6 分钟�
 
 export interface HttpEvent {
   httpMethod?: string; path?: string; headers?: Record<string, string>; queryStringParameters?: Record<string, string>;
-  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; window?: number; taskId?: string; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
+  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; run?: string; delay?: number; lessonId?: string; lessonIds?: unknown; notices?: boolean; prompts?: L.Prompts;
 }
 
 
@@ -658,20 +658,41 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   }
   const student = L.mergeStudent(rows);
   if (student === null) return fail(400, "NOT_MERGEABLE", "课表里的课只能合并同一个学生的（随时录制的不限）");
+  // App 等 150 秒：本请求里每次调大模型都在开始后 130 秒内结束，回包赶在 App 超时之前
+  const started = Date.now();
+  hardStop = Math.min(hardStop, started + 130_000);
+  // 原编号只能「同一组课重出」：换课、加课、减课一律新建，家长手里的旧链接不会变成另一组课（另一个学生）的报告
+  const conflict = (row: LessonDoc) =>
+    row.teacherOpenId !== session.openId || row.kind !== "merged" ? fail(409, "CONFLICT", "编号冲突，请再试一次")
+      : !L.sameSources(row.sources ?? [], ids) ? fail(409, "SOURCES_CHANGED", "换了课程，请从要合并的课程点「合并反馈」新建")
+        : row.lockedUntil > Date.now() ? fail(409, "BUSY", "这份合并反馈正在生成，请稍等") : null;
   const existing = await getRow<LessonDoc>(LESSONS, id);
-  if (existing && (existing.teacherOpenId !== session.openId || existing.kind !== "merged")) return fail(409, "CONFLICT", "编号冲突，请再试一次");
-  if (existing && existing.lockedUntil > Date.now()) return fail(409, "BUSY", "这份合并反馈正在生成，请稍等");
+  const refused = existing && conflict(existing);
+  if (refused) return refused;
   rows.sort((a, b) => a.startAt - b.startAt);
   const last = rows.at(-1)!;
   const now = Date.now();
   // 日期、时间跟最后一节：App 列表里排在它后面，最后一节还在「最近 7 天」里它就一直在
-  await pg("POST", LESSONS, "on_conflict=_id", [{
+  const row = {
     _id: id, teacherOpenId: session.openId, teacherName: session.name, student, course: last.course, location: "", kind: "merged",
     sources: rows.map((r) => r._id), startAt: last.startAt, endAt: last.endAt,
     stage: "summarizing", attempts: 0, lockedUntil: 0, error: "", copied: false, editedSummary: null, rawReport: null,
-    reportToken: existing?.reportToken ?? null, createdAt: existing?.createdAt ?? now, updatedAt: now,
-  }], "resolution=merge-duplicates,return=minimal");
-  await processLesson(id, Date.now() + 100_000);
+  };
+  if (existing) {
+    // 同一组课重出：旧报告（report）留着，新报告完整写好前家长打开的仍是上一版
+    await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${now}`, { ...row, updatedAt: now }, "return=minimal");
+  } else {
+    try {
+      await pg("POST", LESSONS, "", [{ ...row, reportToken: null, createdAt: now, updatedAt: now }], "return=minimal");
+    } catch (error) {
+      if (!/失败：409 /.test((error as Error).message)) throw error;
+      // 同一编号并发新建：先到的那组算数，这一组和它不同就拒绝
+      const winner = await getRow<LessonDoc>(LESSONS, id);
+      const lost = winner ? conflict(winner) : fail(409, "CONFLICT", "编号冲突，请再试一次");
+      if (lost) return lost;
+    }
+  }
+  await processLesson(id, started + 100_000);
   const [done] = await pg<{ stage: Stage }>("GET", LESSONS, `_id=${eq(id)}&select=stage`);
   if (done?.stage === "failed") return fail(502, "GENERATE_FAILED", "合并反馈生成失败，30 分钟内会自动重试");
   return json(200, { ok: true });
@@ -748,6 +769,62 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
   return content;
 }
 
+type Chat = typeof chat;
+const STEP_CHAT = "https://api.stepfun.com/step_plan/v1/chat/completions";
+/** 剩余时间不够 DeepSeek 跑一步：已完成的进度都已写库，放锁后投一次 tick 交下一次调用续跑，不算失败 */
+class NeedMoreTime extends Error {}
+
+/** Step Plan 的 step-5（订阅额度）：单次 ≤ 90 s 且离本次调用结束至少留 20 s；非 200、空、被截断（length）都抛错，交回退闸改 DeepSeek */
+async function stepChat(messages: Array<{ role: string; content: string }>, jsonMode = false): Promise<string> {
+  const response = await fetch(STEP_CHAT, {
+    method: "POST",
+    headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json" },
+    // max_tokens 含思考；32000 是盲评时的成功配置
+    body: JSON.stringify({ model: "step-5", messages, temperature: 0.3, max_tokens: 32000, reasoning_effort: "low", ...(jsonMode ? { response_format: { type: "json_object" } } : {}) }),
+    signal: AbortSignal.timeout(Math.max(1_000, Math.min(90_000, hardStop - 20_000 - Date.now()))),
+  });
+  // 读正文超时要原样抛出（回退闸据此判断是不是本次时间不够），只有正文不是 JSON 才当空
+  const body = (await response.json().catch((error) => { if (error?.name === "TimeoutError" || error?.name === "AbortError") throw error; return {}; })) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
+  const choice = body.choices?.[0], content = choice?.message?.content?.trim();
+  if (!response.ok || !content || choice?.finish_reason === "length") throw new Error(`step-5 调用失败：${response.status} ${choice?.finish_reason ?? ""} ${body.error?.message ?? ""}`);
+  return content;
+}
+
+/**
+ * 总结的回退闸：SUMMARY_MODEL=step-5 才试 step-5（没设就和原来一样只用 DeepSeek，不写库）。
+ * 这节课没回退过、本次还剩 ≥ 130 s，这一步用 step-5；失败（出错、截断，或输出两次没过校验）→ 当次改 DeepSeek 重做，
+ * 并把闸写进课记录（deepseek / mixed），这节课后面几步都直接用 DeepSeek。只是本次时间不够的那一步临时用 DeepSeek，不关闸。
+ * 剩余 < 40 s（DeepSeek 也不够）→ NeedMoreTime。
+ */
+async function withSummaryModel<T>(doc: LessonDoc, run: (c: Chat) => Promise<T>): Promise<T> {
+  // 闸只是记录：写库失败只记日志，不能让已成功的 step-5 结果被当成失败再花一次 DeepSeek
+  const mark = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
+    if (doc.summaryModel === model) return;
+    doc.summaryModel = model;
+    await updateLesson(doc._id, { summaryModel: model }).catch((error) => console.error("记总结模型失败", doc._id, error));
+  };
+  const current = doc.summaryModel;
+  if (process.env.SUMMARY_MODEL === "step-5" && current !== "deepseek" && current !== "mixed" && hardStop - Date.now() >= 130_000) {
+    let out: T, ok = false;
+    try {
+      out = await run(stepChat);
+      ok = true;
+    } catch (error) {
+      // 本次剩余时间把 step-5 的超时截短了（截到 hardStop − 20 s）：是时间不够，不是 step-5 不行，不关闸
+      const name = (error as Error).name;
+      const outOfTime = (name === "TimeoutError" || name === "AbortError") && hardStop - Date.now() < 25_000;
+      console.warn(outOfTime ? "step-5 本次时间不够" : "step-5 失败，这节课后面改用 DeepSeek", doc._id, (error as Error).message);
+      if (!outOfTime) await mark(current === "step-5" ? "mixed" : "deepseek");
+    }
+    if (ok) {
+      await mark("step-5");
+      return out!;
+    }
+  }
+  if (hardStop - Date.now() < 40_000) throw new NeedMoreTime("剩余时间不够，交下一次调用续跑");
+  return run(chat);
+}
+
 /** 让大模型判断哪个「说话人N」是老师，改成「老师 / 学生」；判断失败就保持原样，不影响出总结 */
 async function withRoles(transcript: string): Promise<string> {
   if (L.speakerStats(transcript).size < 2) return transcript;
@@ -763,36 +840,44 @@ async function withRoles(transcript: string): Promise<string> {
  * 转写 → 课堂时间档案 → 家长总结 + 学情报告；流水线、后台预览、重建旧报告共用。
  * 第一步整节课一次抽档案（超过 12 万字才切开），程序检查；第二步只拿学习环节：A 写总结和报告，B 用 A 的知识点名归章节。
  */
-async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Prompts, pauses: Array<[number, number]> = []) {
-  const archive = L.applyPauses(await extractArchive(transcript, prompts), pauses);
-  return { archive, ...(await writeReport(meta, archive, prompts)) };
+async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Prompts, pauses: Array<[number, number]> = [], c: Chat = chat) {
+  const archive = L.applyPauses(await extractArchive(transcript, prompts, c), pauses);
+  return { archive, ...(await writeReport(meta, archive, prompts, c)) };
 }
 
 /** 第一步：整节课 → 课堂时间档案 */
-async function extractArchive(transcript: string, prompts: L.Prompts) {
+async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat) {
   if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
   const chunks = L.chunkTranscript(transcript, L.ARCHIVE_CHARS);
   // ponytail: 输出上限 8000 token 够 3 小时内的课（实测 2 小时约 5000）；更长的课被截断会走重试再失败，到时把切段阈值调小
-  const extract = (retry = "") => Promise.all(chunks.map((chunk) => chat([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
+  const extract = (retry = "") => Promise.all(chunks.map((chunk) => c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
+  // step-5 的请求出错直接抛给回退闸（它会改 DeepSeek 重做）；DeepSeek 后面没有回退了，请求出错当场重发一次（剩余时间够的话）
+  const raw = await extract().catch((error) => {
+    if (c !== chat || hardStop - Date.now() < 60_000) throw error;
+    console.warn("抽档案请求出错，重发一次", (error as Error).message);
+    return extract();
+  });
+  let archive: L.Archive;
   try {
-    return L.parseArchive(await extract(), transcript);
+    archive = L.parseArchive(raw, transcript);
   } catch (error) {
-    return L.parseArchive(await extract(`上次的输出不符合要求：${(error as Error).message}。`), transcript);
+    archive = L.parseArchive(await extract(`上次的输出不符合要求：${(error as Error).message}。`), transcript);
   }
+  return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(transcript) };
 }
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
-async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts) {
-  const out = await L.writeSummary(chat, meta, archive, prompts);
-  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive) };
+async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat = chat) {
+  const out = await L.writeSummary(c, meta, archive, prompts);
+  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, c) };
 }
 
 /** 第三步：用报告草稿的知识点把学习环节归成章节，拼成完整报告。总结先出时（正式流水线）这一步在总结写库之后单独做 */
-async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive) {
+async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive, c: Chat = chat) {
   const points = draft.mastery.map((m) => m.name);
-  let chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
+  let chapters = await c([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
   const problem = L.chapterProblem(chapters, archive);
-  if (problem) chapters = await chat([{ role: "user", content: L.chapterPrompt(archive, points, `${problem}请重新归组。`) }], true);
+  if (problem) chapters = await c([{ role: "user", content: L.chapterPrompt(archive, points, `${problem}请重新归组。`) }], true);
   return L.assembleReport(draft, archive, chapters); // 重试后还不合格，由程序修正
 }
 
@@ -823,15 +908,23 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
   const ids = doc.sources ?? [];
   const rows = ids.length
     // 不按老师筛：saveMerge 已确认每节都是合并老师自己录的或课表上有他（合上的课）
-    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,student,course,teacherName,startAt,endAt,stage,finish,transcript,archive,gapMinutes,audioSec`)
+    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,student,course,teacherName,startAt,endAt,stage,finish,transcript,archive,gapMinutes,audioSec,updatedAt`)
     : [];
   if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done")) throw new Error("要合并的课有的已经删除或还没出报告，请重新选课程");
   rows.sort((a, b) => a.startAt - b.startAt);
-  for (const row of rows) {
-    if (row.archive) continue;
+  // 档案不能直接用就并发重抽：没有档案、按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告），
+  // 或出总结后老师改过转写（档案还是按旧转写抽的，删掉的误识别作业还在里面）。
+  // 只有原来没档案的写回源课；其余只在本次合并里用，不动已发出的那节课报告（时长、学习占比按它的档案算）
+  await Promise.all(rows.filter((r) => !L.archiveUsable(r.archive, r.transcript)).map(async (row) => {
+    const had = !!row.archive;
     row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
-    await updateLesson(row._id, { archive: row.archive });
-  }
+    // 写回是条件写（档案仍空、updatedAt 没变）。没写（原来有档案，或冲突）就重读一次：抽档案期间老师改了转写 → 按新转写再抽（只本次用）
+    const wrote = !had && (await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}&select=_id`, { archive: row.archive })).length > 0;
+    if (wrote) return;
+    const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(row._id)}&select=transcript,archive`);
+    if (fresh && L.archiveUsable(fresh.archive, fresh.transcript)) row.archive = fresh.archive;
+    else if (fresh && fresh.transcript !== row.transcript) row.archive = L.applyPauses(await extractArchive(fresh.transcript ?? "", prompts), pausesOf(row));
+  }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
   const parts = archive.parts!;
@@ -855,22 +948,22 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
 }
 
 /** 转写 → 结构化会议纪要 + 纯文本；分段规则同 generate */
-async function meetingMinutes(meta: { topic: string; monthDay: string }, transcript: string, prompt: string) {
+async function meetingMinutes(meta: { topic: string; monthDay: string }, transcript: string, prompt: string, c: Chat = chat) {
   if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
   const chunks = L.chunkTranscript(transcript);
   const material = chunks.length === 1
     ? transcript
-    : (await Promise.all(chunks.map((chunk, index) => chat([{ role: "user", content: L.meetingChunkPrompt(chunk, index, chunks.length) }]))))
+    : (await Promise.all(chunks.map((chunk, index) => c([{ role: "user", content: L.meetingChunkPrompt(chunk, index, chunks.length) }]))))
         .map((notes, index) => `【第 ${index + 1} 段】\n${notes}`)
         .join("\n\n");
   const messages = L.meetingMessages(meta, material, chunks.length > 1, prompt);
   const speakers = L.meetingSpeakers(transcript);
-  const raw = await chat(messages, true, 8000); // 长会的议题多，4000 token 会把 JSON 截断
+  const raw = await c(messages, true, 8000); // 长会的议题多，4000 token 会把 JSON 截断
   let report: L.MeetingReport;
   try {
     report = L.parseMeetingReport(raw, speakers);
   } catch (error) {
-    report = L.parseMeetingReport(await chat([...messages, { role: "assistant", content: raw }, { role: "user", content: `上面的输出不符合要求：${(error as Error).message}。请重新只输出符合结构的 JSON。` }], true, 8000), speakers);
+    report = L.parseMeetingReport(await c([...messages, { role: "assistant", content: raw }, { role: "user", content: `上面的输出不符合要求：${(error as Error).message}。请重新只输出符合结构的 JSON。` }], true, 8000), speakers);
   }
   return { report, text: L.meetingText(report, meta.monthDay) };
 }
@@ -905,8 +998,10 @@ const ASR_CALLBACK_URL = "https://jsjy.asia/api/asr-callback";
 
 /** Storage 里的整段录音 → 腾讯云录音识别（6 小时签名链接），转完经官网中转回调 /asr/callback 接着出总结 */
 async function submitAsr(doc: LessonDoc, fileID: string) {
+  // 签名链接拿不到时腾讯还没收到请求：带错误码抛出，兜底路径按「明确拒单」可自动重提，不进人工核对
+  const url = await signedUrl(fileID, 6 * 3600).catch((error) => { throw Object.assign(new Error(`录音签名链接失败：${(error as Error).message}`), { code: "SignedUrlFailed" }); });
   const task = await asrApi().CreateRecTask({
-    EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: await signedUrl(fileID, 6 * 3600),
+    EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: url,
     SpeakerDiarization: 1, SpeakerNumber: 0, ResTextFormat: 2, ConvertNumMode: 1,
     CallbackUrl: `${ASR_CALLBACK_URL}?lesson=${encodeURIComponent(doc._id)}`,
   });
@@ -914,24 +1009,19 @@ async function submitAsr(doc: LessonDoc, fileID: string) {
   return { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: task.Data.TaskId };
 }
 
-// ---------- 本机分人 + 阶跃转写（内测；服务端开关 LOCAL_DIAR=1，方案见 data/local/asr-diar/work/council-size-ram.md） ----------
+// ---------- 本机分人 + 阶跃 Step Plan 转写（服务端开关 LOCAL_DIAR=1；方案见 data/local/step-plan/design.md §3–§4） ----------
 
-/** 服务端总开关；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开，用于发版后先小范围实测 */
+/**
+ * 本机分人开着：服务端总开关 LOCAL_DIAR=1；LOCAL_DIAR_TEACHERS（飞书 open_id，逗号分隔）有值时只对这几位老师开（发版后先小范围实测）；
+ * 且阶跃的调用方式配齐了（没配 = 当作关，走腾讯）
+ */
 const localDiarOn = (openId: string) => process.env.LOCAL_DIAR === "1" &&
+  (process.env.STEP_DIRECT === "1" ? !!process.env.STEPFUN_API_KEY : !!(process.env.STEP_RELAY_URL && process.env.STEP_RELAY_SECRET)) &&
   (!process.env.LOCAL_DIAR_TEACHERS?.trim() || process.env.LOCAL_DIAR_TEACHERS.split(",").map((x) => x.trim()).includes(openId));
-const STEP_API = "https://api.stepfun.com/v1/audio/asr/file";
+const STEP_SSE = "https://api.stepfun.com/step_plan/v1/audio/asr/sse";
+const STEP_INPUT = { transcription: { language: "auto", model: "stepaudio-2.5-asr", enable_itn: true, enable_timestamp: true }, format: { type: "mp3" } };
 /** 时间线对象：放在这节课的目录里，跟录音一起过期清理；按录音版本区分 */
 const diarObject = (id: string, sha: string) => `${id}/diar-${sha.slice(0, 16)}.bin`;
-
-async function stepCall(path: "submit" | "query", body: unknown, until = hardStop): Promise<any> {
-  const response = await fetch(`${STEP_API}/${path}`, {
-    method: "POST", headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json" },
-    body: JSON.stringify(body), signal: AbortSignal.timeout(Math.max(1_000, Math.min(20_000, until - Date.now()))),
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok || !data || typeof data !== "object") throw new Error(`阶跃 ${path} ${response.status}：${JSON.stringify(data).slice(0, 200)}`);
-  return data;
-}
 
 async function getObjectBytes(name: string, maxBytes: number): Promise<Buffer | null> {
   const response = await fetch(`${STORAGE()}/object/authenticated/${BUCKET}/${name}`, { headers: storageAuth() });
@@ -975,22 +1065,22 @@ async function weekCounts(now: number) {
   };
 }
 
-/** 兜底私信：只发给创建者本人（ADMIN_OPEN_IDS 第一个）；同一 uuid 重发飞书只出一条；50 分钟内没确认送达就转「待核对」 */
 /**
- * 发一次兜底私信。收件人在登记时就定死（dm.to），同一 uuid 重发飞书只出一条；
+ * 发一次兜底私信，只发给创建者本人（ADMIN_OPEN_IDS 第一个）。收件人在登记时就定死（dm.to），同一 uuid 重发飞书只出一条；50 分钟内没确认送达转「待核对」；
  * 写回时重新读库、只改 dm，不用旧的整份 diar 覆盖别的字段。返回写库后的 diar。
  */
 async function sendFallbackDm(id: string): Promise<D.DiarState | null> {
   const read = async () => (await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(id)}&select=diar`))[0]?.diar ?? null;
   const diar = await read();
   const dm = diar?.dm;
-  if (!diar || !dm || dm.status !== "pending" || !dm.to) return diar;
+  if (!diar || !dm || dm.status !== "pending") return diar;
   const mark = async (status: "sent" | "review") => {
     const latest = (await read()) ?? diar;
     const next = { ...latest, dm: { ...latest.dm!, status } };
     await pg("PATCH", LESSONS, `_id=${eq(id)}&diar->dm->>uuid=eq.${encodeURIComponent(dm.uuid)}&diar->dm->>status=eq.pending`, { diar: next }, "return=minimal");
     return next;
   };
+  if (!dm.to) return mark("review"); // 没配管理员：不会有人收，直接转待核对，不让它一直挂在待发里
   if (Date.now() - dm.firstAt > 50 * 60_000) {
     // 50 分钟内没确认送达：同一 uuid 再发会变成第二条，转管理员核对（只此一次）
     await notifyAdmins(`兜底私信没能确认送达，请到后台核对。课程编号 ${id}\n${dm.text}`);
@@ -1015,184 +1105,304 @@ async function sendPendingFallbackDms() {
  * 转腾讯兜底：先把原因、待发私信、「腾讯提交中」和录音对象写库，再提交腾讯（可能已收单却没拿到任务号时不自动重提，见 D.stepAction）。
  * 阶段保持 transcribing：不回 queued、不重拼、不重发缺块提醒、不计重试次数。
  */
-async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.FallbackReason, extra: Partial<LessonDoc> = {}): Promise<Partial<LessonDoc>> {
+async function fallbackToTencent(doc: LessonDoc, fileID: string, reason: D.FallbackReason, extra: Partial<LessonDoc> = {}): Promise<Partial<LessonDoc> | null> {
   const now = Date.now();
   let diar: D.DiarState = { ...(doc.diar ?? { mode: "local" }) };
-  if (!diar.fallback) {
-    const week = await weekCounts(now).catch(() => ({ fallback: 0, local: 0 }));
-    const text = D.fallbackText({ teacher: doc.teacherName, course: doc.course, student: doc.student, monthDay: L.shMonthDay(doc.startAt), reason, weekFallback: week.fallback + 1, weekLocal: week.local, id: doc._id });
-    const to = adminOpenIds()[0] ?? "";
-    diar = { ...diar, fallback: { reason, at: now }, dm: { uuid: `cls-fb-${doc._id}-${randomBytes(4).toString("hex")}`, text, to, status: "pending", firstAt: now } };
+  const first = !diar.fallback;
+  if (first) {
+    diar = { ...diar, fallback: { reason, at: now } };
+    // 服务端开关关掉后转的课是有意为之，不发私信
+    if (reason !== "服务端已关") {
+      const week = await weekCounts(now).catch(() => ({ fallback: 0, local: 0 }));
+      const text = D.fallbackText({ teacher: doc.teacherName, course: doc.course, student: doc.student, monthDay: L.shMonthDay(doc.startAt), reason, weekFallback: week.fallback + 1, weekLocal: week.local, id: doc._id });
+      diar.dm = { uuid: `cls-fb-${doc._id}-${randomBytes(4).toString("hex")}`, text, to: adminOpenIds()[0] ?? "", status: "pending", firstAt: now };
+    }
   }
   diar = { ...diar, tencentSubmit: "started" };
-  // 已经兜底过（fallback 不为空）的课沿用原来的原因和私信；这里整体写回（持有租约时只有本实例在写）
+  // 条件写，写不到 = 别处已兜底 / 已重提 / 阶跃已出结果，本次不提交腾讯。
+  // 首次：阶段和本次读到的一致、还没兜底；从阶跃路径来时还要 run 一致。已兜底后重提：只认明确拒单（failed）、还没有任务号的
+  const run = doc.diar?.step?.run;
+  const cond = first ? `stage=${eq(doc.stage)}&diar->>fallback=is.null${run ? `&diar->step->>run=${eq(run)}` : ""}` : "asrTaskId=is.null&diar->>tencentSubmit=eq.failed";
   const base = { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: null, ...extra };
-  await updateLesson(doc._id, { ...base, diar });
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(doc._id)}&${cond}`, { ...base, diar, updatedAt: now })).length) return null;
   // processLesson 失败时按 doc.stage 记 failedStage：同步成 transcribing，重试直接重提腾讯，不回 queued 重拼
   Object.assign(doc, base, { diar });
-  // 先发私信再提交腾讯：腾讯提交出问题也不耽误用户知道
-  diar = (await sendFallbackDm(doc._id)) ?? diar;
-  Object.assign(doc, { diar });
-  let asrTaskId: number;
+  // 先提交腾讯、写下结果，再发私信：飞书慢不会让函数在提交中途被硬杀（私信已登记，没发成的由 sendPendingFallbackDms 补发）
+  let asrTaskId = 0, failure: unknown = null, rejected = false;
   try {
     ({ asrTaskId } = await submitAsr(doc, fileID));
+    diar = { ...diar, tencentSubmit: "ok" };
   } catch (error) {
     // 腾讯明确拒单（带错误码）才自动重提；连接断开、超时可能已收单，留「started」交管理员核对，不重复付费
-    const rejected = typeof (error as { code?: unknown })?.code === "string";
+    rejected = typeof (error as { code?: unknown })?.code === "string";
     diar = { ...diar, tencentSubmit: rejected ? "failed" : "started" };
-    await updateLesson(doc._id, { diar });
-    Object.assign(doc, { diar });
-    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到后台核对后点「重试」。课程编号 ${doc._id}`);
-    throw error;
+    failure = error;
   }
-  diar = { ...diar, tencentSubmit: "ok" };
-  await updateLesson(doc._id, { asrTaskId, diar });
-  Object.assign(doc, { asrTaskId, diar });
+  const done = failure ? { diar } : { asrTaskId, diar };
+  await updateLesson(doc._id, done);
+  Object.assign(doc, done);
+  diar = (await sendFallbackDm(doc._id)) ?? diar; // 只改 dm 字段，返回库里最新的 diar
+  Object.assign(doc, { diar });
+  if (failure) {
+    if (!rejected) await notifyAdmins(`${doc.teacherName} 的课转腾讯兜底时提交结果不明（可能已收单），请到腾讯云录音识别控制台核对，再到后台这节课页面选「没收单，重新提交」或填原任务号。课程编号 ${doc._id}`);
+    throw failure;
+  }
   return { ...base, asrTaskId, diar };
 }
 
 /**
- * 录音就绪后的转写提交：本机分人课交给阶跃（签名链接，阶跃自己拉音频），其余照旧腾讯。
- * 提交前先写库（录音对象、时长、「阶跃提交中」），拿到任务号后马上落库；之后由 stepPoll 专门查询。
+ * 录音就绪后的转写提交：本机分人课新建一次阶跃识别尝试（run），放锁后投递 stepAsr 事件去识别；其余照旧腾讯。
+ * 投递在 processLesson 放锁之后做（stepQueue），这里只写库。
  */
-async function submitAudio(doc: LessonDoc, fileID: string, bytes: number, extra: { audioSec: number; gapMinutes: number }, usedParts: number[] | null): Promise<Partial<LessonDoc>> {
+async function submitAudio(doc: LessonDoc, fileID: string, bytes: number, extra: { audioSec: number; gapMinutes: number }, usedParts: number[] | null): Promise<Partial<LessonDoc> | null> {
   const diar = doc.diar;
   if (diar?.mode !== "local") return { ...(await submitAsr(doc, fileID)), ...extra };
   if (!doc.finish) return fallbackToTencent(doc, fileID, "未收到录音收尾信息", extra);
   if (diar.modelReady === false) return fallbackToTencent(doc, fileID, "模型包没下好", extra);
-  if (bytes >= D.STEP_MAX_BYTES) return fallbackToTencent(doc, fileID, "录音超过 100 MB", extra);
+  if (extra.audioSec > D.STEP_MAX_SEC) return fallbackToTencent(doc, fileID, "录音超过 4 小时", extra);
   // 直接改 doc（processLesson 持有同一个对象）：失败时按 doc.stage 记 failedStage
   const withAudio = Object.assign(doc, { diar: { ...diar, audioBytes: bytes, usedParts } });
   const timeline = await loadTimeline(withAudio).catch((error) => { console.error("读取时间线失败", doc._id, error); return "时间线没传上" as const; });
   if (typeof timeline === "string") return fallbackToTencent(withAudio, fileID, timeline, extra);
-  const started = { ...withAudio.diar!, step: { submit: "started" as const, polls: 0 } };
-  await updateLesson(doc._id, { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: started });
-  // 之后任何一步抛错，processLesson 都按 transcribing 记 failedStage：重试走 poll（「阶跃提交结果未知」兜底），不回 queued 重拼、不重提阶跃
-  Object.assign(doc, { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: started });
-  let taskId: string;
+  if (!D.stepPieces(timeline, bytes)) return fallbackToTencent(withAudio, fileID, "录音切段失败", extra);
+  const step: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 1, startedAt: Date.now() };
+  const patch = { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: null, ...extra, diar: { ...withAudio.diar!, step } };
+  await updateLesson(doc._id, patch);
+  // 之后任何一步抛错，processLesson 都按 transcribing 记 failedStage：重试走看门狗，不回 queued 重拼
+  Object.assign(doc, patch);
+  stepQueue.set(doc._id, { run: step.run, delay: 0 });
+  return patch;
+}
+
+// ---------- 阶跃识别：投递、认领、识别、写结果（三处条件写见 design §4） ----------
+
+/** 本次调用里新建或重投的识别尝试：持租约时记下，放锁后由 flushStepQueue 投递（delay = 事件里先睡几秒） */
+const stepQueue = new Map<string, { run: string; delay: number }>();
+/** 这次尝试还有效：阶段仍是转写中、没兜底、run 没换 */
+const stepCond = (id: string, run: string) => `_id=${eq(id)}&stage=eq.transcribing&diar->>fallback=is.null&diar->step->>run=${eq(run)}`;
+const invokeCreds = () => !!(process.env.TENCENTCLOUD_SECRETID && process.env.TENCENTCLOUD_SECRETKEY && process.env.TENCENTCLOUD_SESSIONTOKEN);
+
+/** 异步调用本函数一次。ok = 已投出；failed = 明确没投出（没运行角色凭据、接口返回错误码）；unknown = 超时等，事件可能已投出 */
+async function invokeSelf(context: Record<string, unknown>): Promise<"ok" | "failed" | "unknown"> {
+  if (!invokeCreds()) return "failed";
   try {
-    const data = await stepCall("submit", { audio: { format: "mp3", url: await signedUrl(fileID, 6 * 3600) }, request: { model_name: "stepaudio-2.5-asr", show_utterances: true, enable_speaker_info: false } });
-    taskId = String(data.task_id ?? "");
-    if (!taskId) throw new Error("阶跃没有返回任务号");
+    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai",
+      credential: { secretId: process.env.TENCENTCLOUD_SECRETID!, secretKey: process.env.TENCENTCLOUD_SECRETKEY!, token: process.env.TENCENTCLOUD_SESSIONTOKEN! }, profile: { httpProfile: { reqTimeout: 2 } } });
+    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify(context) });
+    return "ok";
   } catch (error) {
-    console.error("阶跃提交失败", doc._id, error instanceof Error ? error.message : error);
-    return fallbackToTencent(Object.assign(withAudio, { diar: started }), fileID, "阶跃提交结果未知", extra);
-  }
-  const diarOk = { ...started, step: { submit: "ok" as const, taskId, submittedAt: Date.now(), polls: 0 } };
-  await updateLesson(doc._id, { diar: diarOk });
-  Object.assign(doc, { diar: diarOk });
-  return { stage: "transcribing", mergedFileId: fileID, asrTaskId: null, ...extra, diar: diarOk };
-}
-
-/** 阶跃成功结果 → 转写；不可用转腾讯 */
-async function consumeStep(doc: LessonDoc, result: D.StepResult): Promise<Partial<LessonDoc>> {
-  const timeline = await loadTimeline(doc);
-  if (typeof timeline === "string") return fallbackToTencent(doc, doc.mergedFileId!, timeline);
-  const transcript = D.localTranscript(result, timeline, doc.audioSec ?? 0);
-  if (transcript === null) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃结果不可用");
-  const diar = { ...doc.diar!, naming: String(timeline.header.naming ?? "") || null };
-  if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript, diar };
-  return { stage: "summarizing", transcript, diar };
-}
-
-/** 查一次阶跃（通用路径：ride、定时器、tick、重试都只查一次）。null = 还在跑 */
-async function stepQueryOnce(doc: LessonDoc, until = hardStop): Promise<Partial<LessonDoc> | null> {
-  const diar = doc.diar!;
-  const expired = D.stepExpired(diar, Date.now());
-  let data: any;
-  try {
-    data = await stepCall("query", { task_id: diar.step!.taskId }, until);
-  } catch (error) {
-    if (expired) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃查询失败");
-    await updateLesson(doc._id, { diar: { ...diar, step: { ...diar.step!, queryErrorAt: Date.now() } } });
-    console.warn("阶跃查询暂时出错", doc._id, error instanceof Error ? error.message : error);
-    return null;
-  }
-  const status = D.stepStatus(data);
-  if (status === "failed") return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
-  if (status === "pending") return expired ? fallbackToTencent(doc, doc.mergedFileId!, "阶跃 2 小时未完成") : null;
-  return consumeStep(doc, data as D.StepResult);
-}
-
-function stepPollSignature(id: string, issuedAt: number, window: number, taskId: string) {
-  return createHmac("sha256", requireEnv("CLOUDBASE_API_KEY")).update(`classroom-step/2/${issuedAt}/${id}/${window}/${taskId}`).digest("hex");
-}
-
-/** 投递一次专门的阶跃查询（第 window 个 170 秒窗口，最多 4 个）。拿不到运行角色凭据就交给顺带推进和定时器 */
-async function dispatchStepPoll(id: string, window: number, taskId: string) {
-  if (window > D.STEP_POLL_WINDOWS) return;
-  const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
-  if (!secretId || !secretKey || !token) { console.warn("阶跃查询未获运行角色凭据", id); return; }
-  try {
-    const issuedAt = Date.now();
-    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
-    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event",
-      ClientContext: JSON.stringify({ action: "stepPoll", lessonId: id, window, taskId, issuedAt, signature: stepPollSignature(id, issuedAt, window, taskId) }) });
-  } catch (error) {
-    console.error("阶跃查询投递失败", id, error instanceof Error ? error.message : error);
+    console.error("投递失败", context.action, context.lessonId, error instanceof Error ? error.message : error);
+    return typeof (error as { code?: unknown })?.code === "string" ? "failed" : "unknown";
   }
 }
 
-async function dispatchTick(id: string) {
-  const { TENCENTCLOUD_SECRETID: secretId, TENCENTCLOUD_SECRETKEY: secretKey, TENCENTCLOUD_SESSIONTOKEN: token } = process.env;
-  if (!secretId || !secretKey || !token) return;
-  try {
-    const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } } });
-    await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify({ action: "tick", lessonId: id }) });
-  } catch (error) {
-    console.error("总结投递失败", id, error instanceof Error ? error.message : error);
-  }
+/** 投一次 tick 给这节课（另起一次完整的函数调用）；投不出去返回 false */
+async function dispatchTick(id: string): Promise<boolean> {
+  return (await invokeSelf({ action: "tick", lessonId: id })) === "ok";
 }
 
-/** 阶跃课该不该再开一个专门查询窗口（stepPolls 写在课记录里，最多 4 个） */
-const needsStepPoll = (doc: Partial<LessonDoc>) =>
-  doc.stage === "transcribing" && doc.diar?.mode === "local" && !doc.diar.fallback && !!doc.diar.step?.taskId && doc.diar.step.polls < D.STEP_POLL_WINDOWS;
+const stepSignature = (id: string, run: string, delay: number, issuedAt: number) =>
+  createHmac("sha256", requireEnv("CLOUDBASE_API_KEY")).update(`classroom-step/3/${issuedAt}/${id}/${run}/${delay}`).digest("hex");
 
 /**
- * 专门的阶跃查询：等锁（12×5 秒）→ 认领第 window 个窗口（条件写入 polls = window-1 → window）→ 本次调用起 170 秒内每 5 秒查一次。
- * 查到结果只写转写、进 summarizing（或兜底），总结交给新的 tick；没查到且还有窗口就再投递一次。
+ * 放锁后投递本次记下的识别事件。结果未知（超时）不写任何东西，交看门狗（5 分钟未认领重投一次、10 分钟兜底）；
+ * 明确失败 → 重新取租约，在这次尝试上记 dispatchFailed，再推进一次：看门狗见到它立刻转腾讯（走 processLesson 的错误处理）。
  */
-async function stepPoll(id: string, window: number, taskId: string) {
-  const deadline = Date.now() + 170_000;
-  // 旧任务、已被认领的窗口：等锁之前就退出
-  const current = (d: LessonDoc | undefined) => !!d && needsStepPoll(d) && d.diar!.step!.taskId === taskId && d.diar!.step!.polls === window - 1;
-  let doc: LessonDoc | undefined;
-  for (let i = 0; i < 12; i++) {
-    doc = await getLesson(id, false);
-    if (!current(doc) || doc!.lockedUntil < Date.now()) break;
+async function flushStepQueue(id: string) {
+  const job = stepQueue.get(id);
+  if (!job) return;
+  stepQueue.delete(id);
+  const issuedAt = Date.now();
+  if ((await invokeSelf({ action: "stepAsr", lessonId: id, run: job.run, delay: job.delay, issuedAt, signature: stepSignature(id, job.run, job.delay, issuedAt) })) !== "failed") return;
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return; // 别的实例在处理：交看门狗
+  try {
+    const doc = await getLesson(id, false);
+    const step = doc?.diar?.step;
+    if (step?.run === job.run && !step.claimedAt)
+      await pg("PATCH", LESSONS, `${stepCond(id, job.run)}&diar->step->>claimedAt=is.null`, { diar: { ...doc!.diar, step: { ...step, dispatchFailed: true } }, updatedAt: Date.now() }, "return=minimal");
+  } finally {
+    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+  }
+  await processLesson(id, Date.now() + 40_000);
+}
+
+type PieceResult = { words: D.Word[]; out: number; ms: number };
+
+/** 识别一段：默认经官网转发（签名请求，转发读存储的字节范围再传阶跃）；STEP_DIRECT=1 时本函数自己读字节直传阶跃。回包流式喂 sseCollector */
+async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<PieceResult | { error: D.StepError }> {
+  const t0 = Date.now();
+  try {
+    let res: Response;
+    if (process.env.STEP_DIRECT === "1") {
+      const audio = await fetch(url, { headers: { range: `bytes=${p.start}-${p.end - 1}` }, signal });
+      // 先核对存储按范围回了 206，再读正文：存储忽略 Range 会回整个文件，不能读进内存
+      if (audio.status !== 206 || audio.headers.get("content-range")?.match(/^bytes (\d+)-(\d+)\//)?.slice(1).map(Number).join("-") !== `${p.start}-${p.end - 1}`) {
+        await audio.body?.cancel();
+        return { error: { status: 0, type: `storage_${audio.status}` } };
+      }
+      // 边读边数：超过请求的字节数立刻取消，不把多出来的读进内存
+      const want = p.end - p.start, chunks: Uint8Array[] = [], reader = audio.body!.getReader();
+      let got = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        got += value.length;
+        if (got > want) { await reader.cancel(); return { error: { status: 0, type: "storage_long" } }; }
+        chunks.push(value);
+      }
+      if (got !== want) return { error: { status: 0, type: "storage_short" } };
+      const data = Buffer.concat(chunks);
+      res = await fetch(STEP_SSE, { method: "POST", signal,
+        headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream", "accept-encoding": "identity" },
+        body: JSON.stringify({ audio: { data: data.toString("base64"), input: STEP_INPUT } }) });
+    } else {
+      const body = JSON.stringify({ url, start: p.start, end: p.end, ts: Date.now() });
+      res = await fetch(requireEnv("STEP_RELAY_URL"), { method: "POST", signal, body,
+        headers: { "content-type": "application/json", "accept-encoding": "identity", "x-relay-sig": createHmac("sha256", requireEnv("STEP_RELAY_SECRET")).update(body).digest("hex") } });
+    }
+    if (!res.ok || !res.body) {
+      const text = await res.text().catch(() => "");
+      let type = "upstream";
+      try { type = String(JSON.parse(text)?.error?.type ?? type); } catch { /* 不是 JSON 就用默认类型 */ }
+      return { error: { status: res.status, type } };
+    }
+    const collect = D.sseCollector(p.offset, p.sec), decoder = new TextDecoder(), reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      collect.push(decoder.decode(value, { stream: true }));
+    }
+    collect.push(decoder.decode());
+    const r = collect.end();
+    return "error" in r ? r : { ...r, ms: Date.now() - t0 };
+  } catch (error) {
+    return { error: { status: 0, type: signal.aborted ? "超时或已取消" : `网络：${(error as Error).message}`.slice(0, 120) } };
+  }
+}
+
+/** 各段并发识别，到 deadline 或任一段出错就取消其余段；返回各段结果或第一个错误 */
+async function stepRun(url: string, pieces: D.Piece[], deadline: number): Promise<PieceResult[] | { error: D.StepError }> {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - Date.now()));
+  let first: D.StepError | null = null;
+  // 直连时每段的字节、base64、请求体都在本函数内存里（一段约 50 MB），256 MB 的函数最多同时 2 段；经转发不占内存，全部并发
+  const width = process.env.STEP_DIRECT === "1" ? 2 : pieces.length;
+  const out: (PieceResult | { error: D.StepError })[] = [];
+  let next = 0;
+  try {
+    await Promise.all(Array.from({ length: Math.min(width, pieces.length) }, async () => {
+      while (next < pieces.length && !first) {
+        const i = next++;
+        const r = (out[i] = await stepPiece(url, pieces[i], abort.signal));
+        if ("error" in r) { first ??= r.error; abort.abort(); }
+      }
+    }));
+    return first ? { error: first } : (out as PieceResult[]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * stepAsr 事件：认领这次尝试（条件写 claimedAt），识别、验收、接缝换切点，条件写结果。
+ * 事件可能重复、晚到（看门狗重投、R2 已建、已兜底）：认领写不到就退出。认领后被硬杀 → 看门狗 6 分钟后兜底。
+ */
+async function stepAsr(id: string, run: string, delay: number) {
+  if (delay) await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+  const current = (d?: LessonDoc) => !!d && d.stage === "transcribing" && !d.diar?.fallback && d.diar?.step?.run === run && !d.diar.step.claimedAt;
+  let doc = await getLesson(id, false);
+  for (let i = 0; i < 12 && current(doc) && doc!.lockedUntil >= Date.now(); i++) {
     await new Promise((resolve) => setTimeout(resolve, 5000));
+    doc = await getLesson(id, false);
   }
   if (!current(doc)) return { ok: true, skipped: true };
-  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
-  if (!leased.length) return { ok: true, skipped: true };
-  let next: Partial<LessonDoc> | null = null;
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return { ok: true, skipped: true };
+  let next: Partial<LessonDoc> | null = null, mine = "";
   try {
     doc = (await getLesson(id))!;
     if (!current(doc)) return { ok: true, skipped: true };
-    const diar = { ...doc.diar!, step: { ...doc.diar!.step!, polls: window } };
-    const claimed = await pg("PATCH", LESSONS, `_id=${eq(id)}&diar->step->>taskId=eq.${encodeURIComponent(taskId)}&diar->step->>polls=eq.${window - 1}`, { diar, updatedAt: Date.now() });
-    if (!claimed.length) return { ok: true, skipped: true };
-    doc = { ...doc, diar };
-    while (Date.now() < deadline - 5000) {
-      const patch = await stepQueryOnce(doc, deadline);
-      if (patch) { next = patch; break; }
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-    }
-    if (next) {
-      await updateLesson(id, next);
-      if (next.transcript !== undefined) await afterTranscript(doc, next);
-    }
+    const claimedAt = Date.now();
+    const step = { ...doc.diar!.step!, claimedAt };
+    if (!(await pg("PATCH", LESSONS, `${stepCond(id, run)}&diar->step->>claimedAt=is.null`, { diar: { ...doc.diar, step }, updatedAt: claimedAt })).length) return { ok: true, skipped: true };
+    doc.diar = { ...doc.diar!, step };
+    mine = `${stepCond(id, run)}&diar->step->>claimedAt=eq.${claimedAt}`;
+    next = await stepRecognize(doc, mine);
   } catch (error) {
-    console.error("阶跃查询失败", id, error);
+    // 认领后抛错（签名链接、读时间线、写库瞬断）：按临时错误处理（第 1 次 → 建第 2 次；第 2 次 → 转腾讯）；
+    // 结果已写库后才抛的，mine 条件（阶段仍是转写中）写不到，不会误建。这里再失败就交看门狗（6 分钟后转腾讯）
+    console.error("阶跃识别出错", id, error);
+    if (mine && doc) await stepFailed(doc, mine, { status: 0, type: `内部：${(error as Error).message}`.slice(0, 120) }).catch((e) => console.error("阶跃出错后处理失败，交看门狗", id, e));
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
   if (next?.stage === "summarizing") await dispatchTick(id);
-  else if (!next && window < D.STEP_POLL_WINDOWS) await dispatchStepPoll(id, window + 1, taskId);
+  await flushStepQueue(id); // 临时错误新建的第 2 次尝试
   return { ok: true };
 }
 
-/** 转写入库后：投递复盘，删掉不再需要的分段、early.mp3 和分块（与 processLesson 里原来的做法一致） */
+/** 认领后的识别。mine = 只认本次认领者的条件；返回写入的字段，null = 已建第 2 次尝试或写不到（别处已处理） */
+async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<LessonDoc> | null> {
+  const fileID = doc.mergedFileId!, step = doc.diar!.step!;
+  if (!localDiarOn(doc.teacherOpenId)) return fallbackToTencent(doc, fileID, "服务端已关");
+  const timeline = await loadTimeline(doc);
+  if (typeof timeline === "string") return fallbackToTencent(doc, fileID, timeline);
+  const audioSec = doc.audioSec ?? 0, target = step.target ?? D.PIECE_TARGET;
+  const pieces = D.stepPieces(timeline, doc.diar!.audioBytes ?? 0, target);
+  if (!pieces) return fallbackToTencent(doc, fileID, "录音切段失败");
+  const deadline = hardStop - 15_000, url = await signedUrl(fileID, 3600);
+  const first = await stepRun(url, pieces, deadline);
+  if ("error" in first) return stepFailed(doc, mine, first.error);
+  let transcript = D.stepTranscript(timeline, audioSec, pieces, first);
+  if (transcript === null) return stepFailed(doc, mine, { status: 0, type: "验收不过" }); // "" = 验收过了、确实没人说话（下面按空录音处理）
+  let used = { pieces, results: first, rerun: new Set<number>() };
+  // 接缝切在说话上：时间够就按第一遍逐字的空档换切点、只重跑一侧；重跑出错或两道验收不过都用第一遍（已通过验收）
+  const seams = D.seamsInSpeech(pieces, first);
+  const re = seams.length && deadline - Date.now() >= Math.max(...first.map((r) => r.ms)) * 1.5 + 30_000 ? D.reseam(pieces, first, seams, target) : null;
+  if (re) {
+    const todo = re.results.flatMap((r, i) => (r ? [] : [i]));
+    const again = await stepRun(url, todo.map((i) => re.pieces[i]), deadline);
+    const results = "error" in again ? null : re.results.map((r, i) => (r ? { ...first[i], words: r.words } : again[todo.indexOf(i)]));
+    const better = results && D.stepTranscript(timeline, audioSec, re.pieces, results);
+    if (better) { transcript = better; used = { pieces: re.pieces, results: results!, rerun: new Set(todo) }; }
+    else console.warn("换切点重跑没用上，用第一遍", doc._id, "error" in again ? again.error : "验收不过");
+  }
+  const still = new Set(D.seamsInSpeech(used.pieces, used.results));
+  const r1 = (x: number) => Math.round(x * 10) / 10, r2 = (x: number) => Math.round(x * 100) / 100;
+  const record: D.StepRun = {
+    ...step,
+    pieces: used.pieces.map((p, i) => ({ bytes: [p.start, p.end], cut: p.cut, quiet: r1(p.quiet), speech: r1(D.speechIn(timeline, p.offset, p.offset + p.sec)), out: used.results[i].out, ms: used.results[i].ms, rerun: used.rerun.has(i) })),
+    // 没有短字的一侧是 Infinity，存成 null
+    seams: D.seamGaps(used.pieces, used.results).map((g, k) => ({ head: r2(g.head), tail: r2(g.tail), still: still.has(k + 1) })),
+  };
+  const patch: Partial<LessonDoc> = {
+    // ""：验收过了但整理后没有一个字（时间线说话不到 10 秒，否则验收不过）——不管录音多长都按没录到，不进注定失败的总结
+    stage: !transcript || L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
+    diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
+  };
+  if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
+  // 复盘投递、删分块是附带的：出错只记日志，不能让已写库的课拿不到 tick
+  await afterTranscript(doc, patch).catch((error) => console.error("转写入库后的收尾失败", doc._id, error));
+  return patch;
+}
+
+/**
+ * 识别失败：不会自己好的错误转腾讯；临时错误第 1 次 → 条件写第 2 次尝试，放锁后投；第 2 次 → 转腾讯。
+ * 第 2 次每段约 25 分钟（段越短越不容易超时、被截断）；转发忙（503）、限流（429）不缩短：段数翻倍只会更挤
+ */
+async function stepFailed(doc: LessonDoc, mine: string, error: D.StepError): Promise<Partial<LessonDoc> | null> {
+  console.warn("阶跃识别失败", doc._id, error);
+  const step = doc.diar!.step!;
+  if (D.stepErrorPermanent(error)) return fallbackToTencent(doc, doc.mergedFileId!, /risk/i.test(error.type) ? "阶跃内容拦截" : "阶跃额度或鉴权");
+  if (step.attempt === 2) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
+  // 整段替换：不带第 1 次的 claimedAt / nudgedAt，否则第 2 次的认领条件对不上
+  // 忙、限流、整次超时多半是带宽或并发不够，缩段只会让段数翻倍；识别质量类错误（缺 done、验收不过）才切短
+  const busy = error.status === 429 || error.status === 503 || error.type === "超时或已取消";
+  const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now(), target: busy ? D.PIECE_TARGET : D.RETRY_TARGET };
+  if ((await pg("PATCH", LESSONS, mine, { diar: { ...doc.diar, step: r2 }, updatedAt: Date.now() })).length) stepQueue.set(doc._id, { run: r2.run, delay: 10 + randomBytes(1)[0] % 21 });
+  return null;
+}
+
+/** 转写入库后：投递复盘；分段和计划下课时传的 early.mp3、分块只在重新合并时有用，删掉，云端只留转写用的那份（失败重试从 summarizing 起步） */
 async function afterTranscript(doc: LessonDoc, patch: Partial<LessonDoc>) {
   if (doc.kind !== "meeting" && doc.kind !== "merged" && patch.stage !== "empty") await sendReview(doc._id);
   const early = `${doc._id}/${L.EARLY_FILE}`;
@@ -1248,10 +1458,17 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     return { ...(await submitAsr(doc, fileID)), gapMinutes: step.gapMinutes, audioSec, ...(doc.diar?.mode === "local" ? { diar: { ...doc.diar, mode: "tencent" as const } } : {}) };
   }
   if (step.action === "poll") {
-    const act = D.stepAction(doc.diar, Date.now(), !!doc.asrTaskId);
-    if (act.do === "review") return null; // 腾讯可能已收单却没拿到任务号：不自动重复付费提交，管理页「腾讯提交待核对」
+    const act = D.stepAction(doc.diar, Date.now(), !!doc.asrTaskId, invokeCreds());
+    // review：腾讯可能已收单却没拿到任务号，不自动重复付费提交，管理页「腾讯提交待核对」；wait：阶跃识别还在投递或进行中
+    if (act.do === "review" || act.do === "wait") return null;
     if (act.do === "fallback") return await fallbackToTencent(doc, doc.mergedFileId!, act.reason);
-    if (act.do === "query") return await stepQueryOnce(doc);
+    if (act.do === "nudge") {
+      // 5 分钟没人认领：条件写 nudgedAt 抢到才重投同一个 run（放锁后投），抢不到就是别处已重投或已认领
+      const step = doc.diar!.step!;
+      const nudged = await pg("PATCH", LESSONS, `${stepCond(doc._id, step.run)}&diar->step->>claimedAt=is.null&diar->step->>nudgedAt=is.null`, { diar: { ...doc.diar, step: { ...step, nudgedAt: Date.now() } }, updatedAt: Date.now() });
+      if (nudged.length) stepQueue.set(doc._id, { run: step.run, delay: 0 });
+      return null;
+    }
     if (doc.diar?.fallback && !doc.asrTaskId) return await fallbackToTencent(doc, doc.mergedFileId!, doc.diar.fallback.reason); // 上次腾讯提交抛错：重提，不回 queued
     if (!doc.asrTaskId) return { stage: "queued" };
     const status = await asrApi().DescribeTaskStatus({ TaskId: doc.asrTaskId });
@@ -1275,7 +1492,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
   }
   if (step.action === "summarize" && doc.kind === "meeting") {
     const prompts = await livePrompts();
-    const { report, text } = await meetingMinutes({ topic: doc.course, monthDay: L.shMonthDay(doc.startAt) }, doc.transcript ?? "", prompts.meeting);
+    const { report, text } = await withSummaryModel(doc, (c) => meetingMinutes({ topic: doc.course, monthDay: L.shMonthDay(doc.startAt) }, doc.transcript ?? "", prompts.meeting, c));
     return { stage: "done", summary: text, report, reportToken: randomBytes(24).toString("base64url"), promptVersion: prompts.version, error: "" };
   }
   if (step.action === "summarize" && doc.kind === "merged") {
@@ -1289,8 +1506,14 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     let { archive, report } = doc;
     if (!(report?.draft && archive && doc.summary)) {
       const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
-      archive = L.applyPauses(await extractArchive(doc.transcript ?? "", prompts), pausesOf(doc));
-      const out = await L.writeSummary(chat, metaOf(doc), archive, prompts);
+      // 档案抽完先单独写库：写总结失败或时间不够时，下一次从写总结续跑，不重抽（省约 25 s 和一次额度）
+      if (!archive || doc.summary) {
+        archive = L.applyPauses(await withSummaryModel(doc, (c) => extractArchive(doc.transcript ?? "", prompts, c)), pausesOf(doc));
+        await updateLesson(doc._id, { archive });
+        doc.archive = archive;
+      }
+      const a = archive;
+      const out = await withSummaryModel(doc, (c) => L.writeSummary(c, metaOf(doc), a, prompts));
       const early: Partial<LessonDoc> = {
         summary: out.parentSummary, archive, report: { ...(out.report as L.ClassReport), draft: true }, reportToken: doc.reportToken || randomBytes(24).toString("base64url"),
         promptVersion: version, styleAt, error: "",
@@ -1301,7 +1524,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     }
     await sendNotice(doc);
     const { draft: _draft, ...draft } = report as L.ClassReport & { draft?: true };
-    return { stage: "done", report: { ...(await finishReport(draft, archive!)), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
+    return { stage: "done", report: { ...(await withSummaryModel(doc, (c) => finishReport(draft, archive!, c))), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
   }
   return null;
 }
@@ -1412,6 +1635,7 @@ async function processLesson(id: string, deadline: number) {
   const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
   if (!leased.length) return; // 另一个实例正在处理
   let doc = (await getLesson(id))!;
+  let later = false;
   try {
     while (Date.now() < deadline) {
       const step = L.nextStep(doc, Date.now());
@@ -1419,13 +1643,8 @@ async function processLesson(id: string, deadline: number) {
       const patch = await runStep(doc, step);
       if (!patch) break;
       await updateLesson(id, patch);
-      if (patch.transcript && doc.kind !== "meeting" && doc.kind !== "merged") await sendReview(id);
-      // 转写已入库：分段和计划下课时传的 early.mp3 只在重新合并时有用，删掉，云端只留转写用的那份（失败重试从 summarizing 起步，不再需要）
-      if (patch.transcript !== undefined) {
-        const early = `${id}/${L.EARLY_FILE}`;
-        const unusedEarly = doc.earlyAt && doc.mergedFileId !== early ? [early] : [];
-        await removeObjects([...Object.values(doc.segments).map((s) => s.fileId), ...unusedEarly, ...(await partFiles(doc))]);
-      }
+      // 复盘投递、删分块是附带的：出错只记日志，不能把已写好转写的课打成失败
+      if (patch.transcript !== undefined) await afterTranscript(doc, patch).catch((error) => console.error("转写入库后的收尾失败", id, error));
       doc = { ...doc, ...patch };
       if ((step.action === "direct" || step.action === "parts") && doc.stage === "transcribing") break; // 回调到达时再查转写结果
       if (doc.stage === "done") {
@@ -1435,6 +1654,10 @@ async function processLesson(id: string, deadline: number) {
       }
     }
   } catch (error) {
+    if (error instanceof NeedMoreTime) {
+      later = true; // 不算失败：进度已写库，放锁后投 tick 续跑（在 finally 里，return 跳不过）
+      return;
+    }
     console.error("处理失败", id, error);
     const attempts = (doc.attempts ?? 0) + 1;
     await updateLesson(id, { stage: "failed", failedStage: doc.stage as Stage, attempts, error: (error as Error).message?.slice(0, 500) ?? String(error) });
@@ -1450,9 +1673,10 @@ async function processLesson(id: string, deadline: number) {
     }
   } finally {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+    if (later) await dispatchTick(id);
+    await flushStepQueue(id); // 本次新建或重投的阶跃识别：放锁之后才投（也在 finally 里：catch 里的 return 跳不过）
   }
-  // 阶跃没有回调：刚提交（或通用路径查了一次还没好）就开一个专门的查询窗口；释放租约之后再投递
-  if (needsStepPoll(doc)) await dispatchStepPoll(id, doc.diar!.step!.polls + 1, doc.diar!.step!.taskId!);
+
 }
 
 /**
@@ -1523,7 +1747,7 @@ function pendingLessons(now: number, limit: number, exclude?: string) {
     ? `and(stage.eq.queued,or(finalUploadAt.not.is.null,updatedAt.lte.${now - L.MISSING_GRACE_MS}))`
     : "stage.eq.queued";
   return pg<{ _id: string }>("GET", LESSONS,
-    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS}),and(stage.eq.transcribing,diar->step->>taskId.not.is.null,diar->fallback.is.null))` +
+    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS},or(asrTaskId.not.is.null,diar->>tencentSubmit.is.null,diar->>tencentSubmit.neq.started)),and(stage.eq.transcribing,diar->step->>run.not.is.null,diar->>fallback.is.null))` +
       `&select=_id&order=updatedAt.asc&limit=${limit}${exclude ? `&_id=not.${eq(exclude)}` : ""}`,
     undefined, "return=representation", exclude ? AbortSignal.timeout(1200) : undefined);
 }
@@ -1760,7 +1984,7 @@ async function adminPeople(admin: AdminSession) {
 
 async function adminLesson(id: string, admin: AdminSession) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,stage,attempts,error,finish,diar,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
   const sourceLessons = doc.sources?.length
@@ -1791,10 +2015,19 @@ async function saveTranscript(event: HttpEvent, id: string, admin: AdminSession)
   const doc = await getRow<LessonDoc>(LESSONS, id);
   if (!doc?.transcript || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "这节课还没有转写");
   if (body.base !== sha256(doc.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
-  const patch: Partial<LessonDoc> = { transcript };
-  if (doc.rawTranscript == null) patch.rawTranscript = doc.transcript;
-  if (doc.kind === "meeting" && doc.report && "speakers" in doc.report) patch.report = { ...doc.report, speakers: L.meetingSpeakers(transcript) };
-  await updateLesson(id, patch);
+  // 和出总结互斥：取课程租约，取不到就是正在生成（否则旧转写抽出的档案、总结会在改完之后写回）
+  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return fail(409, "BUSY", "这节课正在生成总结，请过一两分钟再改");
+  try {
+    const [cur] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}`);
+    if (!cur?.transcript || body.base !== sha256(cur.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
+    const patch: Partial<LessonDoc> = { transcript };
+    if (cur.rawTranscript == null) patch.rawTranscript = cur.transcript;
+    if (cur.archive && !cur.summary) patch.archive = null; // 写总结前失败的课：档案按旧转写抽的，重试时要重抽
+    if (cur.kind === "meeting" && cur.report && "speakers" in cur.report) patch.report = { ...cur.report, speakers: L.meetingSpeakers(transcript) };
+    await updateLesson(id, patch);
+  } finally {
+    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+  }
   if (doc.kind !== "meeting" && doc.kind !== "merged") await sendReview(id);
   return json(200, { ok: true });
 }
@@ -1914,6 +2147,7 @@ async function previewPrompts(event: HttpEvent, admin: AdminSession) {
       const out = await meetingMinutes({ topic: doc.course || "会议", monthDay }, transcript, prompts.meeting);
       return json(200, { parentSummary: out.text, reportData: L.reportData({ ...doc, kind: "meeting", report: out.report, archive: null }) });
     }
+    // 后台预览在一次 HTTP 请求里跑完三步，固定 DeepSeek（step-5 三步约 2 分钟，会撞网关超时）
     const out = await generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts);
     return json(200, { parentSummary: out.parentSummary, reportData: L.reportData({ ...doc, kind: doc.kind === "meeting" ? "lesson" : doc.kind, report: out.report, archive: out.archive }) });
   } catch (error) {
@@ -2035,11 +2269,30 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
   if (m && method === "POST" && m[2] === "/retry") {
     const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(m[1])}&select=_id,kind,teacherOpenId`);
     if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
+    // 腾讯兜底提交结果不明（started、没有任务号）：普通重试不动它（可能已收单，再提交会重复扣费），只有超级管理员到腾讯云核对后明确选一种：
+    // resubmit = 确认没收单，下一步重提；数字 = 已收单，接回原任务号查结果。条件写入，重复点只生效一次
+    const tencent = jsonBody(event).tencent;
+    if (tencent !== undefined) {
+      if (admin.role !== "admin") return fail(403, "FORBIDDEN", "只有超级管理员可以核对腾讯提交");
+      const taskId = Number(tencent);
+      if (tencent !== "resubmit" && !(Number.isSafeInteger(taskId) && taskId > 0)) return fail(400, "BAD_BODY", "请填腾讯云录音识别的任务号（数字）");
+      const unsure = `_id=${eq(m[1])}&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`;
+      const [row] = await pg<Pick<LessonDoc, "diar" | "audioSec">>("GET", LESSONS, `${unsure}&select=diar,audioSec`);
+      if (!row?.diar) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
+      if (tencent !== "resubmit") {
+        // 接回前先向腾讯核对：查不到、已失败、或音频时长和这节课对不上（高峰时同时有几节课，按时间挑容易挑错行）→ 不写，课仍待核对
+        const task = await asrApi().DescribeTaskStatus({ TaskId: taskId }).then((r) => r.Data, () => null);
+        if (!task || task.Status === 3) return fail(400, "BAD_TASK", "腾讯云查不到这个任务，或任务已失败，请核对任务号");
+        if (task.AudioDuration != null && Math.abs(task.AudioDuration - (row.audioSec ?? 0)) > 5) return fail(400, "BAD_TASK", `这个任务的录音时长（${Math.round(task.AudioDuration)} 秒）和这节课（${row.audioSec ?? 0} 秒）对不上，请核对任务号`);
+      }
+      const patch = tencent === "resubmit"
+        ? { diar: { ...row.diar, tencentSubmit: "failed" as const } }
+        : { diar: { ...row.diar, tencentSubmit: "ok" as const }, asrTaskId: taskId, stage: "transcribing" as const, attempts: 0 };
+      if (!(await pg("PATCH", LESSONS, `${unsure}&select=_id`, { ...patch, updatedAt: Date.now() })).length) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
+    }
     await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed`, { attempts: 0 }, "return=minimal");
-    // 腾讯提交结果不明、管理员核对过没收单：标成 failed，下一步重提腾讯（条件写入，重复点只生效一次）
-    const [row] = await pg<Pick<LessonDoc, "diar">>("GET", LESSONS, `_id=${eq(m[1])}&select=diar&stage=eq.transcribing&asrTaskId=is.null&diar->>tencentSubmit=eq.started`);
-    if (row?.diar) await pg("PATCH", LESSONS, `_id=${eq(m[1])}&diar->>tencentSubmit=eq.started`, { diar: { ...row.diar, tencentSubmit: "failed" } }, "return=minimal");
-    await processLesson(m[1], Date.now() + 40_000); // 从失败的那一步立刻重跑；没跑完的交给回调 / 定时器
+    // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
+    if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);
     return json(200, { ok: true });
   }
   if (path === "/admin/styles" && method === "GET") return listStyles(admin);
@@ -2080,13 +2333,13 @@ export async function main(event: HttpEvent) {
       const result = await processReview(lessonId);
       return { ok: true, status: result.status };
     }
-    if (event.action === "stepPoll") {
-      const { lessonId, issuedAt, signature } = event;
-      const window = Number(event.window), taskId = String(event.taskId ?? "");
-      if (!lessonId || !RECORDING_ID.test(lessonId) || typeof issuedAt !== "number" || Math.abs(Date.now() - issuedAt) > 600_000 ||
-          !Number.isInteger(window) || window < 1 || window > D.STEP_POLL_WINDOWS || typeof signature !== "string" || !/^[a-f0-9]{64}$/.test(signature) ||
-          !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(stepPollSignature(lessonId, issuedAt, window, taskId), "hex"))) return { ok: false, error: "UNAUTHORIZED" };
-      return await stepPoll(lessonId, window, taskId);
+    if (event.action === "stepAsr") {
+      const { lessonId, run, issuedAt, signature } = event;
+      const delay = Number(event.delay);
+      if (!lessonId || !RECORDING_ID.test(lessonId) || typeof run !== "string" || !/^[0-9a-f]{16}$/.test(run) || typeof issuedAt !== "number" || Math.abs(Date.now() - issuedAt) > 600_000 ||
+          !Number.isInteger(delay) || delay < 0 || delay > 30 || typeof signature !== "string" || !/^[a-f0-9]{64}$/.test(signature) ||
+          !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(stepSignature(lessonId, run, delay, issuedAt), "hex"))) return { ok: false, error: "UNAUTHORIZED" };
+      return await stepAsr(lessonId, run, delay);
     }
     if (event.action === "rebuild" && event.lessonId) return await rebuild(event.lessonId, readPrompts(event.prompts) ?? undefined);
     if (event.action === "ride" && Array.isArray(event.lessonIds)) {

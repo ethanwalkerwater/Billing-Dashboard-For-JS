@@ -53,4 +53,5 @@ config.functions = config.functions.map(({ triggers, ...fn }) => ({ ...fn, envVa
 const generated = resolve(root, "cloudbaserc.local.json");
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 
+// 先和线上比对功能清单再部署（scripts/cloudbase-deploy-function.mjs）
 deployFunction({ root, name: "classroom-api", configFile: generated });

@@ -46,3 +46,15 @@ test("跨角色边界不在词中间切：程咬金整体归一个人", () => {
 test("空时间线报错，由调用方转腾讯兜底", () => {
   assert.throws(() => buildLines(W([["你", 0, 1]]), []), /时间线为空/);
 });
+
+test("英文整块识别跨两人：少数方说了 ≥ 10 秒且占 ≥ 20% → 记作没判断出的说话人，不归给多数方；少数方很少照常归", () => {
+  const block = W([["We read the passage and then you tell me what it means in your own words okay.", 0, 120]]);
+  assert.deepEqual(buildLines(block, [T(0, 60, "老师"), T(60, 120, "学生")]).map((l) => l.r), ["说话人1"]);
+  assert.deepEqual(buildLines(block, [T(0, 112, "老师"), T(112, 120, "学生")]).map((l) => l.r), ["老师"]);
+  // 占比按双方实际说话算（不按块长）：75 / 25 分不开、85 / 15 归多数方；150 秒块里老师 21 秒、学生 20 秒，其余静音
+  assert.deepEqual(buildLines(block, [T(0, 75, "老师"), T(75, 100, "学生")]).map((l) => l.r), ["说话人1"]);
+  assert.deepEqual(buildLines(block, [T(0, 85, "老师"), T(85, 100, "学生")]).map((l) => l.r), ["老师"]);
+  assert.deepEqual(buildLines(W([["We read the passage and then you tell me what it means.", 0, 150]]), [T(10, 31, "老师"), T(100, 120, "学生")]).map((l) => l.r), ["说话人1"]);
+  // 块外的说话不算进来：块 10–110 秒，老师 0–90、学生 90–110 → 块内 80 / 20（旧写法两端扩宽，块外 0.04 秒算给老师就过不了 20%）
+  assert.deepEqual(buildLines(W([["We read the passage and then you tell me what it means.", 10, 110]]), [T(0, 90, "老师"), T(90, 110, "学生")]).map((l) => l.r), ["说话人1"]);
+});
