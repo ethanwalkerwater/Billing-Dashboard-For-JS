@@ -19,7 +19,9 @@ interface Row { _id: string; student: string; course: string; kind?: 'lesson' | 
 interface Detail extends Row {
   error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
   mins: number; gapMinutes?: number; fileName: string; audioUrl: string | null; audioDeletedAt?: number | null; reportUrl: string | null;
-  archive?: Archive | null; recStart: number;
+  archive?: Archive | null; recStart: number; updatedAt?: number; asrTaskId?: number | null;
+  /** 只用到腾讯兜底的提交状态：started 且没有任务号 = 提交结果不明，等管理员核对 */
+  diar?: { tencentSubmit?: string } | null;
   /** 合并反馈由哪几节合并 */
   sourceLessons?: Array<{ _id: string; startAt: number; endAt: number }>;
 }
@@ -300,11 +302,19 @@ async function showLesson(id: string) {
   const done = d.stage === 'done';
   if (!d.transcript && detailTab === 'transcript' && done) detailTab = 'summary';
   if (!done && detailTab !== 'transcript') detailTab = 'transcript';
+  // 腾讯兜底提交结果不明（started、没有任务号；转写中的等 2 分钟，失败的提交已结束）：普通重试不处理，超级管理员到腾讯云核对后二选一
+  const unsure = d.diar?.tencentSubmit === 'started' && !d.asrTaskId && (d.stage === 'failed' || (d.stage === 'transcribing' && Date.now() - (d.updatedAt ?? 0) > 120_000));
   const pending =
-    d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
+    unsure ? `<div class="card panel" style="margin-bottom:16px">
+        <div class="err" style="margin-bottom:8px">转腾讯识别时提交结果不明，可能已收单。${isAdmin ? '请到腾讯云录音识别控制台按时间核对：' : '正在等管理员核对。'}</div>
+        ${isAdmin ? `<div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn sm" id="tencentResubmit">没收单，重新提交</button>
+          <input class="input" id="tencentTask" inputmode="numeric" placeholder="已收单：填任务号" style="width:160px">
+          <button class="btn sm" id="tencentLink">接回原任务</button></div>` : ''}</div>`
+    : d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
         <span class="err">${esc(d.error || '处理失败')}</span><button class="btn sm" id="retry">重新处理</button></div></div>`
     : d.stage === 'recording' ? '<div class="card empty">正在上课录制，下课后自动转写</div>'
-    : d.stage === 'empty' ? '<div class="card empty">录音不到 5 分钟、几乎没人说话，不算录制，没有生成总结</div>'
+    : d.stage === 'empty' ? '<div class="card empty">几乎没人说话，不算录制，没有生成总结</div>'
     : !done && d.kind === 'merged' ? '<div class="card empty">正在生成合并反馈，通常 15 秒左右</div>'
     : !done && !d.transcript ? '<div class="card empty">正在转写，通常下课后几分钟内完成</div>'
     : '';
@@ -1208,6 +1218,14 @@ document.addEventListener('click', (event) => {
     return void api(`/admin/admins/${ds.admin}`, { method: 'PUT', body: JSON.stringify({ name: ds.name }) }).then(showAdmins).catch((e: Error) => toast(e.message));
   }
   if (ds.unadmin) return void api(`/admin/admins/${ds.unadmin}`, { method: 'DELETE' }).then(showAdmins).catch((e: Error) => toast(e.message));
+  if (id === 'tencentResubmit' || id === 'tencentLink') {
+    const tencent = id === 'tencentResubmit' ? 'resubmit' : (document.querySelector<HTMLInputElement>('#tencentTask')?.value ?? '').trim();
+    if (id === 'tencentLink' && !/^\d+$/.test(tencent)) return void toast('请填腾讯云录音识别的任务号（数字）');
+    if (id === 'tencentResubmit' && !confirm('确认腾讯云里没有这节课的任务？已收单再提交会重复扣费。')) return;
+    return void post(`/admin/lessons/${detail!._id}/retry`, { tencent })
+      .then(() => { toast(id === 'tencentResubmit' ? '已重新提交腾讯识别' : '已接回原任务，几分钟内出结果'); return showLesson(detail!._id); })
+      .catch((e: Error) => toast(e.message));
+  }
   if (id === 'retry') {
     return void post(`/admin/lessons/${detail!._id}/retry`, {})
       .then(() => { toast('已重新开始处理，几分钟内出结果'); return showLesson(detail!._id); })

@@ -2,7 +2,8 @@
  * 菁仕工作台的纯逻辑：飞书课表 / 学员信息 → 紧凑行，学情报告 → 工作台用的单节学情，月报和画像建议的提示词与校验。
  * 云函数（functions/classroom-api/workbench.ts）和网页（src/workbench/main.js）共用这里的常量。
  */
-import { readTeachers, type ClassReport } from "./logic";
+import { readTeachers } from "./feishu-fields";
+import type { ClassReport } from "./logic";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
