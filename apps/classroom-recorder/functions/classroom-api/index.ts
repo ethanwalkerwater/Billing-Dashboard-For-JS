@@ -379,7 +379,7 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
   const ids = lessons.map((lesson) => lesson.id);
   // 这些课课表上都有这位老师：合上的课另一位老师先录了，也给他看同一份（见 L.toLesson）
   const docs = ids.length
-    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,stage,attempts,copied,copiedBy,summary,editedSummary,reportToken,report,audioSec`)
+    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
     : [];
   const byId = new Map(docs.map((doc) => [doc._id, doc]));
   const adhoc = await pg<LessonDoc>("GET", LESSONS,
@@ -719,24 +719,6 @@ async function ownedPatch(id: string, session: Session, patch: Record<string, un
   if (summaryBase !== undefined && summaryBase !== sha256(lesson.editedSummary || lesson.summary || "")) return fail(409, "STALE", "总结刚被改过（可能是另一位老师改的），请刷新后再改");
   await updateLesson(id, patch);
   return json(200, { ok: true });
-}
-
-/**
- * 已复制家长总结按老师各自记：录课老师本人写 copied（旧数据也是这个意思），课表上的其他老师把 openId 追加到 copiedBy。
- * 追加是条件写入（copiedBy 还是刚才读到的那几个人），两位老师同时点时后到的重读再追加，谁的都不丢
- */
-async function markCopied(id: string, session: Session) {
-  for (let tries = 0; tries < 3; tries++) {
-    const lesson = await getRow<LessonDoc>(LESSONS, id);
-    if (lesson?.teacherOpenId === session.openId) return await ownedPatch(id, session, { copied: true });
-    if (!lesson || (!tries && !(await listedOn(lesson, session.scheduleName)))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课的录音");
-    const before = lesson.copiedBy?.length ? lesson.copiedBy : null;
-    if (before?.includes(session.openId)) return json(200, { ok: true });
-    const same = before ? `copiedBy=cs.${encodeURIComponent(JSON.stringify(before))}&copiedBy=cd.${encodeURIComponent(JSON.stringify(before))}` : "copiedBy=is.null";
-    const won = await pg("PATCH", LESSONS, `_id=${eq(id)}&${same}&select=_id`, { copiedBy: [...(before ?? []), session.openId], updatedAt: Date.now() });
-    if (won.length) return json(200, { ok: true });
-  }
-  return fail(503, "BUSY", "请稍后重试");
 }
 
 async function getReport(token: string) {
@@ -2192,7 +2174,8 @@ async function desktopRoute(method: string, path: string, event: HttpEvent, quer
       if (typeof text !== "string" || !text.trim() || text.length > 5000) return fail(400, "BAD_BODY", "总结不能为空，且不超过 5000 字");
       return await ownedPatch(id, session, { editedSummary: text }, base);
     }
-    if (method === "POST" && action === "copied") return await markCopied(id, session);
+    // 合上的课共用一个「已复制」：一位老师复制了，其他老师也看到已复制，家长只发一次（12-12 用户定）
+    if (method === "POST" && action === "copied") return await ownedPatch(id, session, { copied: true });
     if (method === "POST" && action === "discard") return await discardLesson(session, id);
   }
   return fail(404, "NOT_FOUND", "接口不存在");
