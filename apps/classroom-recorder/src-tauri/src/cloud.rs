@@ -322,6 +322,24 @@ fn mark_done(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// 云端接管窗口是 10 分钟（classroom-api 的 TAKEOVER_IDLE_MS）；赢的那台的 partsAt 可能比这台被拒晚一点才盖上，多等 1 分钟
+pub const SHARED_RETRY: i64 = 11 * MIN;
+
+/// 合上的课在等另一位老师：上次被拒还没过 SHARED_RETRY，不发请求、不交 finish
+pub fn shared_waiting(lf: &recorder::LessonFile, now: i64) -> bool {
+    lf.shared_at.is_some_and(|t| now < t + SHARED_RETRY)
+}
+
+/// 第一块（first=1）云端回 done：多半是合上的课另一位老师先建了档。第一次只记时间、录音留在本机，过 SHARED_RETRY 再问——
+/// 对方一直没传上录音，云端会把课交给这台（takeOver）；再问还是 done 才说明对方确实在传。返回 true = 本机记完成
+pub fn shared_done(lf: &mut recorder::LessonFile, now: i64) -> bool {
+    if lf.shared_at.is_some() {
+        return true;
+    }
+    lf.shared_at = Some(now);
+    false
+}
+
 async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), ApiError> {
     if !crate::engine::safe_id(id) {
         return Ok(());
@@ -363,9 +381,16 @@ async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), Api
     }
     // 上课时满 5 分钟就传一块，下课后补传最后一块（整段直传成功过的不用再传块）
     if !legacy && lf.audio.is_none() {
+        if shared_waiting(&lf, now_ms()) {
+            return Ok(());
+        }
         for n in recorder::pending_parts(&lf) {
             if !put_part(core, dir, id, n).await? {
-                return mark_done(core, dir, id);
+                if recorder::update(dir, |lf| shared_done(lf, now_ms())).map_err(local)? {
+                    return mark_done(core, dir, id);
+                }
+                core.set_shared(id, true);
+                return Ok(());
             }
             core.set_progress(id, recorder::cloud_bytes(&recorder::read(dir).map_err(local)?));
             core.publish();
@@ -518,7 +543,11 @@ async fn put_part(core: &Arc<Core>, dir: &Path, id: &str, n: u32) -> Result<bool
         return Ok(false);
     }
     let url = v["url"].as_str().ok_or(ApiError::Net)?.to_string();
-    recorder::update(dir, |lf| lf.parts_registered = true).map_err(local)?;
+    // 等过另一位老师、这次云端把课交给了这台（接管）：照常传
+    recorder::update(dir, |lf| (lf.parts_registered, lf.shared_at) = (true, None)).map_err(local)?;
+    if lf.shared_at.is_some() {
+        core.set_shared(id, false);
+    }
     // 一块约 1.2 MB：20 KB/s 的烂网也只要 1 分钟
     let error = send_audio(core, &url, bytes, Duration::from_secs(5 * 60), &format!("part{n}")).await;
     recorder::update(dir, |lf| match &error {
@@ -669,6 +698,24 @@ mod tests {
         lf.segments.push(Segment { seq: 24, sha256: recorder::sha256_hex(&extra), bytes: 6, uploaded: false, lv: vec![] });
         assert_eq!(recorder::pending_parts(&lf), [1, 2]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shared_lesson_keeps_local_audio_until_cloud_says_no_twice() {
+        const T: i64 = 1_760_515_200_000;
+        let mut lf = LessonFile::default();
+        assert!(!shared_waiting(&lf, T), "没被拒过：照常传");
+        // 两台 App 同时开录、这台抢输了：第一次 done 不记完成，录音留在本机
+        assert!(!shared_done(&mut lf, T));
+        assert!(!lf.finished && lf.shared_at == Some(T));
+        // 云端接管窗口（对方建档 / 签第一块后 10 分钟）内不再问；对方的 partsAt 可能比这次晚一点盖上，多等 1 分钟
+        assert!(shared_waiting(&lf, T + 10 * MIN));
+        assert!(SHARED_RETRY > 10 * MIN && !shared_waiting(&lf, T + SHARED_RETRY));
+        // 再问还是 done：对方确实在传，这时才记完成
+        assert!(shared_done(&mut lf, T + SHARED_RETRY));
+        // 旧的 lesson.json 没有这个字段也能读
+        let old: LessonFile = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.shared_at, None);
     }
 
     #[test]

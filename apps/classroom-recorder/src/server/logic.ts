@@ -219,7 +219,10 @@ export interface LessonDoc {
   promptVersion?: number;
   /** 生成时用的老师总结风格（风格的 updatedAt）；null = 用的通用版 */
   styleAt?: number | null;
+  /** 录课老师本人复制过家长总结（合上的课之前的旧数据也是这个意思） */
   copied?: boolean;
+  /** 合上的课：课表上其他复制过的老师（openId），各自显示自己复制过没有 */
+  copiedBy?: string[] | null;
   kind?: LessonKind;
   /** 录音过了保留期被删掉的时间 */
   audioDeletedAt?: number | null;
@@ -421,7 +424,7 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
       (doc?.report as ClassReport | undefined)?.topic, schedule.location,
     ].filter(Boolean).join(" · "),
     status,
-    copied: Boolean(doc?.copied),
+    copied: other ? Boolean(other.copiedBy?.includes(me!)) : Boolean(doc?.copied),
     student: schedule.student,
   };
   if (isOnlineClass(schedule.location)) lesson.onlineClass = true;

@@ -986,6 +986,8 @@ pub struct LessonFile {
     pub parts_registered: bool,
     /// 有块没能一次传上 = 网不好：下课后不再整段直传，直接让云端用块拼
     pub part_trouble: bool,
+    /// 合上的课第一块被云端拒了（另一位老师先建了档）的时间：录音先留在本机，过一阵再问一次（见 cloud::shared_done）
+    pub shared_at: Option<i64>,
     /// 麦克风各声道音量，每次切段刷新（0.1.15 起）
     pub mic: Option<MicStats>,
     /// 开录的老师（登录给的稳定账号标识，0.1.16 起）；同一台电脑换账号时只认自己的录音

@@ -8,6 +8,8 @@ export interface LocalInfo { sec: number; levels: number[]; bad: number[]; note:
 export const QUIET_LEVEL = 25;
 /** 连续这么久都很小才提醒 */
 export const QUIET_MIN_SEC = 180;
+/** 合上的课另一位老师先录了，这台的录音在等（主窗口、录音条同一句） */
+export const SHARED_WAIT = '另一位老师在录，录音先留在本机';
 
 export const clock = (s: number) => {
   const t = Math.max(0, Math.floor(s));
@@ -48,6 +50,7 @@ export function playerNote(l: Lesson, info: LocalInfo | null, online: boolean): 
   if (quiet) return { text: `▲ ${clock(quiet[0])}–${clock(quiet[1])} 声音很小，点这里听一下`, warn: true, seek: quiet[0] };
   if (l.summary !== undefined && l.summary !== null) return null;
   if (l.uploadFailed) return { text: '录音上传未完成，请联系教务', warn: false };
+  if (l.sharedWait) return { text: SHARED_WAIT, warn: false };
   if (l.pendingUpload) {
     const total = Math.ceil((l.audioSec ?? 0) / 60), got = Math.min(total, Math.floor((l.cloudSec ?? 0) / 60));
     const left = Math.ceil(Math.max(0, (l.audioSec ?? 0) - (l.cloudSec ?? 0)) / 60); // 和胶囊上的「最后 N 分钟」同一算法

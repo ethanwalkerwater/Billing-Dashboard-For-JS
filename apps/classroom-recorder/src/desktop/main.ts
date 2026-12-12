@@ -3,6 +3,7 @@ import { openReview, closeReview } from './review';
 import { call, isMeeting, leftMin, on, onLevel, subscribe, type AppState, type Lesson } from './bridge';
 import { addDays, dateLabel, esc, holdToEnd, MIC_SVG, ordered, shanghaiToday, tick } from './format';
 import { mountPlayer, playerHtml, playerKey, releasePlayer } from './player';
+import { SHARED_WAIT } from './player-note';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.className = 'main';
@@ -236,8 +237,8 @@ function renderDetail(l: Lesson | undefined) {
       <p class="empty">暂停期间麦克风只看音量、不录音。闲聊不用暂停也不会进家长报告，暂停是为了不留录音。</p>`;
   } else if (l.status === 'recording') {
     body = `<div class="hero rec"><div class="big red num" data-sec></div><div class="sub">${l.kind ? '随时录制 · 结束时再填主题，最长 3 小时' : `正在录制 · 拖堂会接着录，下课后安静 3 分钟会问你是否结束，最晚 ${esc(s.rec.autoStopAt)}`}</div>
-      <div class="chips">${leftMin(l) > 10
-        ? '<span class="chip warn">▲ 网络不好，录音存在本机，稍后补传</span>'
+      <div class="chips">${l.sharedWait ? `<span class="chip">${SHARED_WAIT}</span>`
+        : leftMin(l) > 10 ? '<span class="chip warn">▲ 网络不好，录音存在本机，稍后补传</span>'
         : '<span class="chip">边录边传到云端</span>'}</div>
       <div class="acts"><button class="primary" data-act="pause">暂停</button><button class="ghost" data-act="stop">结束录制</button></div></div>
       <p class="empty">可以关掉这个窗口，录音会继续；屏幕顶部的胶囊会一直陪着你。</p>`;
@@ -248,6 +249,8 @@ function renderDetail(l: Lesson | undefined) {
     body = `<div class="hero"><div class="sub lead">没能生成总结</div><div class="sub">已经自动重试 3 次。${player ? '录音在这台电脑上，可以先听一下；' : '录音还在，'}已通知管理员处理，好了会发到你的飞书</div></div>`;
   } else if (l.status === 'processing' && l.uploadFailed) {
     body = '<div class="hero"><div class="sub lead">录音上传未完成</div><div class="sub">录音仍在这台电脑上，请联系教务处理</div></div>';
+  } else if (l.status === 'processing' && l.sharedWait) {
+    body = `<div class="hero"><div class="sub lead">${SHARED_WAIT}</div></div>`;
   } else if (l.status === 'processing' && l.pendingUpload) {
     const left = leftMin(l), total = Math.ceil((l.audioSec ?? 0) / 60), got = Math.min(total, Math.floor((l.cloudSec ?? 0) / 60));
     body = s.rec.online

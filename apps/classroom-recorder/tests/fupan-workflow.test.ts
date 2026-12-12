@@ -94,6 +94,7 @@ test("私有复核的版本、状态竞争、统计、听课重试及撤权", {s
     sql(`insert into classroom_lessons("_id","teacherOpenId","teacherName",course,"startAt","endAt",stage,"createdAt","updatedAt",transcript)
       values ('recQueueV2','fixture','测试','数学',1800000000000,1800000600000,'done',0,0,'待处理')`);
     apply("202611220005_fupan_review_version");
+    apply("202612120001_fupan_multi_teacher");
     const queue = (id: string) => sql("select version||':'||status from fupan_current_reviews where lesson_id='" + id + "'");
     assert.equal(queue("recQueueV2"), "2:pending");
     sql("update classroom_content_reviews set status='done',findings='[]' where lesson_id='recQueueV2' and version=1");
