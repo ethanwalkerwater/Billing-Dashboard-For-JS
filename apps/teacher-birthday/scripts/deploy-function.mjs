@@ -8,6 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
+import { deployFunction } from "../../../scripts/cloudbase-deploy-function.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envFile = resolve(root, "server.env");
@@ -52,7 +53,7 @@ const generated = resolve(root, "cloudbaserc.local.json");
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 if (process.argv.includes("--build-only")) process.exit(0);
 
-execFileSync("tcb", ["fn", "deploy", "birthday-api", "--force", "--config-file", generated], { cwd: root, stdio: "inherit" });
+deployFunction({ root, name: "birthday-api", configFile: generated });
 try {
   execFileSync("tcb", ["fn", "trigger", "create", "birthday-api", "--config-file", generated], { cwd: root, stdio: "inherit" });
 } catch {

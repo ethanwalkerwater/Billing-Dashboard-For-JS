@@ -5,12 +5,12 @@
  * CloudBase 数据库的 CLOUDBASE_ENV_ID / CLOUDBASE_API_KEY 复用 server.env。
  * 生成的 cloudbaserc.cancel.local.json 同样不进 Git。
  */
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
+import { deployFunction } from "../../../scripts/cloudbase-deploy-function.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -92,4 +92,4 @@ const config = {
 const generated = resolve(root, "cloudbaserc.cancel.local.json");
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 if (process.argv.includes("--build-only")) process.exit(0);
-execFileSync("tcb", ["fn", "deploy", "cancel-api", "--force", "--config-file", generated], { cwd: root, stdio: "inherit" });
+deployFunction({ root, name: "cancel-api", configFile: generated });
