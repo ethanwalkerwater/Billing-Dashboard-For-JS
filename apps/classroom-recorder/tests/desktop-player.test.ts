@@ -42,3 +42,9 @@ test("云端进度：上传中 / 离线 / 整理中；总结出来后不再说�
   assert.equal(playerNote(lesson({ status: "empty", phase: "little" }), info(), true)!.text, "识别到的课堂内容较少，没有生成总结");
   assert.equal(playerNote(lesson({ status: "empty" }), info(), true)!.text, "云端还没收到，联网后自动补传");
 });
+
+test("合上的课另一位老师在录：不说「正在上传」，录音先留在本机", () => {
+  const waiting = lesson({ pendingUpload: true, sharedWait: true, audioSec: 3130, cloudSec: 0 });
+  assert.equal(playerNote(waiting, info(), true)!.text, "另一位老师在录，录音先留在本机");
+  assert.equal(playerNote(waiting, info(), false)!.text, "另一位老师在录，录音先留在本机", "离线也不说「联网后自动补传」");
+});

@@ -125,7 +125,7 @@ async function context(user: WbUser, months: string[]): Promise<Ctx> {
   const synced = months.map((m) => cache.get(`m:${m}`)?.syncedAt ?? 0);
   const stale = months.some((m, i) => synced[i] < now - W.staleAfter(m, now)) || (cache.get(ROSTER_KEY)?.syncedAt ?? 0) < now - 30 * 60_000;
   // 我的学员：最近 90 天给他上过课，或者已经排了课（开会、考试不算）
-  const mine = new Set(rows.filter((r) => r[6] === user.scheduleName && r[2] >= now - RECENT_MS && W.isTeaching(r)).flatMap((r) => r[3]));
+  const mine = new Set(rows.filter((r) => W.teachersOf(r).includes(user.scheduleName) && r[2] >= now - RECENT_MS && W.isTeaching(r)).flatMap((r) => r[3]));
   return { user, now, rows, roster, mine, syncedAt: Math.min(...synced), stale };
 }
 
@@ -136,7 +136,7 @@ async function allowed(user: WbUser, student: string) {
 }
 const visibleRows = (ctx: Ctx) =>
   ctx.user.role === "teacher"
-    ? ctx.rows.filter((r) => r[6] === ctx.user.scheduleName || r[3].some((id) => ctx.mine.has(id)))
+    ? ctx.rows.filter((r) => W.teachersOf(r).includes(ctx.user.scheduleName) || r[3].some((id) => ctx.mine.has(id)))
     : ctx.rows.filter((r) => r[3].length); // 看全部老师时不带会议
 
 /** 每节课的录课状态：g/a/r 有报告（掌握情况），p 整理中，空 = 没录 */
@@ -173,7 +173,7 @@ async function boot(user: WbUser) {
   // 只发上个月到下个月；名单里这几个月没课的学生，带上他最近的一节，列表里才有课程那一行。
   // 老师只看自己的课：这几个月没有自己的课，就带上自己给他上的最近一节（别的老师的课不算）
   const teacher = user.role === "teacher";
-  const own = (r: LessonRow) => !teacher || (r[6] === user.scheduleName && W.isTeaching(r));
+  const own = (r: LessonRow) => !teacher || (W.teachersOf(r).includes(user.scheduleName) && W.isTeaching(r));
   const rows = visible.filter((r) => send.has(W.monthOf(r[1])));
   const covered = new Set(rows.filter(own).flatMap((r) => r[3]));
   for (const r of [...visible].reverse()) if (own(r) && r[3].some((id) => !covered.has(id)) && r[2] >= ctx.now - RECENT_MS) { if (!send.has(W.monthOf(r[1]))) rows.push(r); r[3].forEach((id) => covered.add(id)); }
@@ -207,7 +207,7 @@ async function boot(user: WbUser) {
     students: Object.fromEntries([...all].map((id) => [id, studentOut(ctx, id, savedMap.get(id))])),
     list: [...new Set(ids)].filter((id) => all.has(id)),
     vals, todos, grades, staff: staff.map((s) => s.name),
-    teachers: user.role === "teacher" && !user.viewing ? [] : [...new Set(ctx.rows.filter((r) => r[3].length && r[6]).map((r) => r[6]))].sort(),
+    teachers: user.role === "teacher" && !user.viewing ? [] : [...new Set(ctx.rows.filter((r) => r[3].length).flatMap(W.teachersOf))].sort(),
   });
 }
 
@@ -388,7 +388,7 @@ async function saveFields(user: WbUser, event: HttpEvent) {
 async function monthInput(ctx: Ctx, student: string, course: string, month: string) {
   const { rows, docs } = await studentReports(ctx, student);
   const inMonth = rows.filter((r) => r[5] === course && W.monthOf(r[1]) === month);
-  const lessons = inMonth.filter((r) => docs.has(r[0])).map((r) => ({ id: r[0], date: W.md(r[1]), report: docs.get(r[0])!.report, teacher: r[6] }));
+  const lessons = inMonth.filter((r) => docs.has(r[0])).map((r) => ({ id: r[0], date: W.md(r[1]), report: docs.get(r[0])!.report, teacher: W.teachersOf(r).join("、") }));
   return { lessons, total: inMonth.filter((r) => !r[9] && r[1] < Date.now()).length, cancelled: inMonth.filter((r) => r[9]).length };
 }
 
@@ -420,7 +420,7 @@ async function editMonthly(user: WbUser, event: HttpEvent) {
   if (!student || !course || !W.isMonth(month) || !clean.sum) return fail(400, "BAD_BODY", "月报不能为空");
   const ctx = await context(user, [...new Set([...W.windowMonths(Date.now()), month])]);
   if (!canSeeStudent(ctx, student)) return fail(404, "NOT_FOUND", "没有找到这个学生");
-  if (user.role === "teacher" && !ctx.rows.some((r) => r[3].includes(student) && r[5] === course && r[6] === user.scheduleName)) return fail(403, "FORBIDDEN", "老师只能改自己那门课的月报");
+  if (user.role === "teacher" && !ctx.rows.some((r) => r[3].includes(student) && r[5] === course && W.teachersOf(r).includes(user.scheduleName))) return fail(403, "FORBIDDEN", "老师只能改自己那门课的月报");
   const [old] = await pg<{ basis: string }>("GET", "wb_monthly", `student=${eq(student)}&course=${eq(course)}&month=${eq(month)}&select=basis`);
   await pg("POST", "wb_monthly", "on_conflict=student,course,month", [{ student, course, month, rep: clean, basis: old?.basis ?? "", editedBy: user.name, updatedAt: Date.now() }], "resolution=merge-duplicates,return=minimal");
   return json(200, { ok: true, editedBy: user.name });

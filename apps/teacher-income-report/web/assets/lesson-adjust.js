@@ -1,5 +1,5 @@
 // 老师收入页「改课程单价后重算金额」：比例全部来自 billing-core 的 chargeRate / parse*Rate，这里不另写比例表。
-import { NORMAL_STATUS, cleanText, parseCancellationRate, parseDiscountRate, parseNumber } from "./report-core.js";
+import { NORMAL_STATUS, cleanText, parseCancellationRate, parseDiscountRate, parseNumber, splitAmount, teacherShare } from "./report-core.js";
 import { lessonAmountFromUnitPrice } from "./income-calculations.js";
 
 const round = (value) => lessonAmountFromUnitPrice(value, 1);
@@ -34,17 +34,27 @@ export function defaultGroupUnitPrice(group, records) {
   if (group.unitPrices?.length === 1) return String(group.unitPrices[0]);
   if (groupHasUnknownRate(records)) return "";
   const weightedDuration = records.reduce((total, record) => total + (record.duration || 0) * record.chargeRate, 0);
+  // 合上的课 group.amount 只是这位老师的份额，单价要用整节金额反推
+  const amount = records.some((record) => record.teachers?.length > 1)
+    ? records.reduce((total, record) => total + (record.amount || 0), 0)
+    : group.amount;
   // 全是 0 元优惠课时加权时长为 0，留空而不是显示 0 / NaN
-  return weightedDuration ? String(round((group.amount || 0) / weightedDuration)) : "";
+  return weightedDuration ? String(round((amount || 0) / weightedDuration)) : "";
 }
 
 // 单价没改（等于默认单价）→ 保留原金额，不重算：原金额以飞书为准，可能和规则算出来的不一样
-export function adjustedGroupAmount(group, records, unitPrice) {
+// 合上的课：新单价先算整节，再只取 teacher 这位老师的份额（规则同 billing-core），别的老师不受影响
+export function adjustedGroupAmount(group, records, unitPrice, teacher) {
   const numericUnitPrice = parseNumber(unitPrice);
   if (numericUnitPrice == null || numericUnitPrice === parseNumber(defaultGroupUnitPrice(group, records))) return round(group.amount || 0);
-  if (!records.length) return round(numericUnitPrice * (group.duration || 0));
+  // 找不到逐节记录（正常走不到）：看不出几位老师，按这位老师原来那份占「原单价 × 时长」的比例重算，合课就还是平分后的那份
+  if (!records.length) {
+    return group.unitPrices?.length === 1 && group.unitPrices[0] > 0
+      ? amountAtUnitPrice(numericUnitPrice, group.duration, null, group.unitPrices[0], group.amount)
+      : round(numericUnitPrice * (group.duration || 0));
+  }
   return round(records.reduce((total, record) => (
-    total + amountAtUnitPrice(numericUnitPrice, record.duration, record.chargeRate, record.unitPrice, record.amount)
+    total + teacherShare(record, teacher, amountAtUnitPrice(numericUnitPrice, record.duration, record.chargeRate, record.unitPrice, record.amount))
   ), 0));
 }
 
@@ -75,16 +85,47 @@ function sourceUnitPrice(entry) {
   return parseNumber(source["课程单价"] ?? source["单价"] ?? source["课程单价（¥）"]);
 }
 
+// 逐行路径（上传课时账单导出的 CSV）：学生视角导出的一行可能有多位老师，拆成每位老师一条，
+// 老师侧按人数平分、各记全时长。amount 是份额，rowAmount 是整行金额；几条共用 sourceIndex，手填调整按「行 + 老师」存，互不影响
+// shortcut: 老师视角导出的一行只有一位老师、金额已是份额，看不出是合课，改单价会按整节重算；有合课的月份请上传完整课表 CSV，要支持得在导出里加人数列
+export function lessonRowEntries(row, teachers) {
+  const shares = teachers.length > 1 ? splitAmount(row.amount, teachers.length) : [row.amount];
+  return teachers.map((teacher, shareIndex) => ({
+    ...row,
+    teacher,
+    amount: shares[shareIndex],
+    rowAmount: row.amount,
+    shareIndex,
+    shareCount: teachers.length,
+  }));
+}
+
+// 老师视角导出一行只有一位老师、金额已是份额：同一个「原始行」出现在不同老师名下就是合课，学生提成要用完整课表才准
+// shortcut: 只传了一位老师的导出看不出合课，不会提示；要准得在导出里加人数列
+export function rowsHaveSharedLessons(rows) {
+  const teacherOf = new Map();
+  for (const row of rows) {
+    const teacher = cleanText(row["老师名"]);
+    if (!teacher) continue;
+    for (const raw of cleanText(row["原始行"]).split(/\s+/).filter(Boolean)) {
+      if (teacherOf.has(raw) && teacherOf.get(raw) !== teacher) return true;
+      teacherOf.set(raw, teacher);
+    }
+  }
+  return false;
+}
+
 export function defaultLessonRowUnitPrice(entry) {
   const sourcePrice = sourceUnitPrice(entry);
   if (sourcePrice != null) return String(sourcePrice);
   const rate = lessonRowChargeRate(entry);
   const weightedDuration = (entry.duration || 0) * (rate ?? 1);
-  return weightedDuration ? String(round((entry.amount || 0) / weightedDuration)) : "";
+  return weightedDuration ? String(round((entry.rowAmount ?? entry.amount ?? 0) / weightedDuration)) : "";
 }
 
 export function adjustedLessonRowAmount(entry, unitPrice) {
   const numericUnitPrice = parseNumber(unitPrice);
   if (numericUnitPrice == null || numericUnitPrice === parseNumber(defaultLessonRowUnitPrice(entry))) return round(entry.amount || 0);
-  return amountAtUnitPrice(numericUnitPrice, entry.duration, lessonRowChargeRate(entry), sourceUnitPrice(entry), entry.amount);
+  const rowAmount = amountAtUnitPrice(numericUnitPrice, entry.duration, lessonRowChargeRate(entry), sourceUnitPrice(entry), entry.rowAmount ?? entry.amount);
+  return entry.shareCount > 1 ? splitAmount(rowAmount, entry.shareCount)[entry.shareIndex] : rowAmount;
 }

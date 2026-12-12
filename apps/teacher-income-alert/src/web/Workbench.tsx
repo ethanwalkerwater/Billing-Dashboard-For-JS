@@ -13,6 +13,7 @@ import { STATUS_LABELS } from "@/domain/income";
 import type { AlertStatus, Rates } from "@/domain/income";
 import { cn } from "@/lib/utils";
 import { EditableCell } from "./EditableCell";
+import { StudentsCell, useBlacklistPairs } from "./StudentsPopover";
 import { downloadExcel } from "./export-excel";
 import { useIncomeData } from "./useIncomeData";
 import type { TeacherLine } from "./useIncomeData";
@@ -258,6 +259,7 @@ export function Workbench({ onSignOut }: { onSignOut: () => void | Promise<void>
   const [query, setQuery] = useState("");
   const [showExcluded, setShowExcluded] = useState(false);
   const { lines, rates, syncedAt, loading, syncing, error, sync, saveTeacher, saveRates } = useIncomeData(month);
+  const blacklist = useBlacklistPairs();
 
   const monthOptions = useMemo(() => [1, 0, -1, -2, -3, -4, -5].map((offset) => shanghaiMonth(offset)), []);
 
@@ -414,7 +416,7 @@ export function Workbench({ onSignOut }: { onSignOut: () => void | Promise<void>
               <Head className="border-l text-right" tip="每月固定薪水，点击修改；和老师收入详情的基础薪水表一致">底薪<Pencil className={PEN} /></Head>
               <Head className="text-right" tip="课时以外的固定收入（如管理费），点击修改。从预警线里扣掉，课时费要覆盖的就少这么多">额外收入<Pencil className={PEN} /></Head>
               <Head className="text-right" tip={`底薪 × ${rates.baseMultiplier} − 额外收入。所有差额都和它比`}>预警线</Head>
-              <Head className="border-l text-right" tip="当月课表「课程总价格」合计，已含请假折扣；不含没有单价的日历占位（会议、自习）">课时费</Head>
+              <Head className="border-l text-right" tip="赠课按课程单价 × 时长计入预警，单价缺失或为零时只计课时。其余课程按课表总价（含请假折扣）计入。">课时费</Head>
               <Head className="text-right" tip="每小时课时费，点击修改。灰字是当月均价 = 课时费 ÷ 小时数，手填后覆盖">单价<Pencil className={PEN} /></Head>
               <Head className="border-l text-right" tip={`课时费 × ${rates.max} − 预警线；小字是预测薪资`}>差额</Head>
               <Head className="text-right" tip={`差额 ÷ (单价 × ${rates.max})，向上取 0.1 小时`}>还需</Head>
@@ -517,13 +519,7 @@ export function Workbench({ onSignOut }: { onSignOut: () => void | Promise<void>
                       <EditableCell align="left" value={line.settings.note} placeholder="备注" onSave={(text) => saveTeacher(line.teacher, { note: text })} />
                     </TableCell>
                     <TableCell className="tabular-nums">
-                      {line.students.length === 0 ? (
-                        DASH
-                      ) : (
-                        <Tip tip={line.students.join("、")} className="underline decoration-dotted decoration-muted-foreground/50 underline-offset-4">
-                          {line.students.length} 位
-                        </Tip>
-                      )}
+                      <StudentsCell line={line} blacklist={blacklist} monthSynced={syncedAt !== null} />
                     </TableCell>
                   </TableRow>
                 );

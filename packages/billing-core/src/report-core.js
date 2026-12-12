@@ -108,6 +108,27 @@ export function parseDateTime(value) {
   return date;
 }
 
+// 课表「老师」是多选，导出 CSV 一格多个名字；老师名里没有这些分隔符（已核实）。去空、去重，保留课表顺序
+export function splitTeachers(teacherText) {
+  return [...new Set(cleanText(teacherText).split(/[,，、]+/).map((part) => cleanText(part)).filter(Boolean))];
+}
+
+// 按分平分，分不尽的零头依次给排在前面的老师，合计等于原金额：1000 分给三人 → 333.34、333.33、333.33
+export function splitAmount(amount, count) {
+  const cents = Math.round((amount || 0) * 100);
+  const base = Math.floor(cents / count);
+  return Array.from({ length: count }, (_, index) => (base + (index < cents - base * count ? 1 : 0)) / 100);
+}
+
+// 一节课里这位老师的老师侧金额（默认整节 amount；改单价时传新算出的整节金额）。
+// 单老师直接返回原值，不按分取整，结果和改多选之前完全一样；离职老师各自换名后可能重名，所以按位置累加
+export function teacherShare(record, teacher, amount = record.amount) {
+  const teachers = record.teachers || [];
+  if (teachers.length <= 1) return amount;
+  const shares = splitAmount(amount, teachers.length);
+  return roundNumber(teachers.reduce((total, name, index) => total + (name === teacher ? shares[index] : 0), 0)) || 0;
+}
+
 export function splitStudents(studentText) {
   return cleanText(studentText)
     .split(/[,，、]/)
@@ -168,7 +189,10 @@ function addIssue(issues, code, rawRow, message) {
 
 export function normalizeRow(row, rawRowNumber) {
   const courseType = cleanText(row["课程类型"]);
-  const teacher = displayTeacherName(row["老师"]);
+  // 先按原名去重再换显示名：两位离职老师合上仍算两份，平分人数不变
+  const teachers = splitTeachers(row["老师"]).map(displayTeacherName);
+  // 学生视角分组、显示用：「张老师、李老师」。按码点排序（Python 版 sorted 同序），课表里先后不同也归成一行；平分仍按 teachers 原顺序
+  const teacher = [...new Set(teachers)].sort().join("、");
   const student = cleanText(row["学生"]);
   const teachingType = cleanText(row["授课类型"]);
   const cancellation = cleanText(row["临时取消"]);
@@ -234,6 +258,7 @@ export function normalizeRow(row, rawRowNumber) {
     student,
     studentList: splitStudents(student),
     teacher,
+    teachers,
     courseType,
     teachingType,
     location: cleanText(row["上课地点"]),
@@ -261,10 +286,13 @@ export function normalizeRow(row, rawRowNumber) {
 
 export function aggregateRecords(records, view, month, entity) {
   const isStudentView = view === "student";
-  const matched = records.filter((record) => {
-    if (!record.reportable || record.month !== month) return false;
-    return isStudentView ? record.studentList.includes(entity) : record.teacher === entity;
-  });
+  // 老师视角：合上的课每位老师记 1 节、全时长，金额只记自己那份；复制一份，不改 recordsByRow 里的原记录
+  const matched = records
+    .filter((record) => {
+      if (!record.reportable || record.month !== month) return false;
+      return isStudentView ? record.studentList.includes(entity) : record.teachers.includes(entity);
+    })
+    .map((record) => (isStudentView ? record : { ...record, amount: teacherShare(record, entity) }));
   const grouped = new Map();
 
   for (const record of matched) {
@@ -335,7 +363,7 @@ export function buildReportData(records, sourceName = "") {
   const currentMonthKey = monthKey(currentMonth);
   const defaultMonth = months.includes(currentMonthKey) ? currentMonthKey : months.at(-1) || "";
   const students = [...new Set(records.flatMap((record) => record.studentList))].sort((a, b) => a.localeCompare(b, "zh-CN"));
-  const teachers = [...new Set(records.map((record) => record.teacher).filter(Boolean))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const teachers = [...new Set(records.flatMap((record) => record.teachers))].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const views = { student: {}, teacher: {} };
   const entityOptions = { student: {}, teacher: {} };
 

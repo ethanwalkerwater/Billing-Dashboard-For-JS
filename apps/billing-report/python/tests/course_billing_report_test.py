@@ -1,14 +1,27 @@
 import base64
+import csv
+import json
 import unittest
+from pathlib import Path
 
 from course_billing_report import (
     aggregate_records,
     build_report_data,
     normalize_row,
+    split_amount,
+    split_teachers,
     teacher_name_hash,
+    teacher_share,
     parse_cancellation_rate,
     render_html,
 )
+
+# 和 packages/billing-core/tests/multi-teacher.test.mjs 共用同一份夹具和期望值，两边结果必须一致
+FIXTURES = Path(__file__).resolve().parents[4] / "packages/billing-core/tests/fixtures"
+
+
+def cents(value):
+    return round(value * 100)
 
 
 def make_row(**overrides):
@@ -172,6 +185,75 @@ class CourseBillingReportTest(unittest.TestCase):
         self.assertEqual(row["teacher"], "已离职老师")
         self.assertEqual(row["amount"], 2000)
         self.assertEqual(teacher_name_hash("测试"), "f78149cf")
+
+
+class MultiTeacherTest(unittest.TestCase):
+    def test_split_teachers_and_amount(self):
+        self.assertEqual(split_teachers(" 蒋思芸，张劭景、李寅鑫 "), ["蒋思芸", "张劭景", "李寅鑫"])
+        self.assertEqual(split_teachers("张劭景,,张劭景、"), ["张劭景"])
+        self.assertEqual(split_teachers(None), [])
+        self.assertEqual(split_amount(1000, 3), [333.34, 333.33, 333.33])
+        self.assertEqual(split_amount(0.05, 3), [0.02, 0.02, 0.01])
+        for amount, count in ((1000, 3), (333.33, 2), (0.01, 4), (-100, 3), (1234.56, 7)):
+            self.assertEqual(sum(cents(share) for share in split_amount(amount, count)), cents(amount))
+
+    def test_single_teacher_unchanged_and_multi_teacher_display(self):
+        single = normalize_row(make_row(), 2)
+        self.assertEqual(single["teachers"], ["张老师"])
+        self.assertEqual(single["teacher"], "张老师")
+        self.assertEqual(teacher_share({"teachers": ["张老师"], "amount": 333.333333}, "张老师"), 333.333333)
+        pair = normalize_row(make_row(老师="张老师,李老师"), 2)
+        self.assertEqual(pair["teachers"], ["张老师", "李老师"])
+        self.assertEqual(pair["teacher"], "张老师、李老师")
+        empty = normalize_row(make_row(老师=""), 2)
+        self.assertEqual(empty["teachers"], [])
+        self.assertEqual([issue["code"] for issue in empty["issues"]], ["missing_teacher"])
+
+    def test_student_view_groups_same_teachers_regardless_of_order(self):
+        ab = normalize_row(make_row(老师="张老师,李老师", 课程总价格="333.33", 课程单价="166.665"), 2)
+        ba = normalize_row(make_row(老师="李老师,张老师", 课程总价格="333.33", 课程单价="166.665", 上课时间="2026/03/02 10:00", 下课时间="2026/03/02 12:00"), 3)
+        self.assertEqual(ab["teacher"], ba["teacher"])
+        student = aggregate_records([ab, ba], "student", "2026-03", "学生A-101")
+        self.assertEqual(len(student["groups"]), 1)
+        self.assertEqual(student["groups"][0]["counterparty"], ab["teacher"])
+        self.assertEqual(ba["teachers"], ["李老师", "张老师"])
+        self.assertEqual(teacher_share(ba, "李老师"), 166.67)
+        self.assertEqual(teacher_share(ab, "张老师"), 166.67)
+
+    def test_shared_fixture_matches_js_expected_totals(self):
+        expected = json.loads((FIXTURES / "multi-teacher.expected.json").read_text(encoding="utf-8"))
+        with (FIXTURES / "multi-teacher.csv").open(encoding="utf-8-sig", newline="") as handle:
+            records = [normalize_row(row, index + 2) for index, row in enumerate(csv.DictReader(handle))]
+        data = build_report_data(records, "multi-teacher.csv")
+        month = expected["month"]
+        for view in ("teacher", "student"):
+            actual = {
+                name: {key: result["totals"][key] for key in ("lessons", "duration", "amount")}
+                for name, result in data["views"][view][month].items()
+            }
+            self.assertEqual(actual, expected[view])
+        for record in records:
+            if not record["teachers"]:
+                continue
+            shares = [teacher_share(record, name) for name in dict.fromkeys(record["teachers"])]
+            self.assertEqual(sum(cents(share) for share in shares), cents(record["amount"]), record["rawRow"])
+        self.assertEqual(data["recordsByRow"]["2"]["teacher"], "张老师、李老师、王老师")
+        self.assertEqual(data["recordsByRow"]["2"]["amount"], 1000)
+        student_a = data["views"]["student"][month]["学生A-101"]
+        self.assertEqual(next(g for g in student_a["groups"] if 2 in g["rawRows"])["counterparty"], "张老师、李老师、王老师")
+
+    def test_departed_teacher_share_counts_toward_split(self):
+        departed = base64.b64decode("5byg5paH6LGq").decode()
+        records = [normalize_row(make_row(老师=f"{departed},张劭景", 课程总价格="2000"), 2)]
+        self.assertEqual(records[0]["teachers"], ["已离职老师", "张劭景"])
+        self.assertEqual(aggregate_records(records, "teacher", "2026-03", "张劭景")["totals"]["amount"], 1000)
+        self.assertEqual(aggregate_records(records, "teacher", "2026-03", "已离职老师")["totals"]["amount"], 1000)
+        self.assertEqual(aggregate_records(records, "student", "2026-03", "学生A-101")["totals"]["amount"], 2000)
+
+    def test_cancelled_lesson_split_after_cancellation_rate(self):
+        records = [normalize_row(make_row(老师="张老师、李老师", 临时取消="0h-70%", 课程总价格="1400"), 2)]
+        zhang = aggregate_records(records, "teacher", "2026-03", "张老师")["totals"]
+        self.assertEqual((zhang["lessons"], zhang["duration"], zhang["amount"], zhang["cancelledAmount"]), (1, 2, 700, 700))
 
 
 if __name__ == "__main__":

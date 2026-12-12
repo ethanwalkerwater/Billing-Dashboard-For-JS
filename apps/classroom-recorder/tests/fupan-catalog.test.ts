@@ -99,6 +99,7 @@ test("教学统计迁移、录音时间边界、课表和权限", { skip: hasPos
       "202610170001_classroom_adhoc",
       "202610220001_classroom_audio_sec",
       "202610270001_classroom_archive",
+      "202610290001_classroom_empty",
       "202610300001_workbench",
       "202611200001_classroom_reviews",
       "202611200002_classroom_review_revision",
@@ -158,9 +159,25 @@ test("教学统计迁移、录音时间边界、课表和权限", { skip: hasPos
       env,
       stdio: "pipe",
     });
-    for (const file of ["../migrations/202611200006_fupan_history.sql", "../migrations/202611220003_fupan_signal_rules.sql", "./fupan-signal-rules.sql"]) {
+    for (const file of ["../migrations/202611200006_fupan_history.sql", "../migrations/202611220003_fupan_signal_rules.sql",
+      "../migrations/202612120001_fupan_multi_teacher.sql", "./fupan-signal-rules.sql", "./fupan-multi-teacher.sql"]) {
       execFileSync("psql", [...args, "-f", fileURLToPath(new URL(file, import.meta.url))], {env, stdio:"pipe"});
     }
+    // 合上的课（课表「老师」多选）：谁都没录，课表上每位老师的分母都算这节；对方录上了就不算
+    sql(`insert into classroom_lessons("_id","teacherOpenId","teacherName",course,"startAt","endAt","audioSec",stage,"createdAt","updatedAt") values
+      ('recCoEmpty','ou_other','其他老师','模拟课',1800000000000,1800000060000,null,'empty',0,0),
+      ('recCoDone','ou_other','其他老师','模拟课',1800000000000,1800000060000,60,'done',0,0)`);
+    sql(`update wb_cache set data=jsonb_set(data,'{rows}',data->'rows' || '[
+        ["recCoNone",1800000000000,1800000060000,[],"","数学","其他老师","","","",0,["其他老师","测试老师"]],
+        ["recCoEmpty",1800000000000,1800000060000,[],"","数学","其他老师","","","",0,["其他老师","测试老师"]],
+        ["recCoDone",1800000000000,1800000060000,[],"","数学","其他老师","","","",0,["其他老师","测试老师"]],
+        ["recCoOld",1800000000000,1800000060000,[],"","数学","其他老师+测试老师","","","",0]
+      ]'::jsonb) where key='m:2027-01'`);
+    assert.deepEqual(coverage(1800000000000), {recorded:1,total:5}, "第二位老师：没人录的、对方没录到的、旧快照的都算，对方录上的不算");
+    assert.deepEqual(JSON.parse(sql(`select to_jsonb(c) from fupan_teacher_coverage('ou_other',array['其他老师'],1800000000000,1800000001000) c`)),
+      {recorded:1,total:4}, "第一位老师照旧");
+    for (const role of ["authenticated", "anon"])
+      assert.equal(sql("select has_function_privilege('" + role + "','fupan_teacher_coverage(text,text[],bigint,bigint)','execute')"), "f");
   } finally {
     if (started) execFileSync("pg_ctl", ["-D", data, "-m", "immediate", "-w", "stop"]);
     rmSync(dir, { recursive: true, force: true });

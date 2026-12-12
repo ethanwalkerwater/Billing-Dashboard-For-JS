@@ -12,6 +12,7 @@ export interface TeacherLine extends Evaluation {
   lessons: number;
   hours: number;
   students: string[];
+  studentLessons: Record<string, { name: string; code: string; lessons: number }>;
   unitPriceAuto: number | null;
   settings: TeacherSettings;
   /** 被排除的老师（兼职、已离职、不需要盯的）：不进统计和导出，页面上可恢复 */
@@ -78,6 +79,7 @@ export function useIncomeData(month: string) {
           lessons: monthRow?.lessons ?? 0,
           hours: Number(monthRow?.hours ?? 0),
           students: monthRow?.students ?? [],
+          studentLessons: monthRow?.student_lessons ?? {},
           unitPriceAuto,
           settings,
           excluded: row?.is_excluded ?? false,

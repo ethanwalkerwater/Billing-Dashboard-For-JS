@@ -38,6 +38,26 @@ test("课表记录：关联学员、课程多选、试听、取消", () => {
   assert.equal(W.isTeaching([...row!.slice(0, 5), "申请规划跟进会议", ...row!.slice(6, 9), "", 0] as W.LessonRow), false);
 });
 
+test("课表老师多选：第 7 项是第一位老师（课堂复盘按它认人），合上的课第 12 项存全部老师；发给网页的是「张、李」", () => {
+  const fields = { 上课时间: sh("2026-10-20T15:30:00"), 课程类型: ["晚托班"], 学生: { link_record_ids: ["recA"] } };
+  const two = W.parseLesson({ record_id: "rec1", fields: { ...fields, 老师: ["蒋思芸", "张劭景"] } })!;
+  assert.equal(two[6], "蒋思芸");
+  assert.deepEqual(W.teachersOf(two), ["蒋思芸", "张劭景"]);
+  const one = W.parseLesson({ record_id: "rec2", fields: { ...fields, 老师: ["李寅鑫"] } })!;
+  assert.equal(one.length, 11, "只有一位老师：快照形状不变");
+  assert.deepEqual(W.teachersOf(one), ["李寅鑫"]);
+  assert.equal(W.parseLesson({ record_id: "rec3", fields: { 上课时间: sh("2026-10-20T15:30:00"), 老师: ["牛"] } })![6], "牛", "只有老师没有课程也算课");
+  const none = W.parseLesson({ record_id: "rec4", fields })!;
+  assert.deepEqual([none[6], W.teachersOf(none)], ["", []]);
+  // 上线前的快照：多选被拼成「张+李」
+  assert.deepEqual(W.teachersOf([...one.slice(0, 6), "蒋思芸+张劭景", ...one.slice(7)] as W.LessonRow), ["蒋思芸", "张劭景"]);
+  assert.deepEqual(W.splitTeachers("蒋思芸、张劭景"), ["蒋思芸", "张劭景"]);
+  const enc = W.encodeLessons([two, one], new Map());
+  assert.equal(enc.rows[0].length, 11, "网页收到的行形状不变");
+  assert.deepEqual([enc.dict[enc.rows[0][5] as number], enc.dict[enc.rows[1][5] as number]], ["蒋思芸、张劭景", "李寅鑫"]);
+  assert.equal(JSON.parse(JSON.stringify(two)).length, 12, "存进快照时第 12 项还在");
+});
+
 test("学员信息：年级按学制显示，老师看不到提成字段，阶段从排课提醒里取", () => {
   const s = W.parseRoster({ record_id: "recA", fields: { 学生姓名: "张三", 学制: "13 年制", 当前学员年级: { type: 2, value: [12] }, "归属老师(20%)": "牛", 渠道信息: "转介绍", 在读: "在读" } });
   assert.equal(s.grade, "Year 12");

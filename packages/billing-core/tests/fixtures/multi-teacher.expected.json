@@ -1,0 +1,14 @@
+{
+  "month": "2026-12",
+  "teacher": {
+    "张老师": { "lessons": 5, "duration": 7.5, "amount": 2350.01 },
+    "李老师": { "lessons": 2, "duration": 3, "amount": 683.33 },
+    "王老师": { "lessons": 2, "duration": 3, "amount": 633.33 },
+    "赵老师": { "lessons": 1, "duration": 1, "amount": 166.66 }
+  },
+  "student": {
+    "学生A-101": { "lessons": 3, "duration": 5, "amount": 2300 },
+    "学生B-102": { "lessons": 3, "duration": 4.5, "amount": 2133.33 },
+    "学生C-103": { "lessons": 1, "duration": 1, "amount": 100 }
+  }
+}

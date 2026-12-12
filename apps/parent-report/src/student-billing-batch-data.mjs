@@ -1,4 +1,4 @@
-import { DISCOUNT_EFFECTIVE_DATE, ISSUE_LABELS, NORMAL_STATUS, cleanText, normalizeRow, parseCancellationRate, parseCsv, parseDiscountRate, parseNumber } from "@jingshi/billing-core";
+import { DISCOUNT_EFFECTIVE_DATE, ISSUE_LABELS, NORMAL_STATUS, cleanText, normalizeRow, parseCancellationRate, parseCsv, parseDiscountRate, parseNumber, splitTeachers } from "@jingshi/billing-core";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const DISCOUNT_EFFECTIVE_MONTH = DISCOUNT_EFFECTIVE_DATE.slice(0, 7);
@@ -13,6 +13,11 @@ export function cleanStudentName(value) {
 // 按带编号的完整标识匹配课表：去掉编号后同名的两个学生（演示同-9901 / 9902）不能混课
 function studentMatchKey(value) {
   return cleanText(value).replace(/-$/u, "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+// 合上的课老师栏是「张老师、李老师」（一节课一行一笔钱）；拆开后每位老师都算「授课老师」
+export function activeTeacherNamesOf(teacherTexts) {
+  return [...new Set(teacherTexts.flatMap((text) => splitTeachers(text)))].sort((a, b) => a.localeCompare(b, "zh-CN"));
 }
 
 export function safeFileName(value) {
@@ -459,8 +464,7 @@ export function buildStudentReports(billingRows, scheduleLookup) {
     ));
     const courseLines = rows.map((row) => buildCourseLine(row, records));
     const lessons = records.map(lessonFromRecord);
-    const activeTeacherNames = [...new Set(lessons.map((lesson) => lesson.teacher).filter(Boolean))]
-      .sort((a, b) => a.localeCompare(b, "zh-CN"));
+    const activeTeacherNames = activeTeacherNamesOf(lessons.map((lesson) => lesson.teacher));
 
     return {
       brandName: "菁仕",

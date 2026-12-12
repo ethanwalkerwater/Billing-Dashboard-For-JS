@@ -374,6 +374,71 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
             self.assertEqual(["高志勇"], [row["teacher"] for row in result["summary_rows"]])
             self.assertEqual(2, float(result["summary_rows"][0]["teacher_total_hours"]))
 
+    def test_read_teachers_splits_multi_select_cell(self):
+        teacher_map = {"高": "高志勇"}
+        self.assertEqual(["蒋思芸", "张劭景"], MODULE.read_teachers("蒋思芸、张劭景", {}))
+        self.assertEqual(["蒋思芸", "张劭景", "高志勇"], MODULE.read_teachers(" 蒋思芸 ,张劭景，，高老师、蒋思芸", teacher_map))
+        self.assertEqual(["黄钢"], MODULE.read_teachers("黄钢", {}))
+        self.assertEqual([], MODULE.read_teachers("", {}))
+        # 别名套完再去重：两种写法是同一个人只记一次
+        self.assertEqual(["高志勇"], MODULE.read_teachers("高老师、高志勇", teacher_map))
+
+    def test_read_schedule_credits_every_teacher_full_hours_but_student_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            schedule_csv = Path(tmp) / "schedule.csv"
+            self.write_csv(
+                schedule_csv,
+                ["上课时间", "老师", "学生", "课程时长", "课程类型", "临时取消"],
+                [
+                    {"上课时间": "2026/04/08 10:00", "老师": "蒋思芸、张劭景", "学生": "Alice", "课程时长": "2", "课程类型": "雅思", "临时取消": ""},
+                    {"上课时间": "2026/04/09 10:00", "老师": "蒋思芸,张劭景", "学生": "Bob", "课程时长": "1", "课程类型": "雅思", "临时取消": ""},
+                    {"上课时间": "2026/04/10 10:00", "老师": "黄钢", "学生": "Alice", "课程时长": "1.5", "课程类型": "雅思", "临时取消": ""},
+                    {"上课时间": "2026/04/11 10:00", "老师": "", "学生": "Alice", "课程时长": "3", "课程类型": "雅思", "临时取消": ""},
+                ],
+            )
+            teacher_hours, pair_hours, student_hours, stats = MODULE.read_schedule(
+                schedule_csv, "2026-04", False, 8.0, [], {}, {}
+            )
+        self.assertEqual({"蒋思芸": 3.0, "张劭景": 3.0, "黄钢": 1.5}, dict(teacher_hours))
+        self.assertEqual(2.0, pair_hours[("张劭景", "Alice")])
+        self.assertEqual(1.0, pair_hours[("蒋思芸", "Bob")])
+        self.assertEqual({"Alice": 3.5, "Bob": 1.0}, dict(student_hours))
+        self.assertEqual(1, stats["schedule_rows_missing_teacher_or_student"])
+
+    def test_generate_report_keeps_one_row_per_teacher_for_joint_lessons(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            feedback_csv = tmp_path / "feedback.csv"
+            schedule_csv = tmp_path / "schedule.csv"
+            output_dir = tmp_path / "result"
+            self.write_csv(
+                feedback_csv,
+                self.minimal_feedback_fieldnames(),
+                [
+                    {"提交时间": "2026/05/09", "老师姓名": teacher, "学生姓名": "Alice", "身份": "学生本人", "【学生】个人魅力": "非常出色，深深吸引我投入学习"}
+                    for teacher in ("蒋思芸", "张劭景")
+                ],
+            )
+            self.write_csv(
+                schedule_csv,
+                ["上课时间", "老师", "学生", "课程时长", "课程类型", "临时取消"],
+                [{"上课时间": "2026/04/08 10:00", "老师": "蒋思芸、张劭景", "学生": "Alice-001", "课程时长": "2", "课程类型": "雅思", "临时取消": ""}],
+            )
+            MODULE.generate_monthly_feedback_report(
+                month="2026-04",
+                feedback_csv=feedback_csv,
+                schedule_csv=schedule_csv,
+                output_dir=output_dir,
+                feedback_start_date="2026-05-01",
+                feedback_end_date="2026-05-11",
+            )
+            with (output_dir / "teacher_summary.csv").open(encoding="utf-8-sig") as summary_file:
+                summary = {row["teacher"]: row for row in csv.DictReader(summary_file)}
+        self.assertEqual({"蒋思芸", "张劭景"}, set(summary))
+        for row in summary.values():
+            self.assertEqual(2.0, float(row["teacher_total_hours"]))
+            self.assertEqual(1, int(row["matched_response_record_count"]))
+
     def test_generate_report_writes_teacher_scores_csv(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -935,6 +1000,56 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
         self.assertEqual({"黄钢": 3.0}, filtered["teacher_total_hours"])
         self.assertEqual({("黄钢", "C"): 3.0}, filtered["teacher_student_hours"])
         self.assertEqual([{"teacher": "黄钢", "student": "C"}], filtered["raw_feedback_records"])
+
+    def test_filter_excluded_students_drops_their_hours_from_coverage_denominator(self):
+        records = [
+            MODULE.FeedbackRecord(
+                teacher="Jack",
+                student="应评",
+                student_raw_name="应评",
+                identity="合并",
+                source_identities="学生",
+                submitted_at="2026-11-01 00:00:00",
+                scores={field["id"]: 5 for field in MODULE.NUMERIC_SCORE_FIELDS},
+                matched=True,
+            ),
+            MODULE.FeedbackRecord(
+                teacher="Jack",
+                student="内部试听",
+                student_raw_name="内部试听",
+                identity="合并",
+                source_identities="学生",
+                submitted_at="2026-11-01 00:00:00",
+                scores={field["id"]: None for field in MODULE.NUMERIC_SCORE_FIELDS},
+                matched=False,
+            ),
+        ]
+        teacher_student_hours = {("Jack", "应评"): 60.0, ("Jack", "内部试听"): 40.0}
+        teacher_total_hours = {"Jack": 100.0}
+        raw_feedback_records = [
+            {"teacher": "Jack", "student": "应评"},
+            {"teacher": "Jack", "student": "内部试听"},
+        ]
+
+        filtered = MODULE.filter_excluded_students(
+            records=records,
+            teacher_total_hours=teacher_total_hours,
+            teacher_student_hours=teacher_student_hours,
+            raw_feedback_records=raw_feedback_records,
+            excluded_students={"内部试听"},
+        )
+        summary = MODULE.build_teacher_summary(
+            records=filtered["records"],
+            teacher_total_hours=filtered["teacher_total_hours"],
+            teacher_student_hours=filtered["teacher_student_hours"],
+            raw_feedback_records=filtered["raw_feedback_records"],
+        )
+        row = {item["teacher"]: item for item in summary}["Jack"]
+
+        self.assertEqual({"Jack": 60.0}, filtered["teacher_total_hours"])
+        self.assertEqual({("Jack", "应评"): 60.0}, filtered["teacher_student_hours"])
+        self.assertEqual(1.0, float(row["coverage_rate"]))
+        self.assertEqual(60.0, float(row["teacher_total_hours"]))
 
     def test_generate_monthly_feedback_report_writes_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:

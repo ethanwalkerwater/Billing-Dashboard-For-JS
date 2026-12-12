@@ -15,6 +15,15 @@
 2. 把同一个哈希加进 `apps/billing-report/python/course_billing_report.py` 的 `DEPARTED_TEACHER_HASHES`。
 3. 合并到 main，课时账单和老师收入会自动部署。薪资预警要单独 `deploy:functions`，然后重新同步受影响的月份。
 
+## 多位老师合上的课
+
+课表「老师」是多选，导出 CSV 一格多个名字（按 `,，、` 拆，`splitTeachers`）。`normalizeRow` 记录上有 `teachers` 数组，`teacher` 是「张老师、李老师」显示串：
+
+- 学生视角一节课一行一笔钱，老师栏显示多位；学生金额、课次不随老师人数翻倍。
+- 老师视角每位老师记 1 节、全时长，金额按人数平分（`splitAmount` / `teacherShare`：按分算，零头依次给排在前面的老师，合计等于整节金额）。取消、优惠先算整节再分；单老师不取整，结果和以前一样。
+- 已离职老师照样占一份，那份记在「已离职老师」名下，老师收入不出行。
+- `apps/billing-report/python/course_billing_report.py` 同样实现，`tests/fixtures/multi-teacher.*` 是 JS 和 Python 共用的对照夹具。
+
 `billing-report` 和 `teacher-income-report` 构建时会把这些文件同步到各自的静态站点，不应在 app 中复制或手改计算实现。
 
 ## 测试
