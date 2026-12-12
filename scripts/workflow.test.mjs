@@ -69,3 +69,9 @@ test("主目录改代码被拦，工作区和本机记录放行", () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("工作区里链接进来的本机文件全部被 .gitignore 忽略（否则 git add -A 会提交它们）", () => {
+  const paths = ["data/local", "outputs", ".team", ".vercel", ".claude/settings.local.json", "apps/x/server.env", "apps/x/cancel.env", "apps/x/.env", "apps/x/.vercel", "apps/x/cloudbaserc.local.json", "apps/x/cloudbaserc.cancel.local.json", "apps/x/tcb_custom_login.json"];
+  const out = execFileSync("git", ["check-ignore", "--no-index", ...paths], { encoding: "utf8" }).trim().split("\n");
+  assert.deepEqual(out.sort(), [...paths].sort());
+});

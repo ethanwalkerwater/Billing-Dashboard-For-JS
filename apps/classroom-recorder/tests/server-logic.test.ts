@@ -80,13 +80,11 @@ test("课表老师多选：读成去空、去重、保序的数组；查课表�
   assert.deepEqual(L.scheduleFilter("牛", START, START + L.DAY).conditions[0], { field_name: "老师", operator: "contains", value: ["牛"] });
 });
 
-test("已复制家长总结按老师各自显示：旧的 copied 算录课老师本人复制过", () => {
+test("合上的课共用一个「已复制」：谁复制了，课表上的老师都显示已复制，家长只发一次", () => {
   const schedule = L.parseScheduleRecord(record({ 课程类型: "IG数学", 老师: ["王", "牛"] }))!;
-  const doc = (extra: Partial<LessonDoc>) => ({ stage: "done", summary: "总结", teacherOpenId: "ou_wang", copied: false, ...extra }) as LessonDoc;
-  assert.equal(L.toLesson(schedule, doc({ copied: true }), "", "ou_wang").copied, true, "旧数据：录课老师本人复制过");
-  assert.equal(L.toLesson(schedule, doc({ copied: true }), "", "ou_niu").copied, false, "录课老师复制了，另一位老师不跟着显示");
-  assert.equal(L.toLesson(schedule, doc({ copiedBy: ["ou_niu"] }), "", "ou_niu").copied, true);
-  assert.equal(L.toLesson(schedule, doc({ copiedBy: ["ou_niu"] }), "", "ou_wang").copied, false, "另一位老师复制了，录课老师不跟着显示");
+  const doc = { stage: "done", summary: "总结", teacherOpenId: "ou_wang", copied: true } as LessonDoc;
+  assert.equal(L.toLesson(schedule, doc, "", "ou_wang").copied, true);
+  assert.equal(L.toLesson(schedule, doc, "", "ou_niu").copied, true, "另一位老师也看到已复制");
 });
 
 test("合上的课：另一位老师先录了，这位老师看到同一份，旧 App 不会再开第二份录音", () => {

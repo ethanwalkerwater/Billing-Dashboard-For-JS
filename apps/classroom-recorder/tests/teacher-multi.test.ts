@@ -51,7 +51,6 @@ test("App 课表：contains 查回来本地再确认；合上的课另一位老�
   assert.equal(calls.filter((c) => c.url.includes("/records/search")).length, 1, "查课表次数不变");
   const lessonQueries = calls.filter((c) => c.url.includes("classroom_lessons")).map((c) => c.url);
   assert.ok(!lessonQueries.find((u) => u.includes("_id=in."))!.includes("teacherOpenId="), "课表课按编号查，不按录课老师");
-  assert.match(lessonQueries.find((u) => u.includes("_id=in."))!, /select=[^&]*copiedBy/, "已复制按老师各自显示要读 copiedBy");
   assert.ok(lessonQueries.filter((u) => !u.includes("_id=in.")).every((u) => u.includes("teacherOpenId=eq.ou_niu")), "随时录制、合并反馈只看自己的");
 });
 
@@ -192,7 +191,7 @@ test("App 里改总结、标已复制：合上的课课表上的老师都能改�
     if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers } } });
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_lessons") && method === "GET") return ok([row]);
-    if (url.includes("classroom_lessons") && method === "PATCH") { patches.push(body!); return ok([row]); } // 条件写入（追加 copiedBy）靠返回的行判断写没写成，和线上 PostgREST 一样回写入的行
+    if (url.includes("classroom_lessons") && method === "PATCH") { patches.push(body!); return ok([row]); } // 和线上 PostgREST 一样回写入的行
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   };
   assert.equal((await req("PUT", "/lessons/recA/summary", { text: "改过的总结" })).statusCode, 200);
@@ -201,41 +200,6 @@ test("App 里改总结、标已复制：合上的课课表上的老师都能改�
   teachers = ["王"];
   assert.equal((await req("POST", "/lessons/recA/copied")).statusCode, 404);
   assert.equal(patches.length, 2);
-});
-
-test("已复制按老师各自记：录课老师写 copied，课表上的其他老师条件追加到 copiedBy，两人同时点谁的都不丢", async () => {
-  const row: Record<string, unknown> = { _id: "recA", teacherOpenId: "ou_wang", kind: "lesson", stage: "done", copied: false, copiedBy: null };
-  const patches: Array<{ url: string; body: Record<string, unknown> }> = [];
-  let race = false; // 第一次条件写入时另一位老师刚好先写成
-  handler = (url, method, body) => {
-    if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["王", "牛", "李"] } } });
-    if (url.includes("classroom_sessions")) return ok([session]);
-    if (url.includes("classroom_lessons") && method === "GET") return ok([{ ...row }]);
-    if (url.includes("classroom_lessons") && method === "PATCH") {
-      const patch = JSON.parse(body!);
-      patches.push({ url: decodeURIComponent(url), body: patch });
-      if (race) { race = false; row.copiedBy = ["ou_li"]; return ok([]); }
-      Object.assign(row, patch);
-      return ok([{ _id: "recA" }]);
-    }
-    throw new Error(`没有预料到的请求 ${method} ${url}`);
-  };
-  race = true;
-  assert.equal((await req("POST", "/lessons/recA/copied")).statusCode, 200);
-  assert.equal(patches.length, 2, "条件写入没写成：重读再追加");
-  assert.match(patches[0].url, /copiedBy=is\.null/);
-  assert.match(patches[1].url, /copiedBy=cs\.\["ou_li"\]&copiedBy=cd\.\["ou_li"\]/);
-  assert.deepEqual(patches[1].body.copiedBy, ["ou_li", "ou_niu"]);
-  assert.ok(patches.every((p) => !("copied" in p.body)), "不是录课老师：不动录课老师的 copied");
-  assert.deepEqual([row.copied, row.copiedBy], [false, ["ou_li", "ou_niu"]]);
-  assert.equal((await req("POST", "/lessons/recA/copied")).statusCode, 200);
-  assert.equal(patches.length, 2, "已经记过就不再写");
-  // 录课老师本人：照旧写 copied
-  Object.assign(row, { teacherOpenId: "ou_niu", copiedBy: null });
-  assert.equal((await req("POST", "/lessons/recA/copied")).statusCode, 200);
-  assert.equal(patches.at(-1)!.body.copied, true);
-  assert.equal(row.copiedBy, null);
 });
 
 test("工作台：合上的课第二位老师也看得到课和学生；教务的老师筛选按人列；上线前「张+李」的快照照样认", async () => {
