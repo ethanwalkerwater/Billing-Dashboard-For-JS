@@ -1,17 +1,20 @@
+import { isDepartedTeacher } from "@jingshi/billing-core";
+
 /**
  * 教师薪资预警的全部计算。纯函数，前后端共用，云函数里跑 aggregateSchedule，浏览器里跑 evaluateTeacher。
  */
 
-import { isDepartedTeacher } from "@jingshi/billing-core";
-
 /** 飞书课表一条记录里本系统关心的字段（已按 v1 records 接口的真实形状读取）。 */
 export interface ScheduleRow {
-  teacher: string;
+  /** 课表「老师」是多选：一节课可以有几位老师，课时费平分 */
+  teachers: string[];
   studentName: string;
+  /** 学员信息记录 ID → 主列原样（「张三 Leo-3777」），排课黑名单按 ID 对上学生 */
+  students?: Array<{ id: string; label: string }>;
   startsAt: number;
   unitPrice: number | null;
   hours: number;
-  /** 「课程总价格」公式列已含临时取消折扣，直接汇总即课时费 */
+  /** 预警估值：赠课取原价，其余取课表的课程总价格 */
   amount: number;
 }
 
@@ -22,6 +25,8 @@ export interface TeacherMonth {
   lessons: number;
   hours: number;
   students: string[];
+  /** 学员信息记录 ID → 名字、尾号、本月节数；薪资预警「学生」弹层按 ID 标出排课黑名单 */
+  studentLessons: Record<string, { name: string; code: string; lessons: number }>;
   /** 当月每小时平均课时费（课时费 ÷ 小时数），教务没手填单价时用它算还差几小时 */
   unitPriceAuto: number | null;
 }
@@ -112,7 +117,7 @@ function readNumber(value: unknown): number | null {
 }
 
 /** 同步只需要这几列；全表 30 多列（会议信息、日历 ID…）每页都拖慢接口。 */
-export const SCHEDULE_FIELDS = ["老师", "学生", "上课时间", "课程单价", "课程时长", "课程总价格"];
+export const SCHEDULE_FIELDS = ["老师", "学生", "上课时间", "课程单价", "课程时长", "课程总价格", "价格优惠"];
 
 /**
  * 「查询记录」接口按上课时间过滤当月。飞书的 ExactDate 只精确到天（实测 isGreater 9/1 会带出 8/31 的课），
@@ -134,47 +139,97 @@ export function monthSearchFilter(month: string) {
  * 学生关联字段两种形状：list 接口带显示文本 [{text: "张海錤 Linda-3777", record_ids}]；
  * search 接口只有 {link_record_ids: [...]}，要用学生表的 记录 ID → 显示文本 对照补名字。
  */
-function readStudentNames(value: unknown, studentNames?: ReadonlyMap<string, string>): string[] {
-  if (Array.isArray(value)) return value.map((item) => (item && typeof item === "object" ? String((item as { text?: unknown }).text ?? "") : ""));
+function readStudents(value: unknown, studentNames?: ReadonlyMap<string, string>): Array<{ id: string; label: string }> {
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const { text, text_arr: texts, record_ids: ids } = item as { text?: unknown; text_arr?: unknown; record_ids?: unknown };
+      const label = String(text ?? "");
+      if (Array.isArray(ids) && ids.length === 1) return [{ id: String(ids[0]), label }];
+      if (Array.isArray(ids) && Array.isArray(texts) && ids.length === texts.length) return ids.map((id, i) => ({ id: String(id), label: String(texts[i]) }));
+      // 多个 ID 但没有逐个的显示文本：ID 都留着（排课黑名单按 ID 对），名字从学生表对照补
+      if (Array.isArray(ids) && ids.length > 1) return ids.map((id) => ({ id: String(id), label: studentNames?.get(String(id)) ?? "" }));
+      return [{ id: "", label }];
+    });
+  }
   const ids = value && typeof value === "object" ? (value as { link_record_ids?: unknown }).link_record_ids : undefined;
-  return Array.isArray(ids) ? ids.map((id) => studentNames?.get(String(id)) ?? "") : [];
+  return Array.isArray(ids) ? ids.map((id) => ({ id: String(id), label: studentNames?.get(String(id)) ?? "" })) : [];
 }
 
 /**
- * 只保留计费课：没有课程单价的记录是老师日历里的会议、自习、备课之类的占位（实测 9 月 1392 行里 400 多行，
+ * 除明确标记的赠课外，没有课程单价的记录是老师日历里的会议、自习、备课之类的占位（实测 9 月 1392 行里 400 多行，
  * 有的长达 23 小时），不算课时、不算学生。另有个别记录下课时间早于上课时间，时长为负，一并丢掉。
  */
+/** 「老师」多选返回 ["张劭景", …]，兼容旧的单选字符串和 {text}/{name} 对象；去空、去重，保留课表顺序 */
+export function readTeachers(value: unknown): string[] {
+  const items = Array.isArray(value) ? value : [value];
+  const names = items.map((item) =>
+    typeof item === "string" ? item.trim()
+    : item && typeof item === "object" ? String((item as { text?: unknown; name?: unknown }).text ?? (item as { name?: unknown }).name ?? "").trim()
+    : "",
+  );
+  return [...new Set(names.filter(Boolean))];
+}
+
+/** 按分平分，分不尽的零头依次给排在前面的老师，合计等于原金额：1000 分给三人 → 333.34、333.33、333.33 */
+export function splitAmount(amount: number, n: number): number[] {
+  const cents = Math.round(amount * 100);
+  const base = Math.floor(cents / n);
+  return Array.from({ length: n }, (_, i) => (base + (i < cents - base * n ? 1 : 0)) / 100);
+}
+
 export function parseScheduleRow(fields: Record<string, unknown>, studentNames?: ReadonlyMap<string, string>): ScheduleRow | null {
-  const teacher = typeof fields["老师"] === "string" ? fields["老师"].trim() : "";
+  const teachers = readTeachers(fields["老师"]);
   const startsAt = fields["上课时间"];
   const unitPrice = readNumber(fields["课程单价"]);
   const hours = readNumber(fields["课程时长"]) ?? 0;
-  // 已离职老师整行不显示（名单在 billing-core，只存哈希）
-  if (!teacher || isDepartedTeacher(teacher) || typeof startsAt !== "number" || !unitPrice || hours <= 0) return null;
+  const isGift = fields["价格优惠"] === "赠课-免费";
+  // 已离职老师不出行（名单在 billing-core，只存哈希）；和在职老师合上的课照样按全部老师人数平分
+  if (!teachers.some((name) => !isDepartedTeacher(name)) || typeof startsAt !== "number" || hours <= 0 || (!isGift && !unitPrice)) return null;
+  const students = readStudents(fields["学生"], studentNames);
   return {
-    teacher,
-    studentName: readStudentNames(fields["学生"], studentNames).map(cleanStudentName).filter(Boolean).join("、"),
+    teachers,
+    studentName: students.map((s) => cleanStudentName(s.label)).filter(Boolean).join("、"),
+    // 学生表里查不到名字的 ID 也留着：排课黑名单按 ID 对，名字缺了不影响
+    students: students.filter((s) => s.id),
     startsAt,
     unitPrice,
     hours,
-    amount: readNumber(fields["课程总价格"]) ?? 0,
+    amount: isGift ? Math.max(0, unitPrice ?? 0) * hours : readNumber(fields["课程总价格"]) ?? 0,
   };
 }
 
-/** 把整张课表按月份切出来，按老师汇总。 */
+/** 课表里有带单价的课，却一行都没解析出来：多半是字段改了形状（12-12「老师」改多选时就这样清空过整月），不能拿空结果覆盖旧数据 */
+export function scheduleUnreadable(fieldsList: Array<Record<string, unknown>>, rows: Array<ScheduleRow | null>): boolean {
+  return rows.every((row) => row === null) && fieldsList.some((fields) => typeof fields["上课时间"] === "number" && (readNumber(fields["课程单价"]) ?? 0) > 0);
+}
+
+/**
+ * 把整张课表按月份切出来，按老师汇总。几位老师合上的课：课时费平分，课次、小时、学生每位老师都记全
+ * （2026-12-12 定：2 小时 1000 元两人合上 → 各 1 节、2 小时、500 元）。
+ */
 export function aggregateSchedule(rows: Array<ScheduleRow | null>, month: string): TeacherMonth[] {
   const [start, end] = monthRangeMs(month);
   const byTeacher = new Map<string, TeacherMonth>();
   for (const row of rows) {
     if (!row || row.startsAt < start || row.startsAt >= end) continue;
-    const entry =
-      byTeacher.get(row.teacher) ?? { teacher: row.teacher, lessonFee: 0, lessons: 0, hours: 0, students: [] as string[], unitPriceAuto: null };
-    entry.lessonFee += row.amount;
-    entry.lessons += 1;
-    entry.hours += row.hours;
-    // 一节课可能挂多个学生（刷题班），拆开各记一个
-    for (const name of row.studentName.split("、")) if (name && !entry.students.includes(name)) entry.students.push(name);
-    byTeacher.set(row.teacher, entry);
+    const shares = splitAmount(row.amount, row.teachers.length);
+    for (const [i, teacher] of row.teachers.entries()) {
+      if (isDepartedTeacher(teacher)) continue;
+      const entry =
+        byTeacher.get(teacher) ?? { teacher, lessonFee: 0, lessons: 0, hours: 0, students: [] as string[], studentLessons: {}, unitPriceAuto: null };
+      entry.lessonFee += shares[i];
+      entry.lessons += 1;
+      entry.hours += row.hours;
+      // 一节课可能挂多个学生（刷题班），拆开各记一个
+      for (const name of row.studentName.split("、")) if (name && !entry.students.includes(name)) entry.students.push(name);
+      for (const { id, label } of row.students ?? []) {
+        const seen = entry.studentLessons[id];
+        if (seen) seen.lessons += 1;
+        else entry.studentLessons[id] = { name: cleanStudentName(label), code: /-(\d*)$/.exec(label)?.[1] ?? "", lessons: 1 };
+      }
+      byTeacher.set(teacher, entry);
+    }
   }
   return [...byTeacher.values()]
     .map((entry) => ({
@@ -223,5 +278,45 @@ export function evaluateTeacher(input: {
     predictedCustom,
     marginCustom,
     hoursCustom: custom && marginCustom != null ? hours(marginCustom, custom) : null,
+  };
+}
+
+/** 排课黑名单里的一对（apps/schedule-blacklist 的 blacklist-api 返回） */
+export interface BlacklistPair {
+  id: string;
+  teacher: string;
+  studentId: string;
+  studentName: string;
+  studentCode: string;
+  /** 黑名单里的备注，可能为空 */
+  reason?: string;
+}
+
+/**
+ * 薪资预警「学生」弹层的内容：本月学生（有学员 ID 的按 ID，只有名字的照列）+ 这位老师全部黑名单学生。
+ * 黑名单按 ID 对；本月有只认得名字的学生时，没对上 ID 的黑名单学生不能断言「本月没课」，标 unknown。
+ */
+export function summarizeStudents(
+  line: { teacher: string; students: string[]; studentLessons?: Record<string, { name: string; code: string; lessons: number }> | null },
+  pairs: BlacklistPair[],
+  /** 这个月的课表同步过没有；没同步过不能说「本月没课」 */
+  monthSynced = true,
+) {
+  const month = Object.entries(line.studentLessons ?? {}).map(([id, s]) => ({ id, ...s }));
+  const named = new Set(month.map((s) => s.name).filter(Boolean));
+  const nameOnly = line.students.filter((name) => !named.has(name));
+  const blocked = pairs
+    .filter((p) => p.teacher === line.teacher)
+    .map((pair) => {
+      const lessons = line.studentLessons?.[pair.studentId]?.lessons ?? 0;
+      return { pair, lessons, state: lessons ? ("has" as const) : nameOnly.length || !monthSynced ? ("unknown" as const) : ("none" as const) };
+    });
+  return {
+    total: month.length + nameOnly.length,
+    month: month.sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
+    nameOnly,
+    blocked,
+    blockedIds: new Set(blocked.map((b) => b.pair.studentId)),
+    hits: blocked.filter((b) => b.state === "has").length,
   };
 }

@@ -1,4 +1,4 @@
-import { buildReportFromCsv, cleanText, isDepartedTeacher, parseCsv, parseNumber } from "./report-core.js";
+import { buildReportFromCsv, cleanText, isDepartedTeacher, parseCsv, parseNumber, splitTeachers } from "./report-core.js";
 import {
   DEFAULT_PAYROLL_PARAMETERS,
   buildFeedbackRanking,
@@ -31,6 +31,8 @@ import {
   groupHasUnknownRate,
   lessonRowRateNote,
   lessonAdjustmentKey,
+  lessonRowEntries,
+  rowsHaveSharedLessons,
 } from "./lesson-adjust.js";
 
 const MASTER_STORAGE_KEY = "jingshi.teacher-income.master.v1";
@@ -344,25 +346,22 @@ function buildDownstreamReport(csvText, sourceName) {
     map.set(key, current);
   };
 
+  let sourceIndex = 0;
   for (const row of rows) {
     const month = cleanText(row["月份"]);
-    const teacher = cleanText(row["老师名"] || row["老师"]);
+    const teachers = splitTeachers(row["老师名"] || row["老师"]);
     const student = cleanText(row["学生"] || row["学生名"]);
     const amount = csvAmount(row);
     const duration = parseNumber(row["总时长（h）"] || row["课程时长"] || row["时长"]) ?? 0;
-    if (!month || !teacher) continue;
+    if (!month || !teachers.length) continue;
     months.add(month);
-    add(teacherMap, month, teacher, amount, duration);
+    // 学生侧这一行只算一次；老师侧每位老师一条
     if (student) add(studentMap, month, student, amount, duration);
-    lessonRows.push({
-      month,
-      teacher,
-      student,
-      amount,
-      duration,
-      source: row,
-      sourceIndex: lessonRows.length,
-    });
+    for (const entry of lessonRowEntries({ month, student, amount, duration, source: row, sourceIndex }, teachers)) {
+      add(teacherMap, month, entry.teacher, entry.amount, duration);
+      lessonRows.push(entry);
+    }
+    sourceIndex += 1;
   }
 
   const sortedMonths = [...months].sort();
@@ -434,6 +433,7 @@ function buildDownstreamReport(csvText, sourceName) {
       issueLabels: {},
     },
     lessonRows,
+    sharedLessons: rowsHaveSharedLessons(rows),
   };
 }
 
@@ -496,7 +496,7 @@ function adjustedLessonReport(feedbackRatesByMonth = {}) {
           adjustment.multiplier,
           feedbackRatesByMonth?.[month]?.get(teacherKey(teacher)),
         );
-        const adjustedAmount = adjustedGroupAmount(group, groupRecords(group), adjustment.unitPrice);
+        const adjustedAmount = adjustedGroupAmount(group, groupRecords(group), adjustment.unitPrice, teacher);
         const amounts = adjustedLessonAmounts(
           adjustedAmount,
           multiplier,
@@ -1222,7 +1222,7 @@ function renderLessonDetails(row) {
               ${result.groups.map((group, index) => {
                 const adjustment = adjustmentFor(state.month, row.teacher, group);
                 const multiplier = lessonMultiplierDetails(adjustment, row);
-                const adjustedAmount = adjustedGroupAmount(group, groupRecords(group), adjustment.unitPrice);
+                const adjustedAmount = adjustedGroupAmount(group, groupRecords(group), adjustment.unitPrice, row.teacher);
                 const actual = actualLessonAmount(
                   adjustedAmount,
                   multiplier.value,
@@ -1492,7 +1492,7 @@ function teacherExportModel(row) {
     ? result.groups.map((group) => {
       const adjustment = adjustmentFor(state.month, row.teacher, group);
       const multiplier = lessonMultiplierDetails(adjustment, row);
-      const adjustedAmount = adjustedGroupAmount(group, groupRecords(group), adjustment.unitPrice);
+      const adjustedAmount = adjustedGroupAmount(group, groupRecords(group), adjustment.unitPrice, row.teacher);
       return [
         group.counterparty,
         group.courseType,
@@ -1768,12 +1768,12 @@ els.lessonFeeInput.addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file) return;
   const text = await file.text();
-  const { report, lessonRows } = buildDownstreamReport(text, file.name);
+  const { report, lessonRows, sharedLessons } = buildDownstreamReport(text, file.name);
   state.lessonReport = report;
   state.lessonRows = lessonRows;
   state.month = report?.metadata?.defaultMonth || report?.months?.at(-1) || "";
   state.sources.lessonFee = file.name;
-  els.lessonFeeStatus.textContent = `${file.name} · ${number(lessonRows.length)} 行`;
+  els.lessonFeeStatus.innerHTML = `${escapeHtml(file.name)} · ${number(lessonRows.length)} 行${sharedLessons ? ' <span class="badge warn">有合课的月份请上传完整课表 CSV，否则学生提成按份额算会偏少</span>' : ""}`;
   state.selectedTeacher = "";
   // 课时明细里改的单价 / 乘数跟着 CSV 行走，换文件要清掉；三类手填调整按「月份 + 老师」存，保留
   state.adjustments = {};

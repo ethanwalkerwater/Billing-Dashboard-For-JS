@@ -122,6 +122,7 @@ function buildLessons(result, data) {
         startTime: record.startTime,
         endTime: record.endTime,
         teacher: record.teacher,
+        teachers: record.teachers,
         courseType: record.courseType,
         teachingType: record.teachingType,
         status: record.cancellationStatus,
@@ -190,22 +191,25 @@ function monthlyStatsFor(monthlyStats, teacherName) {
 
 function buildTeachers(lessons, monthlyStats) {
   const byTeacher = new Map();
+  // 合上的课每位老师各记 1 节、全时长；两位离职老师显示名相同，只记一次
   for (const lesson of lessons) {
-    if (!byTeacher.has(lesson.teacher)) {
-      byTeacher.set(lesson.teacher, {
-        name: lesson.teacher,
-        courses: new Set(),
-        teachingTypes: new Set(),
-        lessonCount: 0,
-        duration: 0,
-        firstLesson: `${lesson.date} ${lesson.startTime}`,
-      });
+    for (const name of new Set(lesson.teachers)) {
+      if (!byTeacher.has(name)) {
+        byTeacher.set(name, {
+          name,
+          courses: new Set(),
+          teachingTypes: new Set(),
+          lessonCount: 0,
+          duration: 0,
+          firstLesson: `${lesson.date} ${lesson.startTime}`,
+        });
+      }
+      const teacher = byTeacher.get(name);
+      teacher.courses.add(lesson.courseType);
+      teacher.teachingTypes.add(lesson.teachingType);
+      teacher.lessonCount += 1;
+      teacher.duration += Number(lesson.duration || 0);
     }
-    const teacher = byTeacher.get(lesson.teacher);
-    teacher.courses.add(lesson.courseType);
-    teacher.teachingTypes.add(lesson.teachingType);
-    teacher.lessonCount += 1;
-    teacher.duration += Number(lesson.duration || 0);
   }
 
   return [...byTeacher.values()]

@@ -151,7 +151,8 @@ export interface Archive {
 
 export interface ScheduleLesson {
   id: string;
-  teacher: string;
+  /** 课表「老师」多选：合上的课有几位 */
+  teachers: string[];
   student: string;
   course: string;
   location: string;
@@ -206,8 +207,9 @@ export interface LessonDoc {
   editedSummary?: string;
   /** 课 = 学情报告；会议 = 结构化会议纪要。draft = 总结先出时存的报告草稿（还没归章节），公开报告页只显示「生成中」 */
   report?: (ClassReport | MeetingReport) & { draft?: true };
-  /** 总结私信：第一次发送前固定的正文和 uuid（重发不变）；写下即「已开始发送、结果待确认」。review = 没能确认送达、已转管理员核对的时间 */
-  notify?: { uuid: string; text: string; firstAt: number; review?: number } | null;
+  /** 总结私信：第一次发送前固定的正文和 uuid（重发不变）；写下即「已开始发送、结果待确认」。review = 没能确认送达、已转管理员核对的时间；
+   * to = 合上的课其他老师的 openId，没有这个键 = 只有录课老师，null = 课表没读到、名单待补 */
+  notify?: { uuid: string; text: string; firstAt: number; review?: number; to?: string[] | null } | null;
   /** 总结私信已送达（或放弃自动发送、已转管理员核对）的时间 */
   notifiedAt?: number | null;
   /** 课堂时间档案（会议没有） */
@@ -240,6 +242,13 @@ export function text(value: unknown): string {
     if (typeof record.name === "string") return record.name.trim();
   }
   return "";
+}
+
+/** 课表「老师」是多选，飞书给字符串数组；旧单选和测试夹具是字符串。读成去空、去重、保序的名字数组 */
+export function readTeachers(value: unknown): string[] {
+  if (value && typeof value === "object" && !Array.isArray(value) && "value" in value) return readTeachers((value as { value: unknown }).value);
+  const names = Array.isArray(value) ? value.map(text) : text(value).split(/[,，、]+/);
+  return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
 }
 
 export function readNumber(value: unknown): number | null {
@@ -278,7 +287,7 @@ export function parseScheduleRecord(record: { record_id: string; fields: Record<
   const hours = readNumber(f["课程时长"]);
   return {
     id: record.record_id,
-    teacher: text(f["老师"]),
+    teachers: readTeachers(f["老师"]),
     student: studentFromLabel(text(f["老师课程ID"])) || text(f["学生"]),
     course: text(f["课程类型"]),
     location: text(f["上课地点"]),
@@ -313,12 +322,15 @@ export function lessonWindow(now: number) {
   return { from: today - 7 * DAY, to: today + 2 * DAY };
 }
 
-/** search 接口条件：ExactDate 只精确到天，前后各放宽一天，精确边界由 lessonWindow 再判 */
+/**
+ * search 接口条件：ExactDate 只精确到天，前后各放宽一天，精确边界由 lessonWindow 再判。
+ * 「老师」是多选，is 是「完全等于」会漏掉合上的课，用 contains；查回来再按 teachers 确认一遍
+ */
 export function scheduleFilter(scheduleName: string, from: number, to: number) {
   return {
     conjunction: "and" as const,
     conditions: [
-      { field_name: "老师", operator: "is", value: [scheduleName] },
+      { field_name: "老师", operator: "contains", value: [scheduleName] },
       { field_name: "上课时间", operator: "isGreater", value: ["ExactDate", String(from - DAY)] },
       { field_name: "上课时间", operator: "isLess", value: ["ExactDate", String(to + DAY)] },
     ],
@@ -386,8 +398,16 @@ export function mergedLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
 /** 课表「上课地点」只有 文定 / 滨江 / 杨浦 / 徐滨 / 网课 / 空，教务给网课统一填「网课」；空着的按面授 */
 export const isOnlineClass = (location: string) => location.trim() === "网课";
 
-export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, reportBaseUrl: string): Lesson {
-  const status = lessonStatus(schedule, doc);
+/** 合上的课对方那份到哪一步了：没录到、没能生成时这位老师的 App 也不让再录，得说清楚 */
+const OTHER_STAGE_TEXT: Partial<Record<LessonStatus, string>> = { recording: "正在录", processing: "整理中", empty: "没录到", failed: "没能生成", done: "已录好" };
+
+/**
+ * me = 当前老师的 openId。合上的课谁先开始谁录、只有一份：doc 是课上另一位老师录的，就给这位老师看同一份总结和报告，
+ * 抬头写对方那份到了哪一步（正在录 / 整理中 / 没录到 / 没能生成 / 已录好）；还在录时报「整理中」，已装的 App 不会再自动或手动开第二份录音
+ */
+export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, reportBaseUrl: string, me?: string): Lesson {
+  const other = doc && me && doc.teacherOpenId !== me ? doc : undefined;
+  const status = other?.stage === "recording" ? "processing" : lessonStatus(schedule, doc);
   const lesson: Lesson = {
     id: schedule.id,
     date: shDate(schedule.startAt),
@@ -396,7 +416,10 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     startAt: schedule.startAt,
     endAt: schedule.endAt,
     title: [schedule.course, schedule.student].filter(Boolean).join(" · ") || "未命名课程",
-    topic: [(doc?.report as ClassReport | undefined)?.topic, schedule.location].filter(Boolean).join(" · "),
+    topic: [
+      other && `${teacherText([other.teacherName]) || "另一位老师"}${OTHER_STAGE_TEXT[stageStatus(other)]}`,
+      (doc?.report as ClassReport | undefined)?.topic, schedule.location,
+    ].filter(Boolean).join(" · "),
     status,
     copied: Boolean(doc?.copied),
     student: schedule.student,
@@ -408,7 +431,7 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     if (status === "done" && doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
     const phase = phaseOf(doc);
     if (phase) lesson.phase = phase;
-    lesson.recorded = true; // doc 是按当前老师查出来的
+    if (!other) lesson.recorded = true; // 只算自己录的：App 凭它放行本机没有归属的旧录音
   }
   return lesson;
 }
@@ -676,10 +699,15 @@ export function matchTeacher<T extends { name: string; scheduleName: string; ope
 ): { teacher: T; bind: boolean } | null {
   const bound = teachers.find((row) => row.openId === openId);
   if (bound) return { teacher: bound, bind: false };
-  const key = feishuName.trim();
-  if (!key) return null;
-  const hits = teachers.filter((row) => row.name.trim() === key || row.scheduleName.trim() === key);
-  return hits.length === 1 && !hits[0].openId ? { teacher: hits[0], bind: true } : null;
+  const hit = teacherByName(teachers, feishuName);
+  return hit && !hit.openId ? { teacher: hit, bind: true } : null;
+}
+
+/** 按名字认老师档案：姓名或课表名（去空格）全表唯一才认，同名不猜 */
+export function teacherByName<T extends { name: string; scheduleName: string }>(teachers: T[], name: string): T | undefined {
+  const key = name.trim();
+  const hits = key ? teachers.filter((row) => row.name.trim() === key || row.scheduleName.trim() === key) : [];
+  return hits.length === 1 ? hits[0] : undefined;
 }
 
 /** 「[说话人N 」→「[老师 」/「[学生 」；没判断出来就原样返回 */

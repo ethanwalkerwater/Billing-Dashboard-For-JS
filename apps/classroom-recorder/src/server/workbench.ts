@@ -2,7 +2,7 @@
  * 菁仕工作台的纯逻辑：飞书课表 / 学员信息 → 紧凑行，学情报告 → 工作台用的单节学情，月报和画像建议的提示词与校验。
  * 云函数（functions/classroom-api/workbench.ts）和网页（src/workbench/main.js）共用这里的常量。
  */
-import type { ClassReport } from "./logic";
+import { readTeachers, type ClassReport } from "./logic";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -45,7 +45,8 @@ export const sendMonths = (now: number) => [-1, 0, 1].map((n) => addMonths(month
 
 /**
  * 发给网页的课：字符串放进字典，一行约 50 字节（一个月全部老师约 1700 节）。
- * 行 = [编号, 开始（分钟）, 时长（分钟）, 学生[], 课程, 老师, 地点, 授课类型, 临时取消, 试听, 录课状态]，学生到临时取消都是字典下标
+ * 行 = [编号, 开始（分钟）, 时长（分钟）, 学生[], 课程, 老师, 地点, 授课类型, 临时取消, 试听, 录课状态]，学生到临时取消都是字典下标；
+ * 老师是「张、李」这样用顿号连起来的全部老师（合上的课），网页用 splitTeachers 拆开
  */
 export function encodeLessons(rows: LessonRow[], states: Map<string, string>) {
   const dict: string[] = [];
@@ -53,7 +54,7 @@ export function encodeLessons(rows: LessonRow[], states: Map<string, string>) {
   const at = (value: string) => { let i = index.get(value); if (i === undefined) { i = dict.length; dict.push(value); index.set(value, i); } return i; };
   return {
     dict,
-    rows: rows.map((r) => [r[0], Math.round(r[1] / 60_000), Math.round((r[2] - r[1]) / 60_000), r[3].map(at), at(r[5]), at(r[6]), at(r[7]), at(r[8]), at(r[9]), r[10], states.get(r[0]) ?? ""]),
+    rows: rows.map((r) => [r[0], Math.round(r[1] / 60_000), Math.round((r[2] - r[1]) / 60_000), r[3].map(at), at(r[5]), at(teachersOf(r).join("、")), at(r[7]), at(r[8]), at(r[9]), r[10], states.get(r[0]) ?? ""]),
   };
 }
 export const isMonth = (value: unknown): value is string => typeof value === "string" && /^20\d{2}-(0[1-9]|1[0-2])$/.test(value);
@@ -70,8 +71,15 @@ export function staleAfter(month: string, now: number, force = false) {
 // ---------- 飞书「课程表管理」→ 紧凑行 ----------
 
 export const LESSON_FIELDS = ["学生", "老师课程ID", "课程类型", "老师", "上课时间", "下课时间", "课程时长", "上课地点", "授课类型", "临时取消", "价格优惠"];
-/** [编号, 开始, 结束, 学生 record_id[], 学生名（课表标签里的）, 课程, 老师, 地点, 授课类型, 临时取消, 试听 0/1] */
-export type LessonRow = [string, number, number, string[], string, string, string, string, string, string, number];
+/**
+ * [编号, 开始, 结束, 学生 record_id[], 学生名（课表标签里的）, 课程, 老师, 地点, 授课类型, 临时取消, 试听 0/1, 全部老师?]。
+ * 老师是课表上的第一位（课堂复盘和它的 SQL 按这一项认老师）；合上的课第 12 项是全部老师，只有一位时不存，快照不变大
+ */
+export type LessonRow = [string, number, number, string[], string, string, string, string, string, string, number] & { 11?: string[] };
+/** 「张、李」→ [张, 李]；同步上线前的快照把多选拼成了「张+李」 */
+export const splitTeachers = (names: string) => names.split(/[、+]/).map((name) => name.trim()).filter(Boolean);
+/** 一节课的全部老师（看课、筛选、「我的学员」都按它，不只看第一位） */
+export const teachersOf = (r: LessonRow) => r[11] ?? splitTeachers(r[6]);
 /** 真上课：会议、咨询、考试不算，取消的也不算。老师的「我的学员」只按这个算 */
 export const isTeaching = (r: LessonRow) => !r[9] && !/会议/.test(r[8]) && !/会议|咨询|到访|对接会|考试|模考|模测/.test(r[5]);
 
@@ -104,17 +112,20 @@ export function parseLesson(record: { record_id: string; fields: Record<string, 
   const f = record.fields;
   const startAt = ms(f["上课时间"]);
   const course = str(f["课程类型"]);
+  const teachers = readTeachers(f["老师"]);
   // 没有课程也没有老师的是整天的占位行；「空出」「可排课」这类是给排课占的时段，都不算课
-  if (startAt == null || (!course && !str(f["老师"])) || PLACEHOLDER.test(course)) return null;
+  if (startAt == null || (!course && !teachers.length) || PLACEHOLDER.test(course)) return null;
   const hours = Number(str(f["课程时长"])) || 1;
   const link = f["学生"] as { link_record_ids?: string[] } | undefined;
   const discount = str(f["价格优惠"]);
-  return [
+  const row: LessonRow = [
     record.record_id, startAt, ms(f["下课时间"]) ?? startAt + hours * HOUR,
     Array.isArray(link?.link_record_ids) ? link.link_record_ids : [],
-    labelName(str(f["老师课程ID"])), course, str(f["老师"]), str(f["上课地点"]), str(f["授课类型"]), str(f["临时取消"]),
+    labelName(str(f["老师课程ID"])), course, teachers[0] ?? "", str(f["上课地点"]), str(f["授课类型"]), str(f["临时取消"]),
     discount.startsWith("试听") || course.includes("试听") ? 1 : 0,
   ];
+  if (teachers.length > 1) row[11] = teachers;
+  return row;
 }
 
 /** 飞书 search 条件：ExactDate 只精确到天，前后各放宽一天，再按 monthOf 精确筛 */

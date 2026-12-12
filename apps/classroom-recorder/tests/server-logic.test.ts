@@ -65,6 +65,41 @@ test("数据库文档叠加：recording / processing / done，done 才给总结�
   assert.equal(L.toLesson(schedule, undefined, "").recorded, undefined, "只排了课、没有录课记录");
 });
 
+test("课表老师多选：读成去空、去重、保序的数组；查课表用 contains", () => {
+  assert.deepEqual(L.readTeachers(["李寅鑫"]), ["李寅鑫"]);
+  assert.deepEqual(L.readTeachers(["蒋思芸", " 张劭景 ", "蒋思芸", ""]), ["蒋思芸", "张劭景"]);
+  assert.deepEqual(L.readTeachers(null), []);
+  assert.deepEqual(L.readTeachers(undefined), []);
+  assert.deepEqual(L.readTeachers([]), []);
+  assert.deepEqual(L.readTeachers("王老师"), ["王老师"], "旧单选 / 测试夹具是字符串");
+  assert.deepEqual(L.readTeachers("蒋思芸、张劭景"), ["蒋思芸", "张劭景"]);
+  assert.deepEqual(L.readTeachers([{ text: "甲" }, { name: "乙" }]), ["甲", "乙"]);
+  assert.deepEqual(L.readTeachers({ type: 4, value: ["甲", "乙"] }), ["甲", "乙"]);
+  assert.deepEqual(L.parseScheduleRecord(record({ 老师: ["蒋思芸", "张劭景"] }))!.teachers, ["蒋思芸", "张劭景"]);
+  assert.deepEqual(L.parseScheduleRecord(record({}))!.teachers, []);
+  assert.deepEqual(L.scheduleFilter("牛", START, START + L.DAY).conditions[0], { field_name: "老师", operator: "contains", value: ["牛"] });
+});
+
+test("合上的课：另一位老师先录了，这位老师看到同一份，旧 App 不会再开第二份录音", () => {
+  const schedule = L.parseScheduleRecord(record({ 课程类型: "IG数学", 老师: ["王", "牛"], 上课地点: "滨江" }))!;
+  const doc = (stage: L.Stage, extra: Partial<LessonDoc> = {}) => ({ stage, copied: false, teacherOpenId: "ou_wang", teacherName: "王芳", ...extra }) as LessonDoc;
+  const rec = L.toLesson(schedule, doc("recording"), "https://app/report.html", "ou_niu");
+  assert.deepEqual({ status: rec.status, topic: rec.topic, recorded: rec.recorded }, { status: "processing", topic: "王芳老师正在录 · 滨江", recorded: undefined },
+    "还在录时报整理中：已装的 App 不自动开录、手动开录也被拦");
+  const done = L.toLesson(schedule, doc("done", { summary: "总结", reportToken: "tok", report: { topic: "二次函数" } as L.ClassReport }), "https://app/report.html", "ou_niu");
+  assert.deepEqual({ status: done.status, summary: done.summary, reportUrl: done.reportUrl, topic: done.topic, recorded: done.recorded },
+    { status: "done", summary: "总结", reportUrl: "https://app/report.html?t=tok", topic: "王芳老师已录好 · 二次函数 · 滨江", recorded: undefined });
+  assert.equal(L.toLesson(schedule, doc("recording", { teacherName: "王老师" }), "", "ou_niu").topic, "王老师正在录 · 滨江", "名字带「老师」不重复");
+  // 自己录的照旧
+  const mine =L.toLesson(schedule, doc("recording"), "", "ou_wang");
+  assert.deepEqual({ status: mine.status, topic: mine.topic, recorded: mine.recorded }, { status: "recording", topic: "滨江", recorded: true });
+  assert.equal(L.toLesson(schedule, undefined, "", "ou_niu").status, "upcoming", "还没人开始：谁先开始谁录");
+  // 对方那份按阶段写，不一律「已录好」
+  for (const [stage, attempts, text] of [["queued", 0, "整理中"], ["transcribing", 0, "整理中"], ["failed", 1, "整理中"], ["empty", 0, "没录到"], ["failed", 3, "没能生成"]] as const) {
+    assert.equal(L.toLesson(schedule, doc(stage, { attempts }), "", "ou_niu").topic, `王芳老师${text} · 滨江`, `${stage} ${attempts}`);
+  }
+});
+
 test("总结私信：没确认送达的只在第一次发送后 50 分钟内重发，之后转人工；公开报告只有草稿时不给内容", () => {
   const t0 = 1_000_000_000;
   assert.equal(L.noticeAction({}, t0), "send");

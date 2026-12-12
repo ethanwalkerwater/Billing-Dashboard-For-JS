@@ -13,8 +13,12 @@ import { asr } from "tencentcloud-sdk-nodejs-asr";
 import * as L from "../src/server/logic";
 import { issueSession } from "../functions/classroom-api/session";
 
-Object.assign(process.env, { CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api" });
-const { main, sha256 } = await import("../functions/classroom-api/index");
+Object.assign(process.env, { CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api",
+  FEISHU_APP_ID: "a", FEISHU_APP_SECRET: "s", SCHEDULE_APP_TOKEN: "schedule", SCHEDULE_TABLE_ID: "table" });
+const { main, sha256, feishu } = await import("../functions/classroom-api/index");
+// 飞书客户端第一次用时记下 fetch：先让它记下转发函数，之后各用例怎么换 globalThis.fetch 它都跟着走
+globalThis.fetch = ((input: string, init?: RequestInit) => globalThis.fetch(input, init)) as typeof fetch;
+feishu();
 
 const me = { _id: "a".repeat(64), openId: "ou_me", name: "牛老师", scheduleName: "牛" };
 const token = issueSession(me as any, "key");
@@ -22,7 +26,8 @@ const dir = `recA/p-${sha256("ou_me|dev1").slice(0, 16)}`;
 const mine = { _id: "recA", teacherOpenId: "ou_me", teacherName: "牛老师", course: "IG 物理", student: "小雨", stage: "recording", attempts: 0, lockedUntil: 0, startAt: 0, endAt: 0, updatedAt: 0, device: "dev1", partsAt: 1 };
 
 type Call = { method: string; url: string; body?: string };
-function fakeCloud(row: Record<string, any> | undefined, stored: Record<number, number> = {}) {
+/** teachers = 课表上这节课的老师（别的老师建了档时才回查） */
+function fakeCloud(row: Record<string, any> | undefined, stored: Record<number, number> = {}, teachers: unknown = ["王"]) {
   const calls: Call[] = [];
   globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
     const url = String(input), method = init.method ?? "GET";
@@ -38,6 +43,8 @@ function fakeCloud(row: Record<string, any> | undefined, stored: Record<number, 
       const prefix = JSON.parse(String(init.body)).prefix;
       return Response.json({ objects: Object.entries(stored).map(([n, size]) => ({ name: `${prefix}${String(n).padStart(3, "0")}.mp3`, updated_at: new Date(0).toISOString(), metadata: { size } })) });
     }
+    if (url.includes("tenant_access_token")) return Response.json({ code: 0, tenant_access_token: "t", expire: 7200 });
+    if (url.includes("/records/recA")) return Response.json({ code: 0, data: { record: { record_id: "recA", fields: { 老师: teachers } } } });
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   }) as typeof fetch;
   return calls;
@@ -79,6 +86,19 @@ test("分块地址：第一块查库建档记 partsAt，之后的块完全不碰
   calls = fakeCloud({ ...mine, teacherOpenId: "ou_other" });
   assert.equal(parse(await post("/lessons/recA/part-url", { n: "0", first: "1" })).status, 403);
   assert.equal(parse(await post("/lessons/recA/part-url", { n: "1000" })).status, 400);
+  // 合上的课：另一位老师先开始录了，我这台的第一块就告诉 App 不用传（旧 App 记成已完成，不重试、不报错）；空老师 / 旧字符串照常判
+  for (const [teachers, status] of [[["王", "牛"], 200], ["牛", 200], [null, 403], ["王", 403]] as const) {
+    calls = fakeCloud({ ...mine, teacherOpenId: "ou_other", partsAt: null }, {}, teachers);
+    const res = parse(await post("/lessons/recA/part-url", { n: "0", first: "1" }));
+    assert.equal(res.status, status, JSON.stringify(teachers));
+    if (status === 200) assert.deepEqual(res.body, { done: true, missing: [], ok: true });
+    assert.ok(!calls.some((c) => c.url.includes("/upload/sign/") || c.method === "PATCH"), "不签、不建档、不占设备");
+  }
+  // 合上的课 finish：不收第二份录音
+  calls = fakeCloud({ ...mine, teacherOpenId: "ou_other" }, {}, ["王", "牛"]);
+  const sharedFinish = { startedAt: "2026-11-22T08:00:00Z", endedAt: "2026-11-22T08:12:00Z", parts: [{ n: 0, bytes: 3 }], audio: { sha256: "a".repeat(64), bytes: 3 } };
+  assert.deepEqual(parse(await post("/lessons/recA/finish", {}, sharedFinish)).body, { done: true, missing: [], ok: true });
+  assert.ok(!calls.some((c) => c.method === "PATCH"));
   // 云端已经在出报告：第一块就告诉 App 不用传了
   fakeCloud({ ...mine, stage: "transcribing" });
   assert.deepEqual(parse(await post("/lessons/recA/part-url", { n: "0", first: "1" })).body, { done: true });

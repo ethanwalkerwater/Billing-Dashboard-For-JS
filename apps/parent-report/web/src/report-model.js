@@ -1,5 +1,5 @@
 import { NORMAL_STATUS, parseCancellationRate } from "@jingshi/billing-core";
-import { composeBillingNote, formatIntegerAmount, leaveNote, reportBlockers } from "../../src/student-billing-batch-data.mjs";
+import { activeTeacherNamesOf, composeBillingNote, formatIntegerAmount, leaveNote, reportBlockers } from "../../src/student-billing-batch-data.mjs";
 
 const MONEY_PRECISION = 100;
 
@@ -258,9 +258,7 @@ export function buildConfirmedReport(report) {
     }
   }
 
-  next.activeTeacherNames = [...new Set(
-    next.courseLines.map((line) => line.teacher).filter(Boolean),
-  )].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  next.activeTeacherNames = activeTeacherNamesOf(next.courseLines.map((line) => line.teacher));
 
   next.courseLines = next.courseLines.map((line) => {
     const clean = { ...line };

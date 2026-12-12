@@ -1,13 +1,13 @@
 /**
  * income-api —— 教师薪资预警唯一的云函数。
  * 前端 `callFunction({ name: 'income-api', data: { action: 'sync', month } })`：
- * 用飞书「查询记录」接口按月过滤、只取 6 列拉课表（约 1500 行、3 页），按老师汇总当月课时费，写入 income_teacher_months。
+ * 用飞书「查询记录」接口按月过滤、只取 7 列拉课表（约 1500 行、3 页），按老师汇总当月课时费，写入 income_teacher_months。
  * 以前用 list 接口全量拉整张表（2026-10 已 9800+ 行、全部 30 多列，本地实测 150 秒），会越来越接近超时。
  * 基础薪水、单价、备注、系数由前端经 PostgREST + RLS 直接读写，不经过这里。
  */
 import cloudbase from "@cloudbase/node-sdk";
 
-import { SCHEDULE_FIELDS, aggregateSchedule, monthSearchFilter, parseScheduleRow } from "../../src/domain/income";
+import { SCHEDULE_FIELDS, aggregateSchedule, monthSearchFilter, parseScheduleRow, scheduleUnreadable } from "../../src/domain/income";
 import { FeishuClient } from "../../src/server/feishu/client";
 import { MONTHS_TABLE } from "../../src/shared/postgrest";
 import type { PostgrestLike } from "../../src/shared/postgrest";
@@ -66,7 +66,9 @@ async function syncMonth(month: string) {
     client.searchRecords({ appToken, tableId: requireEnv("FEISHU_SCHEDULE_TABLE_ID"), fieldNames: SCHEDULE_FIELDS, filter: monthSearchFilter(month) }),
     loadStudentNames(client, appToken),
   ]);
-  const teachers = aggregateSchedule(records.map((record) => parseScheduleRow(record.fields, studentNames)), month);
+  const rows = records.map((record) => parseScheduleRow(record.fields, studentNames));
+  if (scheduleUnreadable(records.map((record) => record.fields), rows)) throw new Error(`课表 ${records.length} 行一节课都没读出来，可能是字段改了；旧数据没动`);
+  const teachers = aggregateSchedule(rows, month);
   const syncedAt = new Date().toISOString();
 
   // 先删这个月的旧汇总再写：老师当月课全被删掉时，不该还留着上次的数字。
@@ -83,6 +85,7 @@ async function syncMonth(month: string) {
           lessons: item.lessons,
           hours: item.hours,
           students: item.students,
+          student_lessons: item.studentLessons,
           unit_price_auto: item.unitPriceAuto,
           synced_at: syncedAt,
         })),

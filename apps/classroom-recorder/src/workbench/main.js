@@ -4,7 +4,7 @@
  * 打开时一次拉齐（/wb/boot），课表快照过期了再同步一次；不加定时器。
  */
 import './styles.css';
-import { PKEYS, personaNote, STAGES } from '../server/workbench';
+import { PKEYS, personaNote, splitTeachers, STAGES } from '../server/workbench';
 
 const API = '/classroom-api';
 const TOKEN_KEY = 'classroom-admin-token';
@@ -80,10 +80,10 @@ const FTYPE = {select:'单选', text:'文本', date:'日期'};
 const STAGE = Object.fromEntries(STAGES.map(k => [k, '']));
 const SCALE = ['U','E','D','C','B','A','A*'];
 
-// 课的行见 src/server/workbench.ts encodeLessons：字符串都是字典下标，时间是分钟
+// 课的行见 src/server/workbench.ts encodeLessons：字符串都是字典下标，时间是分钟。t = 显示用的「张、李」，ts = 拆开的老师（合上的课在每位老师下都算）
 const toLes = (r, D) => {
   const at = r[1] * 60e3, end = at + r[2] * 60e3, type = D[r[7]] || '';
-  return {id:r[0], at, end, d:shIso(at).slice(0, 10), s:shIso(at).slice(11, 16), e:shIso(end).slice(11, 16), stu:r[3].map(i => D[i]), c:D[r[4]] || '课程', t:D[r[5]] || '', p:D[r[6]] || '', type,
+  return {id:r[0], at, end, d:shIso(at).slice(0, 10), s:shIso(at).slice(11, 16), e:shIso(end).slice(11, 16), stu:r[3].map(i => D[i]), c:D[r[4]] || '课程', t:D[r[5]] || '', ts:splitTeachers(D[r[5]] || ''), p:D[r[6]] || '', type,
     cancel:D[r[8]] || '', trial:!!r[9], q:r[10] || '', meet:!r[3].length || /会议/.test(type) || /会议|咨询|到访|对接会/.test(D[r[4]] || ''), exam:!D[r[5]] || /考试|模考|模测/.test(D[r[4]] || '')};
 };
 function addLessons(enc, students) {
@@ -264,7 +264,7 @@ function login() {
 
 /* ---------- 课表 ---------- */
 const curT = () => staff() ? st.ct : MEN();
-const schedXs = () => { const t = curT(); return LES.filter(x => x.d.startsWith(st.cm) && (t === '全部' ? !x.meet && !x.exam : x.t === t)); };
+const schedXs = () => { const t = curT(); return LES.filter(x => x.d.startsWith(st.cm) && (t === '全部' ? !x.meet && !x.exam : x.ts.includes(t))); };
 // 考试、模考和会议一样弱化成一行灰字，不算「没录」
 const stOf = x => x.meet || x.exam ? 'meet' : x.cancel ? 'cx' : !past(x) ? 'up' : hasRep(x) ? 'ok' : x.q === 'p' ? 'proc' : 'no';
 const ST_TXT = {ok:'有报告', no:'没录课', cx:'已取消', up:'还没上', proc:'整理中', meet:'会议'};
@@ -352,10 +352,10 @@ async function openLesson(id, back) {
     foot = `<div class="sheet-foot">${r.url ? `<a class="btn outline sm" href="${esc(r.url)}" target="_blank" rel="noopener">打开学情报告${ic('ext',14)}</a>` : ''}<button class="btn sm" data-copy="${x.id}">${ic('copy',14)}复制家长总结</button></div>`;
   }
   // 自己的课还没上，或者今天的课还没开始录：可以去飞书提取消或调课的审批
-  if (s !== 'meet' && !x.cancel && x.t === MEN() && (!past(x) || (x.d === TODAY && !x.q)))
+  if (s !== 'meet' && !x.cancel && x.ts.includes(MEN()) && (!past(x) || (x.d === TODAY && !x.q)))
     foot = `<div class="sheet-foot"><a class="btn outline sm" href="${FEISHU_CHANGE}" target="_blank" rel="noopener">取消或调课${ic('ext',14)}</a></div>`;
   const nav = seq.length ? `<div class="pager"><button class="btn ghost sm" ${prev ? `data-lid="${prev.id}" title="${md(prev.d)}"` : 'disabled'} aria-label="上一节">${ic('left',14)}</button><button class="btn ghost sm" ${next ? `data-lid="${next.id}" title="${md(next.d)}"` : 'disabled'} aria-label="下一节">${ic('chev',14)}</button></div>` : '';
-  const ho = sid && handoversOf(sid).find(h => h.c === x.c && h.to === x.t && (x === h.first || !past(x)));
+  const ho = sid && handoversOf(sid).find(h => h.c === x.c && x.ts.includes(h.to) && (x === h.first || !past(x)));
   if (ho) body = handoverBlk(sid, ho) + body;
   showSheet(`
   ${back ? `<button class="btn ghost xs" style="margin:16px 0 0 18px" data-day="${back}">${ic('left',14)}${md(back)} 全部课程</button>` : ''}
@@ -397,7 +397,7 @@ function cell(f, key, k = st.lm) {
 }
 const short = sub => sub.replace(/^(A-Level|Alevel|IG|AP) ?/, '');
 // 这个月有课的那几门（当月翻到本月时，排好还没上的也算）；老师只看自己上的课。筛选按科目：只显示符合条件的那几门
-const ownX = x => staff() || x.t === MEN();
+const ownX = x => staff() || x.ts.includes(MEN());
 function rowsOf(id) {
   const mf = markField();
   return linesOf(id).filter(l => lesOf(id, l.c).some(x => ownX(x) && (x.d.startsWith(st.lm) || (st.lm === NOW && !past(x))))).map(l => ({l, key:ck(id, l.c)})).filter(({l, key}) =>
@@ -656,7 +656,7 @@ function gradeMile(g) {
   return {d:g.d, c:g.sub, title:`${g.exam} ${g.score}`, text:[prev && `上次${prev.exam} ${prev.score}`, gap && gap.t !== '—' && `目标 ${tg.target}，${gap.t}`].filter(Boolean).join('，'), by:g.by, files:g.file ? [g.file] : [], grade:true};
 }
 function courseRep(id, l, k, d) {
-  const ek = `${id}|${l.c}|${k}`, mine_ = staff() || d.xs.some(x => x.t === MEN());
+  const ek = `${id}|${l.c}|${k}`, mine_ = staff() || d.xs.some(x => x.ts.includes(MEN()));
   const head = (desc, extra) => `<div class="card-h"><div class="grow"><h3>${esc(l.c)}</h3><p class="card-d">${esc(l.t)} · ${desc}</p></div>${extra}</div>`;
   const foot = FIELDS.length && staff() ? `<div class="card-f judge">${FIELDS.map(f => `<span class="sub2">${esc(f.name)}</span>${cell(f, ck(id, l.c), k)}`).join('')}</div>` : '';
   const cnt = `${d.n} 节${d.cx ? `，取消 ${d.cx}` : ''}`;
@@ -843,9 +843,10 @@ function handoversOf(id) {
   for (const l of linesOf(id)) {
     const xs = lesOf(id, l.c).filter(x => !x.cancel);
     for (let i = xs.length - 1; i > 0; i--) {
-      const to = xs[i].t, from = xs[i - 1].t;
-      if (to === from) continue;
-      const fresh = !xs.slice(0, i).some(y => y.t === to && y.at > xs[i].at - 60 * DAYMS);
+      // 合上的课：新加进来的那位才算换老师，原来的老师还在不算
+      const to = xs[i].ts.find(t => !xs[i - 1].ts.includes(t)), from = xs[i - 1].t;
+      if (!to) continue;
+      const fresh = !xs.slice(0, i).some(y => y.ts.includes(to) && y.at > xs[i].at - 60 * DAYMS);
       if (fresh && xs[i].at >= NOWMS - 30 * DAYMS && done[l.c]?.teacher !== to) out.push({c:l.c, from, to, first:xs[i], prev:xs.slice(0, i)});
       break;
     }

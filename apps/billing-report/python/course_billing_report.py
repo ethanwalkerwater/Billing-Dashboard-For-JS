@@ -97,6 +97,30 @@ def split_students(student_text: str) -> list[str]:
     return [part for part in parts if part]
 
 
+def split_teachers(teacher_text: Any) -> list[str]:
+    """课表「老师」是多选，导出 CSV 一格多个名字；去空、去重，保留课表顺序（同 billing-core splitTeachers）。"""
+    names = [clean_text(part) for part in re.split(r"[,，、]+", clean_text(teacher_text))]
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def split_amount(amount: float, count: int) -> list[float]:
+    """按分平分，零头依次给排在前面的老师，合计等于原金额：1000 分给三人 → 333.34、333.33、333.33。"""
+    # 和 JS Math.round 一样四舍五入（Python round 是银行家舍入）
+    cents = math.floor((amount or 0) * 100 + 0.5)
+    base = cents // count
+    return [(base + (1 if index < cents - base * count else 0)) / 100 for index in range(count)]
+
+
+def teacher_share(record: dict[str, Any], teacher: str, amount: float | None = None) -> float:
+    """一节课里这位老师的老师侧金额；单老师原样返回，不按分取整。"""
+    amount = record["amount"] if amount is None else amount
+    teachers = record.get("teachers") or []
+    if len(teachers) <= 1:
+        return amount
+    shares = split_amount(amount, len(teachers))
+    return _round_money(sum(share for name, share in zip(teachers, shares) if name == teacher)) or 0
+
+
 def parse_cancellation_rate(label: str) -> float | None:
     return CANCELLATION_RATES.get(clean_text(label))
 
@@ -140,7 +164,10 @@ def display_teacher_name(name: Any) -> str:
 
 def normalize_row(row: dict[str, Any], raw_row_number: int) -> dict[str, Any]:
     course_type = clean_text(row.get("课程类型"))
-    teacher = display_teacher_name(row.get("老师"))
+    # 先按原名去重再换显示名：两位离职老师合上仍算两份，平分人数不变
+    teachers = [display_teacher_name(name) for name in split_teachers(row.get("老师"))]
+    # 学生视角分组、显示用，按码点排序（同 JS 版 .sort()）；平分仍按 teachers 原顺序
+    teacher = "、".join(sorted(set(teachers)))
     student = clean_text(row.get("学生"))
     teaching_type = clean_text(row.get("授课类型"))
     cancellation = clean_text(row.get("临时取消"))
@@ -218,6 +245,7 @@ def normalize_row(row: dict[str, Any], raw_row_number: int) -> dict[str, Any]:
         "student": student,
         "studentList": split_students(student),
         "teacher": teacher,
+        "teachers": teachers,
         "courseType": course_type,
         "teachingType": teaching_type,
         "location": clean_text(row.get("上课地点")),
@@ -266,10 +294,11 @@ def aggregate_records(records: list[dict[str, Any]], view: str, month: str, enti
         subject_label = "学生"
         counterparty_label = "老师"
     else:
+        # 合上的课每位老师记 1 节、全时长，金额只记自己那份；复制一份，不改原记录
         matched = [
-            record
+            {**record, "amount": teacher_share(record, entity)}
             for record in records
-            if record["reportable"] and record["month"] == month and record["teacher"] == entity
+            if record["reportable"] and record["month"] == month and entity in record["teachers"]
         ]
         counterparty_field = "student"
         empty_counterparty = MISSING_STUDENT
@@ -375,7 +404,7 @@ def build_report_data(records: list[dict[str, Any]], source_path: Path) -> dict[
     default_month = current_month if current_month in months else (months[-1] if months else "")
 
     students = sorted({student for record in records for student in record["studentList"]})
-    teachers = sorted({record["teacher"] for record in records if record["teacher"]})
+    teachers = sorted({teacher for record in records for teacher in record["teachers"]})
     views: dict[str, dict[str, dict[str, dict[str, Any]]]] = {"student": {}, "teacher": {}}
     entity_options: dict[str, dict[str, list[dict[str, Any]]]] = {"student": {}, "teacher": {}}
 

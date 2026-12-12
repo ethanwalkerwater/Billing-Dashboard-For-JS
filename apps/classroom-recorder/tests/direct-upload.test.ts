@@ -9,11 +9,16 @@ import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common
 
 import * as L from "../src/server/logic";
 
-Object.assign(process.env, { CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api" });
-const { main, sha256 } = await import("../functions/classroom-api/index");
+Object.assign(process.env, { CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api",
+  FEISHU_APP_ID: "a", FEISHU_APP_SECRET: "s", SCHEDULE_APP_TOKEN: "schedule", SCHEDULE_TABLE_ID: "table" });
+const { main, sha256, feishu } = await import("../functions/classroom-api/index");
+// 飞书客户端第一次用时记下 fetch：先让它记下转发函数，之后各用例怎么换 globalThis.fetch 它都跟着走
+globalThis.fetch = ((input: string, init?: RequestInit) => globalThis.fetch(input, init)) as typeof fetch;
+feishu();
 
 type Call = { method: string; url: string; body?: string };
-function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: number | null; finishUpdates?: number; pending?: string[] } = {}) {
+/** teachers = 课表上这节课的老师（别的老师建了档时才回查） */
+function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: number | null; finishUpdates?: number; pending?: string[]; teachers?: string[] } = {}) {
   const calls: Call[] = [];
   globalThis.fetch = (async (input: string, init: RequestInit = {}) => {
     const url = String(input), method = init.method ?? "GET";
@@ -35,6 +40,8 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
     }
     if (url.includes("/object/upload/sign/classroom/")) return ok({ fullUrl: `https://storage/${url.split("/upload/sign/classroom/")[1]}?token=t` });
     if (method === "HEAD") return opts.size == null ? ok(null, 404) : new Response(null, { status: 200, headers: { "content-length": String(opts.size) } });
+    if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
+    if (url.includes("/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: opts.teachers ?? ["王"] } } } });
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   }) as typeof fetch;
   return calls;
@@ -91,6 +98,12 @@ test("签名直传：只给自己的课签，对象名由服务端定；已经�
   calls = fakeCloud({ ...mine, device: "dev2" });
   assert.equal(parse(await call("/lessons/recA/upload-url", { kind: "final" })).status, 409);
   assert.ok(!calls.some((c) => c.url.includes("/upload/sign/")));
+  // 合上的课（课表上也有我）、另一位老师先开始录了：一节课只要一份，告诉 App 不用传，不签、不占设备
+  for (const teachers of [["王", "牛"], ["牛"]]) {
+    calls = fakeCloud({ ...mine, teacherOpenId: "ou_other", device: "dev9" }, { teachers });
+    assert.deepEqual(parse(await call("/lessons/recA/upload-url", { kind: "final" })).body, { done: true, missing: [], ok: true });
+    assert.ok(!calls.some((c) => c.url.includes("/upload/sign/") || c.method === "PATCH"));
+  }
 
   // 随时录制没有计划下课时间，不收 early；kind 乱填不收
   fakeCloud({ ...mine, _id: "adhoc-0123456789abcdef", kind: "adhoc" });

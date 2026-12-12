@@ -4,7 +4,7 @@
 
 核心口径：
 1) 仅统计指定月份（YYYY-MM）的反馈与课表；
-2) 老师总课时 = 当月该老师所有非取消课程的课程时长之和；
+2) 老师总课时 = 当月该老师所有非取消课程的课程时长之和（课表「老师」一格多位老师时，每位各记全部时长）；
 3) 反馈影响权重 = 学员当月在该老师名下课时 / 老师当月总课时；
 4) 支持按填写人身份筛选（学生 / 家长/监护人 / 全部）；
 5) 支持老师名、学员名映射修正，便于持续清洗数据。
@@ -291,6 +291,8 @@ WHITESPACE_RE = re.compile(r"\s+")
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
 TEXT_SPLIT_RE = re.compile(r"\s*\|\|\s*|\s*\|\s*")
+# 课表「老师」是多选，导出的 CSV 一格多个名字；老师名本身不含这几个字符
+TEACHER_SPLIT_RE = re.compile(r"[,，、]+")
 # 用于把“文本型选项”归一化后匹配评分（去掉空白与常见标点、大小写无关），
 # 让问卷里的文字答案能稳健对应到分值，避免标点/空格写法差异导致匹配失败。
 CHOICE_PUNCT_RE = re.compile(r"[\s，,。.、；;：:！!？?・·\-—–_（）()【】\[\]\"'“”‘’]+")
@@ -644,6 +646,16 @@ def normalize_teacher(name: str, teacher_map: Dict[str, str]) -> str:
     return teacher_map.get(text, text)
 
 
+def read_teachers(cell: str, teacher_map: Dict[str, str]) -> List[str]:
+    """课表「老师」单元格拆成老师名：逐个规范化、套别名后去空去重，保留课表里的顺序。"""
+    teachers: List[str] = []
+    for raw in TEACHER_SPLIT_RE.split(cell or ""):
+        teacher = normalize_teacher(raw, teacher_map)
+        if teacher and teacher not in teachers:
+            teachers.append(teacher)
+    return teachers
+
+
 def normalize_student(name: str, student_map: Dict[str, str]) -> str:
     text = normalize_text(name)
     text = TRAILING_STUDENT_CODE_RE.sub("", text)
@@ -852,9 +864,9 @@ def read_schedule(
                 stats["cancel_value_counter"][cancel_value] += 1
                 continue
 
-            teacher = normalize_teacher(row.get("老师", ""), teacher_map)
+            teachers = read_teachers(row.get("老师", ""), teacher_map)
             student = normalize_student(row.get("学生", ""), student_map)
-            if not teacher or not student:
+            if not teachers or not student:
                 stats["schedule_rows_missing_teacher_or_student"] += 1
                 continue
 
@@ -872,8 +884,10 @@ def read_schedule(
                 stats["schedule_rows_filtered_over_max_duration"] += 1
                 continue
 
-            teacher_total_hours[teacher] += duration
-            teacher_student_hours[(teacher, student)] += duration
+            # 合上的课每位老师各记全部课时；学生这节课只记一次
+            for teacher in teachers:
+                teacher_total_hours[teacher] += duration
+                teacher_student_hours[(teacher, student)] += duration
             student_total_hours[student] += duration
 
     raise_for_invalid_dates(
@@ -1174,6 +1188,41 @@ def filter_excluded_teachers(
         },
         "raw_feedback_records": [
             r for r in raw_feedback_records if r["teacher"] not in excluded_teachers
+        ],
+    }
+
+
+def filter_excluded_students(
+    records: List[FeedbackRecord],
+    teacher_total_hours: Dict[str, float],
+    teacher_student_hours: Dict[Tuple[str, str], float],
+    raw_feedback_records: List[Dict[str, object]],
+    excluded_students: set,
+) -> Dict[str, object]:
+    """不统计的学生：课时、覆盖率、加权都不算他们（工作台「不统计的学生」名单）。"""
+    if not excluded_students:
+        return {
+            "records": records,
+            "teacher_total_hours": teacher_total_hours,
+            "teacher_student_hours": teacher_student_hours,
+            "raw_feedback_records": raw_feedback_records,
+        }
+
+    kept_hours = {
+        (teacher, student): hours
+        for (teacher, student), hours in teacher_student_hours.items()
+        if student not in excluded_students
+    }
+    rebuilt_total: Dict[str, float] = defaultdict(float)
+    for (teacher, _student), hours in kept_hours.items():
+        rebuilt_total[teacher] += hours
+
+    return {
+        "records": [r for r in records if r.student not in excluded_students],
+        "teacher_total_hours": dict(rebuilt_total),
+        "teacher_student_hours": kept_hours,
+        "raw_feedback_records": [
+            r for r in raw_feedback_records if r.get("student") not in excluded_students
         ],
     }
 
@@ -2816,6 +2865,7 @@ def generate_monthly_feedback_report(
     identities: str = "学生,家长/监护人",
     combine_mode: str = "merge_by_student",
     exclude_teachers_raw: str = "",
+    exclude_students_raw: str = "",
     feedback_month_offset: int = 1,
     feedback_start_date: str = "",
     feedback_end_date: str = "",
@@ -2845,6 +2895,7 @@ def generate_monthly_feedback_report(
     name_map = load_name_map(name_map_csv)
     identity_filter = parse_identity_filter(identities)
     excluded_teachers = parse_name_set(exclude_teachers_raw)
+    excluded_students = parse_name_set(exclude_students_raw)
     course_type_keywords = exclude_course_type_keywords or [
         "请假",
         "假期",
@@ -2926,11 +2977,20 @@ def generate_monthly_feedback_report(
         raw_feedback_records=raw_feedback_records,
         excluded_teachers=excluded_teachers,
     )
+    filtered_inputs = filter_excluded_students(
+        records=filtered_inputs["records"],
+        teacher_total_hours=filtered_inputs["teacher_total_hours"],
+        teacher_student_hours=filtered_inputs["teacher_student_hours"],
+        raw_feedback_records=filtered_inputs["raw_feedback_records"],
+        excluded_students={
+            normalize_student(name, name_map["student"]) for name in excluded_students
+        },
+    )
     feedback_records = filtered_inputs["records"]
     teacher_total_hours = filtered_inputs["teacher_total_hours"]
     teacher_student_hours = filtered_inputs["teacher_student_hours"]
     raw_feedback_records = filtered_inputs["raw_feedback_records"]
-    if excluded_teachers:
+    if excluded_teachers or excluded_students:
         schedule_stats["teacher_count_in_month"] = len(teacher_total_hours)
         schedule_stats["student_count_in_month"] = len(
             {student for (_, student), hours in teacher_student_hours.items() if hours > 0}
@@ -3092,6 +3152,7 @@ def generate_monthly_feedback_report(
         "combine_mode": combine_mode,
         "dedupe_keep": dedupe_keep,
         "exclude_teachers": sorted(excluded_teachers),
+        "exclude_students": sorted(excluded_students),
         "feedback_month_offset": feedback_month_offset,
         "feedback_start_date": feedback_start_date,
         "feedback_end_date": feedback_end_date,

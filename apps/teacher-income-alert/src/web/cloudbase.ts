@@ -8,6 +8,8 @@ if (!envId) throw new Error("缺少 VITE_CLOUDBASE_ENV_ID");
 // 同步课表要全量拉 8700 行，约 70 秒；SDK 默认 15 秒超时不够。
 export const app = cloudbase.init({ env: envId, region: import.meta.env.VITE_CLOUDBASE_REGION, timeout: 240_000 });
 export const auth = app.auth;
+// 本地联调用自定义登录 ticket（docs/口径/cloudbase.md「本地联调飞书登录的应用」）
+if (import.meta.env.DEV) (window as unknown as { __tcb: unknown }).__tcb = app;
 
 // rdb() 不传 schema 会把环境 ID 当 schema 报 "Invalid schema"，必须显式 public。RLS 决定这个会话能看到什么。
 export const db = (app as unknown as { rdb: (options?: { schema?: string }) => PostgrestLike }).rdb({ schema: "public" });

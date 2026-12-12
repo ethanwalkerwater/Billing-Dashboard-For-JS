@@ -30,6 +30,8 @@ export interface TeacherMonthRow {
   lessons: number;
   hours: number;
   students: string[];
+  /** 学员ID → {name, code, lessons}；202611260001 迁移之前同步的月份是 {} */
+  student_lessons?: Record<string, { name: string; code: string; lessons: number }> | null;
   unit_price_auto: number | null;
   synced_at: string;
 }

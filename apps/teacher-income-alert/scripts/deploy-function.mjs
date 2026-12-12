@@ -1,10 +1,10 @@
 /**
  * 部署 income-api：把不含密钥的 cloudbaserc.json 和本地 server.env 合成 cloudbaserc.local.json（已 gitignore）再部署。
  */
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deployFunction } from "../../../scripts/cloudbase-deploy-function.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envFile = resolve(root, "server.env");
@@ -36,4 +36,4 @@ const config = JSON.parse(readFileSync(resolve(root, "cloudbaserc.json"), "utf8"
 config.functions = config.functions.map((fn) => ({ ...fn, envVariables }));
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 
-execFileSync("tcb", ["fn", "deploy", "income-api", "--force", "--config-file", generated], { cwd: root, stdio: "inherit" });
+deployFunction({ root, name: "income-api", configFile: generated });
