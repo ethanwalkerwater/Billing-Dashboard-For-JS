@@ -5,10 +5,10 @@
  * cloudbaserc.json 和本地 server.env 合成一份 cloudbaserc.local.json（已 gitignore）再部署。
  * 飞书 App Secret 和 PUBLIC_TOKEN_PEPPER 因此永远不会进 Git。
  */
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deployFunction } from "../../../scripts/cloudbase-deploy-function.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envFile = resolve(root, "server.env");
@@ -72,5 +72,5 @@ delete config.framework;
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 
 for (const name of process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["feedback-api", "feedback-score"]) {
-  execFileSync("tcb", ["fn", "deploy", name, "--force", "--config-file", generated], { cwd: root, stdio: "inherit" });
+  deployFunction({ root, name: name, configFile: generated });
 }

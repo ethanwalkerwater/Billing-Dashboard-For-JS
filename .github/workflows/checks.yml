@@ -1,0 +1,39 @@
+name: checks
+
+# 每次 PR 和推 main：铁律检查（.github/lint/check_rules.sh）+ 密钥检查（只扫新增的行）。
+# secret_guard.py 是批阅系统 share-skills 的副本，升级时整文件替换；确属假数据的行加注释 `secret-guard: allow`。
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 铁律检查
+        run: bash .github/lint/check_rules.sh
+      - name: 密钥检查
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            exec python3 .github/secret-guard/secret_guard.py scan --all --verbose
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            RANGE="origin/${{ github.base_ref }}...HEAD"
+          elif [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+            RANGE="${{ github.event.before }}...${{ github.sha }}"
+          else
+            exit 0
+          fi
+          python3 .github/secret-guard/secret_guard.py scan --range "$RANGE" --verbose

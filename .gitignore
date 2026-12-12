@@ -10,10 +10,34 @@ node_modules/
 __pycache__/
 *.pyc
 .DS_Store
-.claude/
+.claude/*
+!.claude/skills/
+!.claude/agents/
+!.claude/hooks/
+!.claude/settings.json
+.worktrees/
+
+# inbox、任务进度、评审记录、设计稿 Demo 只留本机：里面有老师名字、收入和学生信息（docs/口径/开发流程.md）
+.team/
+qa/runs/
+
+# 各 AI 工具的本机配置和缓存
+.agents/
+skills-lock.json
+.codex/
+
+.cursor/
+.omo/
+.superpowers/
+.context/
 .codegraph/
-h1.png
-h2.png
+.impeccable/
+docs/.impeccable/
+
+# 根目录不放导出文件（课表导出放 data/local/）
+/tbl*.ndjson
+/tbl*.manifest.json
+/*.png
 
 # 本地真实输入（含学生、反馈和薪资数据，不入库）
 data/local/
@@ -37,3 +61,4 @@ apps/teacher-income-report/web/assets/vendor/
 .vercel
 .gstack/
 .playwright-mcp/
+.github/hooks/
