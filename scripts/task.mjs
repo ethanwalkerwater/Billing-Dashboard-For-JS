@@ -73,6 +73,9 @@ function newTask(main, name, install) {
   git(["fetch", "--quiet", "origin", "main"], main);
   git(["worktree", "add", "--quiet", "-b", branch, path, "origin/main"], main);
   const linked = linkInto(main, path);
+  // 链接必须被 .gitignore 忽略，否则 git add -A 会把它们提交上去（12-12 出过一次）
+  const stray = git(["status", "--porcelain"], path);
+  if (stray) fail(`工作区建好后有不该出现的改动（链接没被 .gitignore 忽略？），先修 .gitignore：\n${stray}`);
   console.log(`✓ 工作区 ${path}（分支 ${branch}，基于最新 origin/main）`);
   console.log(`  链接了：${linked.join("、") || "无"}`);
   if (install) {

@@ -5,6 +5,11 @@ node_modules/
 .env
 .env.*
 !.env.example
+# 各模块的密钥（工作区里是指向主目录的链接，根目录统一忽略）
+*.env
+!*.env.example
+cloudbaserc*.local.json
+tcb_custom_login*.json
 .venv/
 .runtime/
 __pycache__/
@@ -17,8 +22,9 @@ __pycache__/
 !.claude/settings.json
 .worktrees/
 
+# 不带结尾 /：工作区里这几个是指向主目录的链接（npm run task），带 / 只忽略目录、链接会被提交
 # inbox、任务进度、评审记录、设计稿 Demo 只留本机：里面有老师名字、收入和学生信息（docs/口径/开发流程.md）
-.team/
+.team
 qa/runs/
 
 # 各 AI 工具的本机配置和缓存
@@ -40,10 +46,10 @@ docs/.impeccable/
 /*.png
 
 # 本地真实输入（含学生、反馈和薪资数据，不入库）
-data/local/
+/data/local
 
 # 产物 / 生成物
-outputs/
+outputs
 apps/billing-report/dist/
 apps/teacher-income-report/dist/
 apps/parent-report/dist/
