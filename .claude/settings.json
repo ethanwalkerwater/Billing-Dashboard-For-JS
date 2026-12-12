@@ -12,5 +12,8 @@
         ]
       }
     ]
+  },
+  "env": {
+    "IMPECCABLE_HOOK_DISABLED": "1"
   }
 }
