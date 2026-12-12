@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { renderFacultyByRole } from "./render-faculty.mjs";
+import { discountText, reportBlockers, roundYuan } from "./student-billing-batch-data.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "../../..");
@@ -16,7 +17,7 @@ const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
 }[char]));
 
 function formatMoney(value) {
-  const integerValue = Math.floor(Number(value || 0));
+  const integerValue = roundYuan(value);
   return `¥${integerValue.toLocaleString("zh-CN", { maximumFractionDigits: 0 })}`;
 }
 
@@ -24,26 +25,41 @@ function formatNumber(value) {
   return Number(value || 0).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
 }
 
-function discountLabel(line) {
-  if (line.isLeave && line.billingNote && line.billingNote !== "—") return line.billingNote;
-  if (line.discountReason) return line.discountReason;
-  if (line.discountRate && line.discountRate !== 100) return `${line.discountRate / 10} 折`;
-  return "—";
+function billingDescription(line) {
+  const special = (line.isLeave || line.promoLabel) && line.billingNote && line.billingNote !== "—";
+  const label = special ? line.billingNote : line.discountRate != null && line.discountRate !== 100
+    ? (line.discountRate === 0 ? "免收课时费" : discountText(line.discountRate))
+    : "—";
+  const reasonText = line.discountReason || "";
+  if (label === "—") return esc(reasonText || label);
+  const normalizedReason = reasonText.replace(/\s+/g, "").replace(
+    /^([一二三四五六七八九])折$/u,
+    (_, digit) => `${"一二三四五六七八九".indexOf(digit) + 1}折`,
+  );
+  const labelParts = label.split(" · ").map((part) => part.replace(/\s+/g, ""));
+  const reason = normalizedReason && !labelParts.includes(normalizedReason)
+    ? `<span class="bill-note">${esc(line.discountReason)}</span>`
+    : "";
+  return esc(label) + reason;
+}
+
+function rowClass(line) {
+  const classes = [line.isLeave && "is-leave", line.promoLabel && "is-promo"].filter(Boolean);
+  return classes.length ? ` class="${classes.join(" ")}"` : "";
 }
 
 function renderCourseRows(report) {
   return report.courseLines.map((line) => `
-    <tr${line.isLeave ? ` class="is-leave"` : ""}>
+    <tr${rowClass(line)}>
       <td>
         <strong>${esc(line.courseType)}</strong>
         ${report.months?.length > 1 && line.month ? `<span>${esc(line.month)}</span>` : ""}
         ${[line.teacher, line.teachingType].some(Boolean) ? `<span>${[line.teacher, line.teachingType].filter(Boolean).map(esc).join(" / ")}</span>` : ""}
-        ${line.discountReason ? `<span class="bill-note">${esc(line.discountReason)}</span>` : ""}
       </td>
       <td>${line.duration == null ? "—" : `${formatNumber(line.duration)}h`}</td>
-      <td>${["缺失", "—"].includes(line.unitPriceLabel) ? esc(line.unitPriceLabel) : `¥${esc(line.unitPriceLabel)}`}</td>
-      <td>${formatMoney(line.grossAmount)}</td>
-      <td>${esc(discountLabel(line))}</td>
+      <td>${!line.unitPriceLabel || line.unitPriceLabel === "缺失" || line.unitPriceLabel === "—" ? "—" : `¥${esc(line.unitPriceLabel)}`}</td>
+      <td>${line.grossUnverified ? "—" : formatMoney(line.grossAmount)}</td>
+      <td>${billingDescription(line)}</td>
       <td>${formatMoney(line.payableAmount)}</td>
     </tr>
   `).join("");
@@ -54,21 +70,20 @@ function renderTotalRow(report) {
   if (!prepay?.enabled || prepay.balanceBefore == null) {
     return `
       <div class="total-row">
-        <p>折扣与临时请假已按规则计入应付课时费。</p>
         <div>
-          <span class="section-label">Total Payable</span>
+          <span class="section-label">本期应付合计</span>
           <strong>${formatMoney(report.totals.payableAmount)}</strong>
         </div>
       </div>`;
   }
-  // 报告金额统一向下取整显示；剩余用取整后的两数相减，保证三行金额能对上
-  const balance = Math.floor(Number(prepay.balanceBefore));
-  const fee = Math.floor(Number(report.totals.payableAmount || 0));
+  // 报告金额统一四舍五入到元；剩余用取整后的两数相减，保证三行金额能对上
+  const balance = roundYuan(prepay.balanceBefore);
+  const fee = roundYuan(report.totals.payableAmount);
   const remaining = balance - fee;
   const owed = remaining < 0;
   return `
     <div class="total-row prepay-total">
-      <p>${owed ? "预付余额不足以抵扣本期课时费，<br />差额需补缴。" : "本期课时费已从预付余额中扣除，"}<br />折扣与临时请假已按规则计入本期费用。</p>
+      ${owed ? "<p>预付余额抵扣后，需补缴以下差额。</p>" : ""}
       <dl class="prepay-summary">
         <div><dt>预付余额（扣费前）</dt><dd>${formatMoney(balance)}</dd></div>
         <div><dt>本期课时费</dt><dd>− ${formatMoney(fee)}</dd></div>
@@ -90,11 +105,12 @@ function renderCalendar(calendar) {
             <div class="day-num">${esc(cell.day)}</div>
             <div class="day-lessons">
               ${(cell.lessons || []).map((lesson) => `
-                <div class="lesson-pill ${lesson.isLeave ? "leave" : ""}">
+                <div class="lesson-pill ${lesson.isLeave ? "leave" : ""}${lesson.isPromo ? " promo" : ""}">
                   <span>${esc(lesson.startTime)}-${esc(lesson.endTime)}</span>
                   <b>${esc(lesson.courseType)}</b>
                   <em>${esc(lesson.teacher)} · ${formatNumber(lesson.duration)}h</em>
                   ${lesson.isLeave ? `<mark>${esc(lesson.leaveLabel)}</mark>` : ""}
+                  ${lesson.isPromo ? `<mark class="promo">${esc(lesson.promoText || lesson.promoLabel)}</mark>` : ""}
                 </div>
               `).join("")}
             </div>
@@ -128,6 +144,13 @@ function embeddedCjkFontCss(source, format = "truetype") {
 }
 
 export function renderStudentBillingReportHtml(report, teachers, options = {}) {
+  // 家长永远看不到未配置的取消 / 优惠、说明和金额对不上的行：网页上已报错拦住，这里再兜一次 API / 命令行入口
+  const blockers = reportBlockers(report);
+  if (blockers.length) {
+    const error = new Error(`${report.studentName}：${blockers.map((item) => `${item.row ? `第 ${item.row} 行：` : ""}${item.message}`).join("；")}`);
+    error.statusCode = 422;
+    throw error;
+  }
   const facultySections = renderFacultyByRole(
     teachers,
     report.activeTeacherNames,
@@ -136,6 +159,7 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
 
   const calendars = report.calendars || [{ ...report.calendar, monthLabel: report.monthLabel }];
   const sectionCount = calendars.length + 3;
+  const displayedLineTotal = report.courseLines.reduce((total, line) => total + roundYuan(line.payableAmount), 0);
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -158,6 +182,7 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
       --champagne-soft: #f7efe4;
       --platinum: #f5f6f8;
       --leave: #a4523f;
+      --promo: #1f5fbf;
       --radius: 10px;
       --report-serif: "Noto Serif SC", "Noto Serif CJK SC", "Songti SC", "STSong", SimSun, Georgia, "Times New Roman", serif;
     }
@@ -244,6 +269,9 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
     td strong { display: block; font-size: 15px; }
     td span { display: block; color: var(--muted); font-size: 12px; }
     tr.is-leave { background: var(--champagne-soft); }
+    tr.is-promo td:first-child { box-shadow: inset 3px 0 0 var(--promo); }
+    tr.is-promo td:nth-child(5) { color: var(--promo); font-weight: 700; }
+    .billing-notes { margin: 14px 0 0; color: var(--muted); font-size: 12px; }
     .bill-note { margin-top: 5px; color: var(--leave); }
     .total-row { margin-top: 24px; padding-top: 18px; border-top: 2px solid var(--ink); }
     .total-row p { margin: 0 0 14px; color: var(--muted); font-size: 12px; }
@@ -252,6 +280,7 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
     .prepay-total { display: flex; justify-content: space-between; align-items: flex-end; gap: 40px; }
     .prepay-total p { margin: 0; line-height: 1.8; }
     .prepay-summary { flex: 0 0 360px; margin: 0; }
+    .prepay-summary:only-child { margin-left: auto; }
     .prepay-summary div { display: flex; justify-content: space-between; align-items: baseline; gap: 24px; padding: 7px 0; }
     .prepay-summary dt { color: var(--muted); font-size: 13px; }
     .prepay-summary dd { margin: 0; font-size: 17px; font-variant-numeric: tabular-nums; }
@@ -281,6 +310,7 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
       overflow: hidden;
     }
     .lesson-pill.leave { border-left-color: var(--leave); background: var(--champagne-soft); }
+    .lesson-pill.promo { border-left: 2px dashed var(--promo); }
     .lesson-pill span, .lesson-pill b, .lesson-pill em { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .lesson-pill span { color: var(--indigo-deep); font-weight: 700; }
     .lesson-pill b { margin-top: 1px; }
@@ -296,14 +326,14 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
       color: var(--leave);
       font-size: 8px;
       font-weight: 700;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      white-space: normal;
     }
+    mark.promo { background: rgba(31,95,191,.1); color: var(--promo); }
     .legend { display: flex; gap: 18px; margin-top: 22px; color: var(--muted); font-size: 12px; }
     .legend span { display: inline-flex; align-items: center; gap: 6px; }
     .legend i { width: 10px; height: 10px; border-radius: 50%; background: var(--indigo); }
     .legend .leave i { background: var(--leave); }
+    .legend .promo i { border-radius: 2px; background: var(--promo); }
     .faculty-section { margin-top: 22px; }
     .faculty-section:first-of-type { margin-top: 0; }
     .faculty-section h3 { margin: 0 0 14px; font-family: var(--report-serif); font-size: 22px; font-weight: 600; }
@@ -361,6 +391,7 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
           <div class="cover-footer-date">${esc(report.monthEnglish)}</div>
         </div>
         <div class="cover-footer-amount">
+          <span class="section-label">本期课时费</span>
           <strong>${formatMoney(report.totals.payableAmount)}</strong>
         </div>
       </div>
@@ -380,13 +411,15 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
             <th>课程</th>
             <th>课时</th>
             <th>课时单价</th>
-            <th>课时费</th>
-            <th>折扣</th>
+            <th>原课时费</th>
+            <th>计费说明</th>
             <th>应付课时费</th>
           </tr>
         </thead>
         <tbody>${renderCourseRows(report)}</tbody>
       </table>
+      ${report.courseLines.some((line) => line.isLeave && line.payableAmount > 0) ? '<p class="billing-notes">临时请假时，老师已为本节课预留授课时间，因此会按请假时间收取部分课时费。</p>' : ""}
+      ${displayedLineTotal !== roundYuan(report.totals.payableAmount) ? '<p class="billing-notes">明细金额四舍五入到元，应付合计按取整前的金额加总后计算。</p>' : ""}
       ${renderTotalRow(report)}
     </section>
 
@@ -402,7 +435,8 @@ export function renderStudentBillingReportHtml(report, teachers, options = {}) {
       ${renderCalendar(calendar)}
       <div class="legend">
         <span><i></i>正常课程</span>
-        <span class="leave"><i></i>请假 / 临时取消课程</span>
+        ${calendar.cells.some((cell) => cell.lessons?.some((lesson) => lesson.isLeave)) ? '<span class="leave"><i></i>临时请假、病假或取消</span>' : ""}
+        ${calendar.cells.some((cell) => cell.lessons?.some((lesson) => lesson.isPromo)) ? '<span class="promo"><i></i>试听、赠课、模拟考试</span>' : ""}
       </div>
     </section>
     `).join("")}
@@ -434,7 +468,7 @@ ${facultySections}
           <div>${esc(report.monthLabel)}</div>
           <div>课时费明细</div>
         </div>
-        <div class="closing-footer-amount">${formatMoney(report.totals.payableAmount)}</div>
+        <div class="closing-footer-amount"><span class="section-label">本期课时费</span>${formatMoney(report.totals.payableAmount)}</div>
       </div>
     </section>
   </main>
