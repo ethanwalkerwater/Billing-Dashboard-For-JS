@@ -32,14 +32,14 @@ import {
 import { renderStudentBillingReportHtml } from "../src/render-student-billing-report.mjs";
 
 const scheduleCsv = `学生,课程类型,老师,上课时间,下课时间,课程单价,授课类型,课程时长,课程总价格,临时取消
-Ivy-2488,Alevel数学,应雁心,2026/06/03 10:00,2026/06/03 12:00,1000,1v1,2,2000,
-Ivy-2488,,,2026/06/17 00:00,2026/06/18 00:00,,,24,0,`;
+Ada-2488,Alevel数学,应雁心,2026/06/03 10:00,2026/06/03 12:00,1000,1v1,2,2000,
+Ada-2488,,,2026/06/17 00:00,2026/06/18 00:00,,,24,0,`;
 
 const billingCsv = `学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行
-Ivy-2488,2026-06,应雁心,Alevel数学,1v1,正常上课,2,0,1000,100,,2000,2000,2`;
+Ada-2488,2026-06,应雁心,Alevel数学,1v1,正常上课,2,0,1000,100,,2000,2000,2`;
 
 const cancelledBillingCsv = `学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行
-Ivy-2488,2026-06,应雁心,Alevel数学,1v1,0h-70%,2,2,1000,70,,2000,1400,2`;
+Ada-2488,2026-06,应雁心,Alevel数学,1v1,0h-70%,2,2,1000,70,,2000,1400,2`;
 
 function fixtureReport() {
   const rows = parseCompleteBillingCsv(billingCsv);
@@ -91,7 +91,7 @@ test("student-month schedule lookup excludes non-reportable blank placeholders",
 test("batch validation identifies each invalid student, month, row, and reason", () => {
   const valid = fixtureReport();
   const missingTeacher = structuredClone(valid);
-  missingTeacher.studentName = "李雨桐";
+  missingTeacher.studentName = "陆小雪";
   missingTeacher.monthLabel = "2026年6月";
   missingTeacher.courseLines[0].teacher = "";
 
@@ -105,7 +105,7 @@ test("batch validation identifies each invalid student, month, row, and reason",
   assert.deepEqual(
     invalid.map(({ index, studentName, monthLabel }) => ({ index, studentName, monthLabel })),
     [
-      { index: 1, studentName: "李雨桐", monthLabel: "2026年6月" },
+      { index: 1, studentName: "陆小雪", monthLabel: "2026年6月" },
       { index: 2, studentName: "王小明", monthLabel: "2026年7月" },
     ],
   );

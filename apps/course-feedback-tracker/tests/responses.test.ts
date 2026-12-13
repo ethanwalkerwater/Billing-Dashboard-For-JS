@@ -14,7 +14,7 @@ function task(overrides: Partial<StoredFeedbackTask> = {}): StoredFeedbackTask {
     courseMonth: "2026-08",
     collectionMonth: "2026-09",
     studentRecordId: "student-1",
-    studentName: "姚凯榕",
+    studentName: "方小舟",
     teacherSourceName: "应雁心",
     teacherCanonicalName: "应雁心",
     courseNames: ["IG数学"],
@@ -33,7 +33,7 @@ function response(overrides: Partial<FeedbackResponseRecord> = {}): FeedbackResp
   return {
     recordId: "rec-1",
     taskId: null,
-    studentNames: ["姚凯榕"],
+    studentNames: ["方小舟"],
     teacherNames: ["应雁心"],
     identity: ["学生本人"],
     submittedAt: "2026-09-03T02:00:00.000Z",
@@ -51,7 +51,7 @@ describe("response matching by name", () => {
     const outcomes = matchResponsesToTasks({
       responses: [
         response({ recordId: "rec-exact" }),
-        response({ recordId: "rec-spacing", studentNames: ["姚 凯榕"], teacherNames: ["应雁心 "] }),
+        response({ recordId: "rec-spacing", studentNames: ["方 小舟"], teacherNames: ["应雁心 "] }),
         response({ recordId: "rec-with-stale-id", taskId: "ft_something_else" }),
       ],
       tasks: [task()],
@@ -78,18 +78,18 @@ describe("response matching by name", () => {
 
   it("reports an unmatched name with the raw text so staff can bind it manually", () => {
     const outcomes = matchResponsesToTasks({
-      responses: [response({ recordId: "rec-unknown", studentNames: ["Arwen姚若澜"] })],
+      responses: [response({ recordId: "rec-unknown", studentNames: ["Elara苏小荷"] })],
       tasks: [task()],
     });
     assert.equal(outcomes[0].syncStatus, "unlinked");
-    assert.equal(outcomes[0].studentName, "Arwen姚若澜");
+    assert.equal(outcomes[0].studentName, "Elara苏小荷");
     assert.equal(outcomes[0].teacherName, "应雁心");
     assert.equal(outcomes[0].taskId, null);
   });
 
   it("honours a manual binding over name matching and keeps it across re-runs", () => {
     const outcomes = matchResponsesToTasks({
-      responses: [response({ recordId: "rec-manual", studentNames: ["顾子言"] })],
+      responses: [response({ recordId: "rec-manual", studentNames: ["江小鱼"] })],
       tasks: [task()],
       manualBindings: [{ responseRecordId: "rec-manual", taskId: "ft_202608_aaa" }],
     });
@@ -174,8 +174,8 @@ describe("response matching by name", () => {
     } as unknown as FeedbackTaskRepository;
     const at = Date.parse("2026-10-20T02:00:00.000Z");
     const records = [
-      { record_id: "rec-sept", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: at } },
-      { record_id: "rec-oct", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: at, 反馈课程月份: "2026-10" } },
+      { record_id: "rec-sept", fields: { 学生姓名: "方小舟", 老师姓名: "应雁心", 提交时间: at } },
+      { record_id: "rec-oct", fields: { 学生姓名: "方小舟", 老师姓名: "应雁心", 提交时间: at, 反馈课程月份: "2026-10" } },
     ];
     const result = await reconcileResponses({ client: {} as never, config: {} as never, repository, collectionMonth: "2026-11", records });
     // 9 月那份不进 10 月课程这一轮，也不会把 10 月那份挤成「重复」
@@ -217,7 +217,7 @@ describe("responses deleted in Feishu", () => {
     const at = Date.parse("2026-10-01T06:00:00.000Z");
     const client = {
       listAllRecords: async () => [
-        { record_id: "rec-live", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: at } },
+        { record_id: "rec-live", fields: { 学生姓名: "方小舟", 老师姓名: "应雁心", 提交时间: at } },
         { record_id: "rec-blank", fields: { 提交时间: at } },
       ],
     } as never;
@@ -244,7 +244,7 @@ describe("answers moved to another round in Feishu", () => {
       applyResponseOutcomes: async () => {},
       saveSnapshot: async () => {},
     } as unknown as FeedbackTaskRepository;
-    const records = [{ record_id: "rec-moved", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: Date.parse("2026-12-06T07:58:31Z"), 反馈课程月份: "2026-11" } }];
+    const records = [{ record_id: "rec-moved", fields: { 学生姓名: "方小舟", 老师姓名: "应雁心", 提交时间: Date.parse("2026-12-06T07:58:31Z"), 反馈课程月份: "2026-11" } }];
     await reconcileResponses({ client: {} as never, config: {} as never, repository, collectionMonth: "2027-01", records });
     assert.deepEqual(calls.deleted, []);
     assert.equal(calls.slots.length, 1);
@@ -264,7 +264,7 @@ describe("answers moved to another round in Feishu", () => {
       applyResponseOutcomes: async () => {},
       saveSnapshot: async () => {},
     } as unknown as FeedbackTaskRepository;
-    const records = [{ record_id: "rec-moved", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: Date.parse("2026-12-06T07:58:31Z"), 反馈课程月份: "2026-11" } }];
+    const records = [{ record_id: "rec-moved", fields: { 学生姓名: "方小舟", 老师姓名: "应雁心", 提交时间: Date.parse("2026-12-06T07:58:31Z"), 反馈课程月份: "2026-11" } }];
     const result = await reconcileResponses({ client: {} as never, config: {} as never, repository, collectionMonth: "2027-01", records });
     assert.deepEqual(calls.deleted, []);
     assert.equal(result.removed, 0);

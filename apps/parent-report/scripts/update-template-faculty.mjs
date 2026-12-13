@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(APP_ROOT, "..", "..");
 const DATA = path.resolve(APP_ROOT, "data/teachers.json");
 const TPL = path.resolve(REPO_ROOT, "outputs/parent_reports/模板.html");
 
-// 模板示例学生（Ivy）的授课老师；批量生成时由各学生的实际课程决定。
+// 模板示例学生的授课老师；批量生成时由各学生的实际课程决定。
 const TEACHING = ["应雁心", "李品轩"];
 
 const { teachers } = JSON.parse(fs.readFileSync(DATA, "utf8"));

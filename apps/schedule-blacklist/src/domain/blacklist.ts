@@ -73,7 +73,7 @@ export function effectiveStatus(fields: Record<string, unknown>): string {
 }
 export const STUDENT_DISPLAY_FIELD = "学生+联系方式";
 
-/** 「学员信息」主列形如「张三 Leo-3777」；编号为空时只剩「-」。 */
+/** 「学员信息」主列形如「张三 Rex-3777」；编号为空时只剩「-」。 */
 export function parseStudentLabel(text: string): { name: string; code: string } {
   const match = /^(.*?)-(\d*)$/.exec(text.trim());
   return match ? { name: match[1].trim(), code: match[2] } : { name: text.trim(), code: "" };
@@ -119,7 +119,7 @@ export function parseLesson(recordId: string, fields: Record<string, unknown>, c
   };
 }
 
-/** 黑名单表「学生」列存学员信息主列原样（「张三 Leo-3777」），读出时拆成名字和尾号 */
+/** 黑名单表「学生」列存学员信息主列原样（「张三 Rex-3777」），读出时拆成名字和尾号 */
 export function parsePair(recordId: string, fields: Record<string, unknown>): Pair {
   const label = parseStudentLabel(readText(fields[PAIR_FIELDS.studentName]));
   return {

@@ -42,7 +42,7 @@ npm run build:teacher-income-report
 npm run build:teacher-feedback
 ```
 
-`npm test` 会运行共享内核、课时账单 Python、老师收入静态校验、家长报告和老师反馈测试。依赖旧版 Ivy 私有样本具体数值的视觉验收测试默认跳过；依赖 ImageMagick 的图片优化测试在工具未安装时跳过。其余测试必须通过。
+`npm test` 会运行共享内核、课时账单 Python、老师收入静态校验、家长报告和老师反馈测试。依赖旧版私有样本具体数值的视觉验收测试默认跳过；依赖 ImageMagick 的图片优化测试在工具未安装时跳过。其余测试必须通过。
 
 ## 数据流
 

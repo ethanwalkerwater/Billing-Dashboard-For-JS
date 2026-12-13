@@ -62,7 +62,7 @@ const demoTasks: PlannerEvalTask[] = [
   task({ taskId: "T05", studentId: "s-zhou", studentName: "周雨桐", plannerUserId: "planner_lin", plannerName: "林晓" }),
   task({ taskId: "T06", studentId: "s-zhao", studentName: "赵明远", plannerUserId: "planner_he", plannerName: "何敏" }),
   task({ taskId: "T07", studentId: "s-song", studentName: "宋启年", plannerUserId: "planner_he", plannerName: "何敏" }),
-  task({ taskId: "T08", studentId: "s-yang", studentName: "杨呈悦 Joy", plannerUserId: "admin_planner_xu", plannerName: "徐翰超", plannerRoleSnapshot: "admin" }),
+  task({ taskId: "T08", studentId: "s-yang", studentName: "白小葵 Ann", plannerUserId: "admin_planner_xu", plannerName: "徐翰超", plannerRoleSnapshot: "admin" }),
 ];
 
 const demoMatched: PlannerEvalMatchOutcome[] = [
@@ -190,12 +190,12 @@ describe("planner-eval exact name (M2)", () => {
   it("keeps internal spaces so 周 宁 ≠ 周宁", () => {
     assert.equal(namesEqualExact("周宁", " 周宁 "), true);
     assert.equal(namesEqualExact("周 宁", "周宁"), false);
-    assert.equal(namesEqualExact("杨呈悦 Joy", "杨呈悦"), false);
+    assert.equal(namesEqualExact("白小葵 Ann", "白小葵"), false);
   });
 });
 
 describe("planner-eval match S43–S46 S51", () => {
-  it("S43: truncated 杨呈悦 does not auto-match T08", () => {
+  it("S43: truncated 白小葵 does not auto-match T08", () => {
     const outcomes = matchPlannerEvalResponses({
       tasks: demoTasks,
       responses: [
@@ -203,7 +203,7 @@ describe("planner-eval match S43–S46 S51", () => {
           responseRecordId: "bad-yang",
           formSide: "parent",
           plannerNameRaw: "徐翰超",
-          studentNameRaw: "杨呈悦",
+          studentNameRaw: "白小葵",
           scores: scores(5, 5, 5, 5),
         }),
       ],
@@ -221,7 +221,7 @@ describe("planner-eval match S43–S46 S51", () => {
           responseRecordId: "bad-yang",
           formSide: "parent",
           plannerNameRaw: "徐翰超",
-          studentNameRaw: "杨呈悦",
+          studentNameRaw: "白小葵",
         }),
       ],
       bindings: [{ responseRecordId: "bad-yang", taskId: "T08", formSide: "parent" }],
@@ -314,24 +314,24 @@ describe("planner-eval empty read S33/S67", () => {
 describe("planner-eval delete release S11 / B06", () => {
   it("clears completed parent slot to sent when Feishu record gone", () => {
     const deleted = missingRemoteResponseIds({
-      storedIds: ["rec-tiffany-parent", "rec-keep"],
+      storedIds: ["rec-rosalie-parent", "rec-keep"],
       remoteIds: new Set(["rec-keep"]),
       remoteRecordCount: 1,
     });
-    assert.deepEqual(deleted, ["rec-tiffany-parent"]);
+    assert.deepEqual(deleted, ["rec-rosalie-parent"]);
 
     const { changed, tasks } = releaseDeletedPlannerResponses(
       [
         task({
-          taskId: "T-tiffany",
+          taskId: "T-rosalie",
           studentId: "s-tif",
-          studentName: "Tiffany",
+          studentName: "Rosalie",
           plannerUserId: "u-xu",
           plannerName: "徐翰超",
           parentStatus: "completed",
           studentStatus: "completed",
-          parentResponseId: "rec-tiffany-parent",
-          studentResponseId: "rec-tiffany-student",
+          parentResponseId: "rec-rosalie-parent",
+          studentResponseId: "rec-rosalie-student",
           parentSentAt: "2026-11-01T00:00:00.000Z",
         }),
       ],
@@ -340,7 +340,7 @@ describe("planner-eval delete release S11 / B06", () => {
     assert.equal(changed.length, 1);
     assert.equal(tasks[0]?.parentResponseId, null);
     assert.equal(tasks[0]?.parentStatus, "sent");
-    assert.equal(tasks[0]?.studentResponseId, "rec-tiffany-student");
+    assert.equal(tasks[0]?.studentResponseId, "rec-rosalie-student");
     assert.equal(tasks[0]?.studentStatus, "completed");
   });
 

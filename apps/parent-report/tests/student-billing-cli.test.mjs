@@ -14,13 +14,13 @@ test("generateStudentBillingReports writes one html per student across uploaded 
 
   const completePath = path.join(completeDir, "student-2026-03.csv");
   fs.writeFileSync(completePath, `学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行
-Ivy-2488,2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"2"
-Ivy-2488,2026-04,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"3"`, "utf8");
+Ada-2488,2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"2"
+Ada-2488,2026-04,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"3"`, "utf8");
 
   const schedulePath = path.join(tmp, "schedule.csv");
   fs.writeFileSync(schedulePath, `学生,老师,课程类型,授课类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消,上课地点,学员课程ID,老师课程ID,日程 ID
-Ivy-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
-Ivy-2488,李品轩,Alevel物理,1v1,2026/04/07 15:15,2026/04/07 17:15,1000,2,2000,,校区,S2,T2,D2`, "utf8");
+Ada-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
+Ada-2488,李品轩,Alevel物理,1v1,2026/04/07 15:15,2026/04/07 17:15,1000,2,2000,,校区,S2,T2,D2`, "utf8");
 
   const teachersPath = path.join(tmp, "teachers.json");
   fs.writeFileSync(teachersPath, JSON.stringify({
@@ -39,9 +39,9 @@ Ivy-2488,李品轩,Alevel物理,1v1,2026/04/07 15:15,2026/04/07 17:15,1000,2,200
   });
 
   assert.equal(result.written.length, 1);
-  assert.equal(path.basename(result.written[0]), "Ivy-2488-2026-03_2026-04.html");
+  assert.equal(path.basename(result.written[0]), "Ada-2488-2026-03_2026-04.html");
   const html = fs.readFileSync(result.written[0], "utf8");
-  assert.match(html, /Ivy/);
+  assert.match(html, /Ada/);
   assert.match(html, /¥4,000/);
   assert.match(html, /更多老师/);
 });

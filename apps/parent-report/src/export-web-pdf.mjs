@@ -9,7 +9,7 @@ import { chromium } from "playwright-core";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "../../..");
 
-// 桌面 web 风格的家长报告（如 claude-ivy-2488-2026-03.html）走这个目录，
+// 桌面 web 风格的家长报告（如 claude-ada-2488-2026-03.html）走这个目录，
 // 与手机竖屏版 outputs/parent_reports/ 区分开，便于并行维护两套交付物。
 const DEFAULT_OUTPUT_DIR = path.resolve(PROJECT_ROOT, "outputs", "parent_reports_web");
 

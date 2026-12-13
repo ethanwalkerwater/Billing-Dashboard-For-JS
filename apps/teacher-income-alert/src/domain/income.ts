@@ -9,7 +9,7 @@ export interface ScheduleRow {
   /** 课表「老师」是多选：一节课可以有几位老师，课时费平分 */
   teachers: string[];
   studentName: string;
-  /** 学员信息记录 ID → 主列原样（「张三 Leo-3777」），排课黑名单按 ID 对上学生 */
+  /** 学员信息记录 ID → 主列原样（「张三 Rex-3777」），排课黑名单按 ID 对上学生 */
   students?: Array<{ id: string; label: string }>;
   startsAt: number;
   unitPrice: number | null;
@@ -95,7 +95,7 @@ function monthRangeMs(month: string): [number, number] {
   return [Date.UTC(year, monthNumber - 1, 1) - offset, Date.UTC(year, monthNumber, 1) - offset];
 }
 
-/** 学生关联字段的 text 形如「张海錤 Linda-3777」，尾巴是学生表的编号（有些学生编号为空只剩「-」），展示时去掉。 */
+/** 学生关联字段的 text 形如「何小满 Wendy-3777」，尾巴是学生表的编号（有些学生编号为空只剩「-」），展示时去掉。 */
 export function cleanStudentName(text: string): string {
   return text.replace(/-\d*$/, "").trim();
 }
@@ -136,7 +136,7 @@ export function monthSearchFilter(month: string) {
 }
 
 /**
- * 学生关联字段两种形状：list 接口带显示文本 [{text: "张海錤 Linda-3777", record_ids}]；
+ * 学生关联字段两种形状：list 接口带显示文本 [{text: "何小满 Wendy-3777", record_ids}]；
  * search 接口只有 {link_record_ids: [...]}，要用学生表的 记录 ID → 显示文本 对照补名字。
  */
 function readStudents(value: unknown, studentNames?: ReadonlyMap<string, string>): Array<{ id: string; label: string }> {

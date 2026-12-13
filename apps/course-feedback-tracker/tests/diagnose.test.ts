@@ -36,11 +36,11 @@ function response(student: string, teacher: string): UnlinkedResponse {
 }
 
 const tasks = [
-  task("顾子言Tina", "朱毅博"),
-  task("顾子言Tina", "应雁心"),
-  task("姚若澜Arwen", "李寅鑫"),
-  task("杨呈悦Joy", "Kevin Liu"),
-  task("沈佑一", "蓝浪"),
+  task("江小鱼Tara", "朱毅博"),
+  task("江小鱼Tara", "应雁心"),
+  task("苏小荷Elara", "李寅鑫"),
+  task("白小葵Ann", "Kevin Liu"),
+  task("叶小松", "蓝浪"),
 ];
 
 /**
@@ -49,7 +49,7 @@ const tasks = [
  */
 describe("unlinked diagnosis", () => {
   it("spots a teacher name variant and suggests that student's teachers", () => {
-    const [item] = diagnoseUnlinked([response("顾子言Tina", "朱老师")], tasks);
+    const [item] = diagnoseUnlinked([response("江小鱼Tara", "朱老师")], tasks);
     assert.equal(item.kind, "teacher-alias");
     assert.equal(item.aliasKind, "teacher");
     // 候选只给这个学生当月的老师，不是全部 32 位老师
@@ -58,14 +58,14 @@ describe("unlinked diagnosis", () => {
   });
 
   it("spots a student name variant and suggests that teacher's students", () => {
-    const [item] = diagnoseUnlinked([response("Arwen姚若澜", "李寅鑫")], tasks);
+    const [item] = diagnoseUnlinked([response("Elara苏小荷", "李寅鑫")], tasks);
     assert.equal(item.kind, "student-alias");
     assert.equal(item.aliasKind, "student");
-    assert.deepEqual(item.candidates, ["姚若澜Arwen"]);
+    assert.deepEqual(item.candidates, ["苏小荷Elara"]);
   });
 
   it("says an alias will not help when both names exist but the pair was never scheduled", () => {
-    const [item] = diagnoseUnlinked([response("杨呈悦Joy", "蓝浪")], tasks);
+    const [item] = diagnoseUnlinked([response("白小葵Ann", "蓝浪")], tasks);
     assert.equal(item.kind, "pair-missing");
     assert.equal(item.aliasKind, undefined);
     assert.deepEqual(item.candidates, []);
@@ -79,7 +79,7 @@ describe("unlinked diagnosis", () => {
   });
 
   it("ignores spacing and case when deciding whether a name is known", () => {
-    const [item] = diagnoseUnlinked([response("沈佑一", "蓝 浪")], tasks);
+    const [item] = diagnoseUnlinked([response("叶小松", "蓝 浪")], tasks);
     // "蓝 浪" 规范化后等于 "蓝浪"，两个名字都认识，所以不是别名问题
     assert.equal(item.kind, "pair-missing");
   });

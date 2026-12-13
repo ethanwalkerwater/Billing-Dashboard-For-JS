@@ -16,7 +16,7 @@ describe("Feishu record parsers", () => {
       fields: {
         上课时间: 1_786_669_200_000,
         学生: [
-          { record_ids: ["rec_student_1"], table_id: "tblQGkH5DweXpOW8", text: "陈语墨-", text_arr: ["陈语墨-"], type: "text" },
+          { record_ids: ["rec_student_1"], table_id: "tblQGkH5DweXpOW8", text: "唐小橙-", text_arr: ["唐小橙-"], type: "text" },
         ],
         老师: " 应雁心 ",
         课程类型: "IG数学",
@@ -71,16 +71,16 @@ describe("Feishu record parsers", () => {
 
   it("accepts text arrays and preserves a missing task ID as an explicit exception candidate", () => {
     assert.deepEqual(
-      parseStudentRecord({ record_id: "student-1", fields: { 学生姓名: [{ text: "姚凯榕" }] } }),
-      { recordId: "student-1", name: "姚凯榕" },
+      parseStudentRecord({ record_id: "student-1", fields: { 学生姓名: [{ text: "方小舟" }] } }),
+      { recordId: "student-1", name: "方小舟" },
     );
     const response = parseFeedbackResponse({
       record_id: "response-1",
       created_time: 1_788_713_600_000,
-      fields: { 任务ID: null, 学生姓名: ["姚凯榕"], 老师姓名: ["应雁心"] },
+      fields: { 任务ID: null, 学生姓名: ["方小舟"], 老师姓名: ["应雁心"] },
     });
     assert.equal(response.taskId, null);
-    assert.deepEqual(response.studentNames, ["姚凯榕"]);
+    assert.deepEqual(response.studentNames, ["方小舟"]);
   });
 });
 

@@ -6,7 +6,7 @@ import { renderStudentBillingReportHtml } from "../src/render-student-billing-re
 const report = {
   brandName: "菁仕",
   brandEnglish: "King's Academy",
-  studentName: "Ivy",
+  studentName: "Ada",
   month: "2026-03",
   monthLabel: "2026年3月",
   monthEnglish: "March 2026",
@@ -104,8 +104,8 @@ const teachers = [
 test("renderStudentBillingReportHtml renders approved sections", () => {
   const html = renderStudentBillingReportHtml(report, teachers, { embedTeacherPhotos: false });
 
-  assert.match(html, /<title>Ivy 2026年3月课时费明细<\/title>/);
-  assert.match(html, /<h1 class="cover-student-name">Ivy<\/h1>/);
+  assert.match(html, /<title>Ada 2026年3月课时费明细<\/title>/);
+  assert.match(html, /<h1 class="cover-student-name">Ada<\/h1>/);
   assert.match(html, /<strong>2026年3月<\/strong>/);
   assert.match(html, /March 2026/);
   assert.match(html, /¥2,911/);

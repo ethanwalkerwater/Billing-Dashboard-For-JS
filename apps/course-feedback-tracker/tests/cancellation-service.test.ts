@@ -40,7 +40,7 @@ function harness(overrides: { lesson?: Partial<CancellableLesson>; now?: number 
     randomId: () => `intent${++ids}`,
     formUrl: "https://example.feishu.cn/share/base/form/shrTest",
     links: {
-      find: async (token) => (token === "tokA" ? { token, studentKey: "stuA", studentName: "Kiki", active: true } : null),
+      find: async (token) => (token === "tokA" ? { token, studentKey: "stuA", studentName: "Lulu", active: true } : null),
     },
     intents: {
       create: async (intent) => void intents.set(intent.intentId, intent),
@@ -86,7 +86,7 @@ const text = (value: unknown) => JSON.stringify(value);
 test("happy path: link → intent → form submission writes the tier and notifies teacher and group", async () => {
   const h = harness({ now: START - 2.2 * HOUR });
   const listed = await listLessonsForLink(h.deps, "tokA");
-  assert.equal(listed.studentName, "Kiki");
+  assert.equal(listed.studentName, "Lulu");
   assert.equal(listed.lessons[0].preview.tier, "6h-30%");
 
   const { intentId, formUrl } = await createIntent(h.deps, "tokA", "recLesson");
@@ -101,8 +101,8 @@ test("happy path: link → intent → form submission writes the tier and notifi
   assert.deepEqual(h.writes, [["recLesson", "2h-50%"]]);
   assert.match(h.results.get("recReq1")!, /^已生效：2h-50%/);
   assert.equal(h.userCards[0][0], "ou_teacher");
-  assert.match(text(h.userCards[0][1].header), /黄钢 · Kiki 的课程已取消/);
-  assert.match(text(h.groupCards[0].header), /黄钢 · Kiki 的课程已取消/);
+  assert.match(text(h.userCards[0][1].header), /黄钢 · Lulu 的课程已取消/);
+  assert.match(text(h.groupCards[0].header), /黄钢 · Lulu 的课程已取消/);
   for (const card of [h.userCards[0][1], h.groupCards[0]]) {
     assert.match(text(card), /\*\*授课老师\*\*：\*\*黄钢\*\*/);
     assert.match(text(card), /查看本节课课表/);
@@ -201,7 +201,7 @@ test("合上的课：标题列出全部老师，每位老师都私聊，没账�
   h.submit("recJoint", intentId);
   assert.equal((await processRequest(h.deps, "recJoint")).status, "applied");
   assert.deepEqual(h.userCards.map(([openId]) => openId), ["ou_a"]);
-  assert.match(text(h.userCards[0][1].header), /蒋思芸、张劭景、李寅鑫 · Kiki 的课程已取消/);
+  assert.match(text(h.userCards[0][1].header), /蒋思芸、张劭景、李寅鑫 · Lulu 的课程已取消/);
   const group = text(h.groupCards[0]);
   assert.match(group, /<at id=ou_a><\/at> <at id=ou_c><\/at>/);
   assert.match(group, /蒋思芸 已收到私聊通知/);
@@ -231,7 +231,7 @@ test("「老师-日历」里对不上名字的人也私聊；对不上账号的�
   h.submit("recCalendar", intentId);
   assert.equal((await processRequest(h.deps, "recCalendar")).status, "applied");
   assert.deepEqual(h.userCards.map(([openId]) => openId), ["ou_x", "ou_y"]);
-  assert.match(text(h.groupCards[0].header), /蒋思芸、张劭景 · Kiki/);
+  assert.match(text(h.groupCards[0].header), /蒋思芸、张劭景 · Lulu/);
   assert.match(text(h.groupCards[0]), /Cindy、Jason 已收到私聊通知/);
   assert.match(text(h.groupCards[0]), /请教务手动告知：蒋思芸、张劭景/);
 });
