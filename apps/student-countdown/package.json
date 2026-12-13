@@ -1,0 +1,10 @@
+{
+  "name": "@jingshi/student-countdown",
+  "version": "0.1.0",
+  "private": true,
+  "description": "学生倒计时电视页：纯静态，app.jsjy.asia/sc/",
+  "scripts": {
+    "test": "node tests/days.test.cjs",
+    "deploy:web": "node ../../scripts/deploy-preflight.mjs && test -f web/students.js && test -d web/fonts && tcb hosting deploy web /sc -e jingshi-test-d5gp401i44a0fa7a7"
+  }
+}
