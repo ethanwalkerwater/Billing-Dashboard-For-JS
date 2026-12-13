@@ -111,7 +111,8 @@ export class FeishuClient {
       if (pageToken) search.set("page_token", pageToken);
       if (input.viewId) search.set("view_id", input.viewId);
       if (input.filter) search.set("filter", input.filter);
-      for (const fieldName of input.fieldNames ?? []) search.append("field_names", fieldName);
+      // list 接口的 field_names 要 JSON 数组字符串，重复传参会报 InvalidFieldNames
+      if (input.fieldNames?.length) search.set("field_names", JSON.stringify(input.fieldNames));
       const page = await this.request<FeishuPage<FeishuRecord>>(
         `/open-apis/bitable/v1/apps/${encodeURIComponent(input.appToken)}/tables/${encodeURIComponent(input.tableId)}/records?${search}`,
       );

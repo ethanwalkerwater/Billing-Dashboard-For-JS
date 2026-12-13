@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { applyFrozenLessons, buildFeedbackCsv, buildScheduleCsv, keepCourseLessons, parseCsv, toCsv, formatShanghai, SCHEDULE_CSV_HEADERS } from "../src/server/export/csv";
+import { applyFrozenLessons, buildFeedbackCsv, buildScheduleCsv, keepCourseLessons, parseCsv, splitTeacherCell, toCsv, formatShanghai, SCHEDULE_CSV_HEADERS } from "../src/server/export/csv";
 import type { FeishuRecord } from "../src/server/feishu/types";
 
 /**
@@ -121,6 +121,57 @@ describe("frozen lessons for scoring", () => {
     const [header, ...rest] = parseCsv(csv);
     const hours = Object.fromEntries(rest.map((cells) => [cells[header.indexOf("记录ID")], cells[header.indexOf("课程时长")]]));
     assert.deepEqual(hours, { "lesson-other": "3", "lesson-1": "2" });
+  });
+});
+
+describe("课表「老师」多选：导出和定稿", () => {
+  const row = (记录ID: string, 老师: string, 课程时长: string, 学生 = "姚凯榕") => ({ 上课时间: "2026-10-20 10:00:00", 老师, 学生, 课程时长, 课程类型: "IG数学", 授课类型: "1v1", 临时取消: "", 记录ID });
+  const rows = (csv: string) => {
+    const [header, ...rest] = parseCsv(csv);
+    return rest.map((cells) => [cells[header.indexOf("记录ID")], cells[header.indexOf("老师")], cells[header.indexOf("课程时长")]]).sort((a, b) => a.join().localeCompare(b.join()));
+  };
+
+  it("一节课一行，多位老师写在同一格用「、」连接，学生侧不因老师人数翻倍", () => {
+    const csv = buildScheduleCsv({
+      records: [
+        { record_id: "joint", fields: { 上课时间: Date.parse("2026-08-12T02:00:00.000Z"), 老师: ["蒋思芸", "张劭景"], 学生: [{ id: "student-1" }], 课程时长: 2 } },
+        { record_id: "single", fields: { 上课时间: Date.parse("2026-08-13T02:00:00.000Z"), 老师: ["李寅鑫"], 学生: [{ id: "student-1" }], 课程时长: 1 } },
+        { record_id: "legacy", fields: { 上课时间: Date.parse("2026-08-14T02:00:00.000Z"), 老师: "应雁心", 学生: [{ id: "student-1" }], 课程时长: 1 } },
+        { record_id: "empty", fields: { 上课时间: Date.parse("2026-08-15T02:00:00.000Z"), 老师: null, 学生: [{ id: "student-1" }], 课程时长: 1 } },
+      ],
+      courseMonth: "2026-08",
+      studentNamesByRecordId: new Map([["student-1", "姚凯榕"]]),
+    });
+    assert.deepEqual(rows(csv), [["empty", "", "1"], ["joint", "蒋思芸、张劭景", "2"], ["legacy", "应雁心", "1"], ["single", "李寅鑫", "1"]]);
+  });
+
+  it("拆老师单元格：顿号、中英文逗号都认，去空去重保留顺序", () => {
+    assert.deepEqual(splitTeacherCell("蒋思芸、张劭景"), ["蒋思芸", "张劭景"]);
+    assert.deepEqual(splitTeacherCell(" 蒋思芸 ,张劭景，，李寅鑫、蒋思芸"), ["蒋思芸", "张劭景", "李寅鑫"]);
+    assert.deepEqual(splitTeacherCell("应雁心"), ["应雁心"]);
+    assert.deepEqual(splitTeacherCell(""), []);
+  });
+
+  it("合上的课两位老师各自定稿：按（记录ID, 老师）存，不互相覆盖", () => {
+    const live = toCsv(SCHEDULE_CSV_HEADERS, [row("joint", "蒋思芸、张劭景", "1")]);
+    const csv = applyFrozenLessons(live, [
+      { studentName: "姚凯榕", teacherName: "蒋思芸", lessons: [row("joint", "蒋思芸", "2")] }, // 评价时还只有她一位
+      { studentName: "姚凯榕", teacherName: "张劭景", lessons: [row("joint", "蒋思芸、张劭景", "1.5")] },
+    ]);
+    assert.deepEqual(rows(csv), [["joint", "张劭景", "1.5"], ["joint", "蒋思芸", "2"]]);
+  });
+
+  it("单老师的课照旧：评价后课表换了老师，这节课只按定稿行算一次", () => {
+    const live = toCsv(SCHEDULE_CSV_HEADERS, [row("lesson-1", "张劭景", "1")]);
+    const csv = applyFrozenLessons(live, [{ studentName: "姚凯榕", teacherName: "蒋思芸", lessons: [row("lesson-1", "蒋思芸", "2")] }]);
+    assert.deepEqual(rows(csv), [["lesson-1", "蒋思芸", "2"]]);
+  });
+
+  it("只有一位老师定稿：另一位照课表算，定稿的那位不重复记", () => {
+    const live = toCsv(SCHEDULE_CSV_HEADERS, [row("joint", "蒋思芸、张劭景", "1"), row("added", "蒋思芸、张劭景", "2"), row("other", "张劭景", "3", "Mia")]);
+    const csv = applyFrozenLessons(live, [{ studentName: "姚凯榕", teacherName: "蒋思芸", lessons: [row("joint", "蒋思芸、张劭景", "2")] }]);
+    // added 是定稿后才排的合课：蒋思芸这对已定稿不再加，张劭景照常算
+    assert.deepEqual(rows(csv), [["added", "张劭景", "2"], ["joint", "张劭景", "1"], ["joint", "蒋思芸", "2"], ["other", "张劭景", "3"]]);
   });
 });
 

@@ -67,3 +67,39 @@ export function isWithinMonthInShanghai(isoDateTime: string, month: string): boo
   const time = new Date(isoDateTime).getTime();
   return time >= new Date(range.startInclusive).getTime() && time < new Date(range.endExclusive).getTime();
 }
+
+/** 每月前两周只发上个月的反馈，课程月份 M 的反馈从 M 月 15 号（上海时间）起开放（业务方 2026-12 定）。 */
+export const FEEDBACK_OPEN_DAY = 15;
+
+const SHANGHAI_DAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/** 「12-15」：工作台和学生页提示什么时候开放。 */
+export function feedbackOpenLabel(courseMonth: string): string {
+  assertMonth(courseMonth);
+  return `${courseMonth.slice(5)}-${FEEDBACK_OPEN_DAY}`;
+}
+
+/** 这个课程月份的反馈能不能生成名单、发码、填写。过去的月份一直开放。 */
+export function isFeedbackOpen(courseMonth: string, now: Date = new Date()): boolean {
+  assertMonth(courseMonth);
+  return SHANGHAI_DAY.format(now) >= `${courseMonth}-${FEEDBACK_OPEN_DAY}`;
+}
+
+/** 能不能给这个课程月份发码：已开放、且还没结束（M+2 月 1 号起学生页就不能填了）。 */
+export function canSendFeedback(courseMonth: string, now: Date = new Date()): boolean {
+  return isFeedbackOpen(courseMonth, now) && SHANGHAI_DAY.format(now).slice(0, 7) < shiftMonth(courseMonth, 2);
+}
+
+/** 发不了码时给教务看的原因；能发返回 null。 */
+export function sendBlockedReason(courseMonth: string, now: Date = new Date()): string | null {
+  const month = `${Number(courseMonth.slice(5))}月课程`;
+  if (!isFeedbackOpen(courseMonth, now)) return `${month} ${feedbackOpenLabel(courseMonth)} 起才能发码，现在请发上个月的`;
+  if (!canSendFeedback(courseMonth, now)) return `${month}的反馈已结束，不能再发码`;
+  return null;
+}
+
+/** 现在最新一个开放的课程月份：15 号前是上个月，15 号起是本月。 */
+export function latestOpenCourseMonth(now: Date = new Date()): string {
+  const current = SHANGHAI_DAY.format(now).slice(0, 7);
+  return isFeedbackOpen(current, now) ? current : shiftMonth(current, -1);
+}

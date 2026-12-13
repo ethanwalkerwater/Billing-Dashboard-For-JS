@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 
 import cloudbase from "@cloudbase/node-sdk";
 
-import { formatLessonTime } from "../../src/cancellation/messages";
+import { formatLessonTime, teacherLabel } from "../../src/cancellation/messages";
 import { tierLabel } from "../../src/cancellation/service";
 import {
   CancellationError,
@@ -25,7 +25,9 @@ import type { CancellationDeps } from "../../src/cancellation/service";
 import { createFeishuCancellationAdapters } from "../../src/server/cancellation/feishu";
 import { ensureLinks, listStudents } from "../../src/server/cancellation/links";
 import { createCancellationStore } from "../../src/server/cancellation/store";
+import { nameMatchKey } from "../../src/domain/identity";
 import { FeishuClient } from "../../src/server/feishu/client";
+import { cached, loadTeacherAccounts } from "../../src/server/thanks-notify-feishu";
 import { verifyFeishuEvent } from "../feedback-api/feishu-event";
 import type { FeishuEventEnvelope } from "../feedback-api/feishu-event";
 import { createServiceDb } from "../feedback-api/service-db";
@@ -85,6 +87,9 @@ function deps(): CancellationDeps {
     requestTableId: requireEnv("CANCEL_REQUEST_TABLE_ID"),
   });
   const groupChatId = requireEnv("CANCEL_GROUP_CHAT_ID");
+  // 可选：配了「老师信息」表，「老师-日历」没填的老师按名字找飞书账号（本应用要有这张表的读权限）
+  const teacherTable = { appToken: process.env.TEACHER_APP_TOKEN?.trim() ?? "", tableId: process.env.TEACHER_TABLE_ID?.trim() ?? "" };
+  const teacherAccounts = cached(() => loadTeacherAccounts(client, teacherTable));
   cachedDeps = {
     now: () => Date.now(),
     randomId: () => randomBytes(12).toString("base64url"),
@@ -95,6 +100,14 @@ function deps(): CancellationDeps {
       user: (openId, card) => client.sendMessage({ receiveIdType: "open_id", receiveId: openId, msgType: "interactive", content: card }),
       group: (card) => client.sendMessage({ receiveIdType: "chat_id", receiveId: groupChatId, msgType: "interactive", content: card }),
     },
+    ...(teacherTable.appToken && teacherTable.tableId
+      ? {
+          teacherOpenId: async (name: string) => {
+            const account = (await teacherAccounts()).get(nameMatchKey(name));
+            return account?.active ? account.openId : null;
+          },
+        }
+      : {}),
   };
   return cachedDeps;
 }
@@ -122,7 +135,7 @@ async function handleLessons(token: string) {
     lessons: lessons.map(({ lesson, status, preview }) => ({
       recordId: lesson.recordId,
       courseName: lesson.courseName,
-      teacherName: lesson.teacherName,
+      teacherName: teacherLabel(lesson),
       timeLabel: formatLessonTime(lesson),
       startMs: lesson.startMs,
       endMs: lesson.endMs,

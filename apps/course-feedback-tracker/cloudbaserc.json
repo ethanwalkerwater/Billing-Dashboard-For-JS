@@ -18,6 +18,16 @@
           "name": "daily-reconcile",
           "type": "timer",
           "config": "0 0 3 * * * *"
+        },
+        {
+          "name": "monthly-site-reviews",
+          "type": "timer",
+          "config": "0 0 10 1 * * *"
+        },
+        {
+          "name": "thanks-notify",
+          "type": "timer",
+          "config": "0 0,30 8-21 * * * *"
         }
       ]
     },

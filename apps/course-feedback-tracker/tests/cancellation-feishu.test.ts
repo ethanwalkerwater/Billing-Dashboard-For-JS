@@ -16,9 +16,31 @@ const record = {
 };
 
 test("cancellation uses the teacher select first, then the calendar person's name", () => {
-  assert.equal(parseLesson(record)?.teacherName, "黄钢");
-  assert.equal(parseLesson({ ...record, fields: { ...record.fields, 老师: "" } })?.teacherName, "日历姓名");
-  assert.equal(parseLesson({ ...record, fields: { ...record.fields, 老师: "", "老师-日历": [] } })?.teacherName, "");
+  assert.deepEqual(parseLesson(record)?.teachers, [{ name: "黄钢", openId: "ou_teacher" }]);
+  assert.deepEqual(parseLesson({ ...record, fields: { ...record.fields, 老师: "" } })?.teachers, [{ name: "日历姓名", openId: "ou_teacher" }]);
+  assert.deepEqual(parseLesson({ ...record, fields: { ...record.fields, 老师: "", "老师-日历": [] } })?.teachers, []);
+});
+
+test("「老师」多选：每位老师配上「老师-日历」里同名的人，配不上的留空", () => {
+  const lesson = (fields: Record<string, unknown>) => parseLesson({ ...record, fields: { ...record.fields, ...fields } })?.teachers;
+  // 飞书接口对多选一律返回数组
+  assert.deepEqual(lesson({ 老师: ["黄钢"] }), [{ name: "黄钢", openId: "ou_teacher" }]);
+  assert.deepEqual(
+    lesson({ 老师: ["蒋思芸", "张劭景"], "老师-日历": [{ id: "ou_zhang", name: "张劭景" }, { id: "ou_jiang", name: "蒋思芸" }] }),
+    [{ name: "蒋思芸", openId: "ou_jiang" }, { name: "张劭景", openId: "ou_zhang" }],
+  );
+  // 合上的课名字对不上的不猜：日历里剩下的可能是教务，配错了群卡片会写成张劭景「已收到私聊」。剩下的人照样私聊
+  const guessed = parseLesson({ ...record, fields: { ...record.fields, 老师: ["蒋思芸", "张劭景"], "老师-日历": [{ id: "ou_jiang", name: "蒋思芸" }, { id: "ou_staff", name: "教务X" }] } });
+  assert.deepEqual(guessed?.teachers, [{ name: "蒋思芸", openId: "ou_jiang" }, { name: "张劭景", openId: null }]);
+  assert.deepEqual(guessed?.otherCalendarPeople, [{ name: "教务X", openId: "ou_staff" }]);
+  // 单老师课照旧：名字对不上、日历里只有一个人，就是这位老师
+  assert.deepEqual(lesson({ 老师: ["Alfred"], "老师-日历": [{ id: "ou_alfred", name: "王小明" }] }), [{ name: "Alfred", openId: "ou_alfred" }]);
+  assert.deepEqual(lesson({ 老师: ["蒋思芸", "张劭景"], "老师-日历": [] }), [{ name: "蒋思芸", openId: null }, { name: "张劭景", openId: null }]);
+  // 两位都填了「老师-日历」但飞书显示名都对不上：名字不乱配，人另外记下来照样私聊
+  const unmatched = parseLesson({ ...record, fields: { ...record.fields, 老师: ["蒋思芸", "张劭景"], "老师-日历": [{ id: "ou_x", name: "Cindy" }, { id: "ou_y", name: "Jason" }] } });
+  assert.deepEqual(unmatched?.teachers, [{ name: "蒋思芸", openId: null }, { name: "张劭景", openId: null }]);
+  assert.deepEqual(unmatched?.otherCalendarPeople, [{ name: "Cindy", openId: "ou_x" }, { name: "Jason", openId: "ou_y" }]);
+  assert.deepEqual(lesson({ 老师: null, "老师-日历": null }), []);
 });
 
 test("the cancellation adapter links to this lesson in the configured schedule", async () => {

@@ -37,7 +37,8 @@ function readTextValue(value: unknown): string | null {
   return null;
 }
 
-function readStringList(value: unknown): string[] {
+/** 多选（课表「老师」等）读成去空、去重、保留顺序的名字数组；旧数据或测试夹具里的裸字符串也认。 */
+export function readStringList(value: unknown): string[] {
   if (typeof value === "string") return canonicalizeName(value) ? [canonicalizeName(value)] : [];
   if (!Array.isArray(value)) return [];
   return [

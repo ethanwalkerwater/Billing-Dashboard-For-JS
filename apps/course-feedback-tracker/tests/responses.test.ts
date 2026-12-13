@@ -230,6 +230,48 @@ describe("responses deleted in Feishu", () => {
   });
 });
 
+describe("answers moved to another round in Feishu", () => {
+  it("frees this round's slot without deleting the answer, which now belongs to the other round", async () => {
+    const calls: { deleted: string[]; slots: StoredFeedbackTask[] } = { deleted: [], slots: [] };
+    const repository = {
+      // 12 月那一轮的任务还挂着一份后来在飞书里改成 11 月的答卷；库里那行已被 11 月一轮改走
+      listByCollectionMonth: async () => [task({ taskId: "ft_202612_x", courseMonth: "2026-12", collectionMonth: "2027-01", status: "completed", studentResponseId: "rec-moved" })],
+      listAliases: async () => [],
+      listManualBindings: async () => [],
+      listResponseIds: async () => [],
+      deleteResponses: async (ids: string[]) => void calls.deleted.push(...ids),
+      updateTaskSlots: async (tasks: StoredFeedbackTask[]) => void calls.slots.push(...tasks),
+      applyResponseOutcomes: async () => {},
+      saveSnapshot: async () => {},
+    } as unknown as FeedbackTaskRepository;
+    const records = [{ record_id: "rec-moved", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: Date.parse("2026-12-06T07:58:31Z"), 反馈课程月份: "2026-11" } }];
+    await reconcileResponses({ client: {} as never, config: {} as never, repository, collectionMonth: "2027-01", records });
+    assert.deepEqual(calls.deleted, []);
+    assert.equal(calls.slots.length, 1);
+    assert.equal(calls.slots[0].studentResponseId, undefined);
+    assert.equal(calls.slots[0].status, "sent");
+  });
+
+  it("does the same when the old round runs first, while the stored answer row still says the old round", async () => {
+    const calls: { deleted: string[]; slots: StoredFeedbackTask[] } = { deleted: [], slots: [] };
+    const repository = {
+      listByCollectionMonth: async () => [task({ taskId: "ft_202612_x", courseMonth: "2026-12", collectionMonth: "2027-01", status: "completed", studentResponseId: "rec-moved" })],
+      listAliases: async () => [],
+      listManualBindings: async () => [],
+      listResponseIds: async () => ["rec-moved"],
+      deleteResponses: async (ids: string[]) => void calls.deleted.push(...ids),
+      updateTaskSlots: async (tasks: StoredFeedbackTask[]) => void calls.slots.push(...tasks),
+      applyResponseOutcomes: async () => {},
+      saveSnapshot: async () => {},
+    } as unknown as FeedbackTaskRepository;
+    const records = [{ record_id: "rec-moved", fields: { 学生姓名: "姚凯榕", 老师姓名: "应雁心", 提交时间: Date.parse("2026-12-06T07:58:31Z"), 反馈课程月份: "2026-11" } }];
+    const result = await reconcileResponses({ client: {} as never, config: {} as never, repository, collectionMonth: "2027-01", records });
+    assert.deepEqual(calls.deleted, []);
+    assert.equal(result.removed, 0);
+    assert.equal(calls.slots[0].studentResponseId, undefined);
+  });
+});
+
 describe("feishu webhook verification", () => {
   const encryptKey = "test-encrypt-key";
   const headers = (body: string) => {

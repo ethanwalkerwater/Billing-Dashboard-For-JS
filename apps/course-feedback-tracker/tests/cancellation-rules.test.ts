@@ -13,8 +13,7 @@ const start = Date.parse("2026-10-09T19:30:00+08:00");
 const lesson: CancellableLesson = {
   recordId: "rec1",
   studentRecordIds: ["stuA"],
-  teacherName: "黄钢",
-  teacherOpenId: "ou_teacher",
+  teachers: [{ name: "黄钢", openId: "ou_teacher" }],
   courseName: "IG英语",
   startMs: start,
   endMs: start + 2 * HOUR,

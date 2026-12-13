@@ -173,16 +173,24 @@ export async function reconcileResponses(input: {
   collectionMonth: string;
   /** 已经读好的整张答卷表；不传就现读。 */
   records?: FeishuRecord[];
+  /** A record confirmed after this Feishu read began cannot be inferred deleted from that snapshot. */
+  snapshotStartedAt?: string;
 }): Promise<ReconcileResponsesResult> {
   // ponytail: 全量读答卷表再按轮次过滤。当前约 1000 行，读全表最简单也最幂等；上万行后再按提交时间增量。
+  const snapshotStartedAt = input.snapshotStartedAt ?? (input.records ? undefined : new Date().toISOString());
   const raw = input.records ?? (await listResponseRecords(input.client, input.config));
 
   const responses: FeedbackResponseRecord[] = [];
   const schemaFailures: ResponseOutcome[] = [];
+  // 飞书里还在、但「反馈课程月份」被改到别的轮次的答卷：本轮任务上挂着的要腾出来（答卷行归别的轮次，不删）
+  const otherRounds = new Set<string>();
   for (const record of raw) {
     try {
       const parsed = parseFeedbackResponse(record);
-      if (collectionMonthOf(parsed) !== input.collectionMonth) continue;
+      if (collectionMonthOf(parsed) !== input.collectionMonth) {
+        otherRounds.add(record.record_id);
+        continue;
+      }
       // 飞书表里手动加出来的空行（学生、老师都没填）不是答卷，不进对账，也不进「对不上」横幅。
       if (parsed.studentNames.length === 0 && parsed.teacherNames.length === 0) continue;
       responses.push(parsed);
@@ -206,18 +214,19 @@ export async function reconcileResponses(input: {
     input.repository.listByCollectionMonth(input.collectionMonth),
     input.repository.listAliases(),
     input.repository.listManualBindings(input.collectionMonth),
-    input.repository.listResponseIds(input.collectionMonth),
+    input.repository.listResponseIds(input.collectionMonth, snapshotStartedAt),
   ]);
 
   // 库里有、飞书里已经没有（变成空行、或被改到了别的月份）的答卷：删掉引用，并把它占的任务位置腾出来。
   const kept = new Set([...responses.map((r) => r.recordId), ...schemaFailures.map((o) => o.responseRecordId)]);
   // 飞书整表读回 0 行更像是权限或接口出了问题，不能据此把整月答卷清空（手动绑定也存在答卷表里）。
-  const deleted = raw.length === 0 ? new Set<string>() : new Set(storedIds.filter((id) => !kept.has(id)));
-  const released = releaseDeletedResponses(storedTasks, deleted);
-  if (deleted.size > 0) {
-    await input.repository.deleteResponses([...deleted]);
-    await input.repository.updateTaskSlots(released.changed);
-  }
+  // 改到别的轮次的答卷飞书里还在，不删库里那行，交给那一轮对账时改归属
+  const deleted = raw.length === 0 ? new Set<string>() : new Set(storedIds.filter((id) => !kept.has(id) && !otherRounds.has(id)));
+  const moved = storedTasks.flatMap((task) => [task.studentResponseId, task.parentResponseId])
+    .filter((id): id is string => Boolean(id) && otherRounds.has(id!));
+  const released = releaseDeletedResponses(storedTasks, new Set([...deleted, ...moved]));
+  if (deleted.size > 0) await input.repository.deleteResponses([...deleted]);
+  if (released.changed.length > 0) await input.repository.updateTaskSlots(released.changed);
   const tasks = released.tasks;
 
   const outcomes = [...matchResponsesToTasks({ responses, tasks, aliases, manualBindings }), ...schemaFailures];
