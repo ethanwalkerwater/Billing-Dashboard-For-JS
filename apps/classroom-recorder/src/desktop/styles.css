@@ -90,8 +90,8 @@ body.toast-page{padding:12px 20px 48px}
 .toast.hidden{transform:translateX(120%);opacity:0;pointer-events:none}
 .toast .head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
 .toast .head .ago{margin-left:auto}
-.toast .head .x{width:22px;height:22px;margin:-2px -4px -2px 0;border-radius:6px;display:grid;place-items:center;color:var(--faint);font-size:16px;line-height:1}
-.toast .head .x:hover{background:var(--surface-2);color:var(--text)}
+.toast .head .x{width:28px;height:28px;margin:-6px -6px -6px 2px;border-radius:8px;display:grid;place-items:center;color:var(--muted);background:var(--surface-2);font-size:20px;line-height:1} /* 老师反馈找不到关闭：叉要一眼看见 */
+.toast .head .x:hover{background:var(--line);color:var(--text)}
 .appicon{width:20px;height:20px;border-radius:6px;background:linear-gradient(135deg,#4c7dff,#2f56d9);display:grid;place-items:center;color:#fff;flex:none}
 .appicon svg{width:12px;height:12px}
 .toast h4{margin:8px 0 2px;font-size:14px}
