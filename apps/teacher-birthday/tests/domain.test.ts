@@ -5,7 +5,7 @@ import { chooseBlessing, templateBlessing } from "../src/domain/blessing";
 import { askCard, celebrateCard, wishFormUrl } from "../src/domain/cards";
 import { ymdToMs } from "../src/domain/dates";
 import { parseTeacher, parseWish, WISH_FIELDS } from "../src/domain/records";
-import { scheduleStats } from "../src/domain/stats";
+import { readTeachers, scheduleFilter, scheduleStats } from "../src/domain/stats";
 import { signPageToken, verifyPageToken } from "../src/server/token";
 
 test("parseTeacher: 文本段落数组、日期、人员、复选框、课表名回退", () => {
@@ -45,7 +45,7 @@ test("parseWish: 隐藏或无正文 → null；附件保留 token 与类型", ()
 test("scheduleStats: 只算有单价、时长>0、非临时取消、一年内的课；学生按关联 ID 去重", () => {
   const today = ymdToMs({ y: 2026, m: 10, d: 12 });
   const lesson = (over: Record<string, unknown>) => ({
-    fields: { 上课时间: today - 10 * 86_400_000, 课程单价: "1000", 课程时长: { type: 2, value: [2] }, 学生: { link_record_ids: ["s1"] }, ...over },
+    fields: { 老师: ["汤朔"], 上课时间: today - 10 * 86_400_000, 课程单价: "1000", 课程时长: { type: 2, value: [2] }, 学生: { link_record_ids: ["s1"] }, ...over },
   });
   const stats = scheduleStats(
     [
@@ -56,9 +56,20 @@ test("scheduleStats: 只算有单价、时长>0、非临时取消、一年内的
       lesson({ 上课时间: today - 400 * 86_400_000 }),
       lesson({ 上课时间: today + 86_400_000 }),
     ],
+    "汤朔",
     today,
   );
   assert.deepEqual(stats, { lessons: 2, students: 2, hours: 3.5 });
+});
+
+test("scheduleStats: 课表老师多选，合课每位老师各记 1 节、全时长；contains 查回来的别人的课本地筛掉", () => {
+  const today = ymdToMs({ y: 2026, m: 10, d: 12 });
+  const lesson = (老师: unknown, students: string[]) => ({ fields: { 老师, 上课时间: today - 86_400_000, 课程单价: "0.01", 课程时长: 2, 学生: { link_record_ids: students } } });
+  const records = [lesson(["蒋思芸", "汤朔"], ["s1", "s2"]), lesson(["汤朔"], ["s3"]), lesson("汤朔", ["s4"]), lesson(["汤朔老师"], ["s5"]), lesson(null, ["s6"])];
+  assert.deepEqual(scheduleStats(records, "汤朔", today), { lessons: 3, students: 4, hours: 6 }, "合课、单人、旧字符串都算；名字只是包含的不算；空老师不算");
+  assert.deepEqual(scheduleStats(records, "蒋思芸", today), { lessons: 1, students: 2, hours: 2 }, "合上的另一位老师同样记全");
+  assert.deepEqual(readTeachers([" 汤朔", "", "汤朔", { text: "蒋思芸" }]), ["汤朔", "蒋思芸"]);
+  assert.deepEqual(scheduleFilter("汤朔", today).conditions[0], { field_name: "老师", operator: "contains", value: ["汤朔"] });
 });
 
 test("token: 往返、篡改年份或签名都失败", () => {

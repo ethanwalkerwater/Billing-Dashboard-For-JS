@@ -68,3 +68,20 @@ apps/teacher-income-report/web/assets/vendor/
 .gstack/
 .playwright-mcp/
 .github/hooks/
+
+# 设计稿 Demo（HTML 原型、版本文件夹、截图）只留本机；main 上已跟踪的 docs/MVP.html 等不受影响
+/docs/p-*.png
+/docs/学业规划.html
+/docs/学业规划/
+/docs/学生档案.html
+/docs/学生档案/
+/docs/开发看板.html
+/docs/排课黑名单.html
+/docs/排课黑名单/
+/docs/留学CRM.html
+/docs/竞赛日历.html
+/docs/竞赛日历/
+/docs/老师工作台.html
+/docs/菁仕规划.html
+/docs/课堂管理.html
+/docs/课堂管理/

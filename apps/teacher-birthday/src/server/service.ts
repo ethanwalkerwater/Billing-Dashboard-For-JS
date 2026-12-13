@@ -71,7 +71,7 @@ async function sendCelebrate(deps: BirthdayDeps, teacher: TeacherRow, year: numb
   // 统计只是锦上添花：课表名对不上、权限变了都不该挡住群卡片，失败就不写，网页隐藏那一行
   let stats: LessonStats | null = null;
   try {
-    stats = scheduleStats(await deps.feishu.listLessons(teacher.scheduleName, todayMs), todayMs);
+    stats = scheduleStats(await deps.feishu.listLessons(teacher.scheduleName, todayMs), teacher.scheduleName, todayMs);
   } catch (error) {
     console.error(`课表统计失败，跳过：${teacher.name}`, error);
   }

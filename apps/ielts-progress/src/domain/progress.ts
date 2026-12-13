@@ -36,7 +36,8 @@ export interface ScoreRecord {
 /** 课表里一节能对应到科目的雅思课。 */
 export interface Lesson {
   studentIds: string[];
-  teacher: string;
+  /** 课表「老师」是多选：合课的每位老师名下都算这节课 */
+  teachers: string[];
   subjects: Subject[];
   date: string;
 }
@@ -136,6 +137,14 @@ function readText(value: unknown): string {
   return "";
 }
 
+/** 课表「老师」多选：接口给字符串数组；旧数据还有单个字符串、[{text}]。去空、去重、保留顺序 */
+export function readTeachers(value: unknown): string[] {
+  const names = (Array.isArray(value) ? value : [value]).map((item) =>
+    item && typeof item === "object" && "text" in item ? readText((item as { text: unknown }).text) : readText(item),
+  );
+  return [...new Set(names.filter(Boolean))];
+}
+
 /** 0–9、步长 0.5 */
 export function isValidBand(value: number): boolean {
   return Number.isFinite(value) && value >= 0 && value <= 9 && Number.isInteger(value * 2);
@@ -193,12 +202,12 @@ export function parseLesson(fields: Record<string, unknown>): Lesson | { unknown
   const courseType = readText(fields["课程类型"]);
   const subjects = subjectsOf(courseType);
   if (subjects === null) return { unknownType: courseType };
-  const teacher = readText(fields["老师"]);
+  const teachers = readTeachers(fields["老师"]);
   const startsAt = fields["上课时间"];
   const cancelled = readText(fields["临时取消"]) !== "";
   const studentIds = readLinks(fields["学生"]).map((link) => link.id);
-  if (subjects.length === 0 || cancelled || !teacher || typeof startsAt !== "number" || studentIds.length === 0) return null;
-  return { studentIds, teacher, subjects, date: shanghaiDate(startsAt) };
+  if (subjects.length === 0 || cancelled || teachers.length === 0 || typeof startsAt !== "number" || studentIds.length === 0) return null;
+  return { studentIds, teachers, subjects, date: shanghaiDate(startsAt) };
 }
 
 // ---------- 配对与归属 ----------
@@ -268,7 +277,9 @@ export function buildSamples(scores: ScoreRecord[], lessons: Lesson[]): { sample
             const counts = new Map<string, number>();
             for (const lesson of studentLessons) {
               if (lesson.subjects.includes(subject) && lesson.date >= prev.date && lesson.date < record.date) {
-                counts.set(lesson.teacher, (counts.get(lesson.teacher) ?? 0) + 1);
+                // 改多选前同步的快照里是单个 teacher 字符串，重新同步前照样能算
+                const names = lesson.teachers ?? [(lesson as { teacher?: string }).teacher ?? ""].filter(Boolean);
+                for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
               }
             }
             const assigned = record.teachers[subject];
