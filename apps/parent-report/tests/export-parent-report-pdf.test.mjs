@@ -8,11 +8,11 @@ import {
 
 test("derivePdfOutputPath defaults to a sibling pdf file", () => {
   assert.equal(
-    derivePdfOutputPath("/tmp/parent/ivy-2488-2026-03.html"),
-    "/tmp/parent/ivy-2488-2026-03.pdf",
+    derivePdfOutputPath("/tmp/parent/ada-2488-2026-03.html"),
+    "/tmp/parent/ada-2488-2026-03.pdf",
   );
   assert.equal(
-    derivePdfOutputPath("/tmp/parent/ivy-2488-2026-03.html", "/tmp/out/custom.pdf"),
+    derivePdfOutputPath("/tmp/parent/ada-2488-2026-03.html", "/tmp/out/custom.pdf"),
     "/tmp/out/custom.pdf",
   );
 });

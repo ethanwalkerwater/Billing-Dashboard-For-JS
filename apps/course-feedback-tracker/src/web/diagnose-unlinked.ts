@@ -19,7 +19,7 @@ export interface UnlinkedDiagnosis extends UnlinkedResponse {
  *
  * 真实数据里三种情况都出现过：
  *   老师名写法不同（Valentina 林 vs Valentina Lin）→ 加老师别名
- *   学生名写法不同（顾子言 vs 顾子言Tina）      → 加学生别名
+ *   学生名写法不同（江小鱼 vs 江小鱼Tara）      → 加学生别名
  *   两个名字都在，但这对组合当月没排课            → 加别名没用，要么手动绑，要么去补课表
  */
 export function diagnoseUnlinked(

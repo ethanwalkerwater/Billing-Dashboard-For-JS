@@ -26,7 +26,7 @@ describe("teacher-feedback CSV compatibility", () => {
           上课时间: Date.parse("2026-08-12T02:00:00.000Z"),
           老师: "应雁心",
           // 飞书 records 接口的真实形状
-          学生: [{ record_ids: ["student-1"], table_id: "tbl", text: "姚凯榕-", type: "text" }],
+          学生: [{ record_ids: ["student-1"], table_id: "tbl", text: "方小舟-", type: "text" }],
           课程时长: 1.5,
           课程类型: "IG数学",
           授课类型: "1v1",
@@ -42,12 +42,12 @@ describe("teacher-feedback CSV compatibility", () => {
     const csv = buildScheduleCsv({
       records,
       courseMonth: "2026-08",
-      studentNamesByRecordId: new Map([["student-1", "姚凯榕"]]),
+      studentNamesByRecordId: new Map([["student-1", "方小舟"]]),
     });
     const lines = csv.replace(/^﻿/, "").trim().split("\r\n");
 
     assert.equal(lines[0], "上课时间,老师,学生,课程时长,课程类型,授课类型,临时取消,记录ID");
-    assert.equal(lines[1], "2026-08-12 10:00:00,应雁心,姚凯榕,1.5,IG数学,1v1,,lesson-1");
+    assert.equal(lines[1], "2026-08-12 10:00:00,应雁心,方小舟,1.5,IG数学,1v1,,lesson-1");
     // 只导出课程月份内的记录。
     assert.equal(lines.length, 2);
   });
@@ -60,7 +60,7 @@ describe("teacher-feedback CSV compatibility", () => {
           提交时间: Date.parse("2026-09-03T02:00:00.000Z"),
           身份: "学生",
           老师姓名: "应雁心",
-          学生姓名: "姚凯榕",
+          学生姓名: "方小舟",
           "【学生】学习提升效果": "非常满意",
           任务ID: "ft_202608_aaa",
         },
@@ -81,8 +81,8 @@ describe("teacher-feedback CSV compatibility", () => {
   it("puts feedback into the round of its prefilled month, not its submit month", () => {
     const at = Date.parse("2026-10-20T02:00:00.000Z");
     const records: FeishuRecord[] = [
-      { record_id: "rec-oct", fields: { 提交时间: at, 老师姓名: "应雁心", 学生姓名: "姚凯榕", 反馈课程月份: "2026-10" } },
-      { record_id: "rec-sept", fields: { 提交时间: at, 老师姓名: "应雁心", 学生姓名: "姚凯榕" } },
+      { record_id: "rec-oct", fields: { 提交时间: at, 老师姓名: "应雁心", 学生姓名: "方小舟", 反馈课程月份: "2026-10" } },
+      { record_id: "rec-sept", fields: { 提交时间: at, 老师姓名: "应雁心", 学生姓名: "方小舟" } },
     ];
     const rows = (collectionMonth: string) => parseCsv(buildFeedbackCsv({ records, collectionMonth })).length - 1;
     assert.equal(rows("2026-11"), 1);
@@ -103,7 +103,7 @@ describe("teacher-feedback CSV compatibility", () => {
         },
       ],
       courseMonth: "2026-08",
-      studentNamesByRecordId: new Map([["student-1", "姚凯榕"]]),
+      studentNamesByRecordId: new Map([["student-1", "方小舟"]]),
     });
     assert.ok(csv.includes('"Alevel数学 P3,S1 ""强化"""'));
   });
@@ -113,11 +113,11 @@ describe("frozen lessons for scoring", () => {
   it("replaces an answered pair's lessons with the ones it was answered against", () => {
     const row = (记录ID: string, 学生: string, 课程时长: string) => ({ 上课时间: "2026-10-20 10:00:00", 老师: "应雁心", 学生, 课程时长, 课程类型: "IG数学", 授课类型: "1v1", 临时取消: "", 记录ID });
     const live = toCsv(SCHEDULE_CSV_HEADERS, [
-      row("lesson-1", "姚凯榕", "1"), // 评价后时长从 2 改成了 1
-      row("lesson-new", "姚凯榕", "2"), // 评价后新加的课
-      row("lesson-other", "Mia", "3"), // 别的学生，不动
+      row("lesson-1", "方小舟", "1"), // 评价后时长从 2 改成了 1
+      row("lesson-new", "方小舟", "2"), // 评价后新加的课
+      row("lesson-other", "Zoe", "3"), // 别的学生，不动
     ]);
-    const csv = applyFrozenLessons(live, [{ studentName: "姚凯榕", teacherName: "应雁心", lessons: [row("lesson-1", "姚凯榕", "2")] }]);
+    const csv = applyFrozenLessons(live, [{ studentName: "方小舟", teacherName: "应雁心", lessons: [row("lesson-1", "方小舟", "2")] }]);
     const [header, ...rest] = parseCsv(csv);
     const hours = Object.fromEntries(rest.map((cells) => [cells[header.indexOf("记录ID")], cells[header.indexOf("课程时长")]]));
     assert.deepEqual(hours, { "lesson-other": "3", "lesson-1": "2" });
@@ -125,7 +125,7 @@ describe("frozen lessons for scoring", () => {
 });
 
 describe("课表「老师」多选：导出和定稿", () => {
-  const row = (记录ID: string, 老师: string, 课程时长: string, 学生 = "姚凯榕") => ({ 上课时间: "2026-10-20 10:00:00", 老师, 学生, 课程时长, 课程类型: "IG数学", 授课类型: "1v1", 临时取消: "", 记录ID });
+  const row = (记录ID: string, 老师: string, 课程时长: string, 学生 = "方小舟") => ({ 上课时间: "2026-10-20 10:00:00", 老师, 学生, 课程时长, 课程类型: "IG数学", 授课类型: "1v1", 临时取消: "", 记录ID });
   const rows = (csv: string) => {
     const [header, ...rest] = parseCsv(csv);
     return rest.map((cells) => [cells[header.indexOf("记录ID")], cells[header.indexOf("老师")], cells[header.indexOf("课程时长")]]).sort((a, b) => a.join().localeCompare(b.join()));
@@ -140,7 +140,7 @@ describe("课表「老师」多选：导出和定稿", () => {
         { record_id: "empty", fields: { 上课时间: Date.parse("2026-08-15T02:00:00.000Z"), 老师: null, 学生: [{ id: "student-1" }], 课程时长: 1 } },
       ],
       courseMonth: "2026-08",
-      studentNamesByRecordId: new Map([["student-1", "姚凯榕"]]),
+      studentNamesByRecordId: new Map([["student-1", "方小舟"]]),
     });
     assert.deepEqual(rows(csv), [["empty", "", "1"], ["joint", "蒋思芸、张劭景", "2"], ["legacy", "应雁心", "1"], ["single", "李寅鑫", "1"]]);
   });
@@ -155,21 +155,21 @@ describe("课表「老师」多选：导出和定稿", () => {
   it("合上的课两位老师各自定稿：按（记录ID, 老师）存，不互相覆盖", () => {
     const live = toCsv(SCHEDULE_CSV_HEADERS, [row("joint", "蒋思芸、张劭景", "1")]);
     const csv = applyFrozenLessons(live, [
-      { studentName: "姚凯榕", teacherName: "蒋思芸", lessons: [row("joint", "蒋思芸", "2")] }, // 评价时还只有她一位
-      { studentName: "姚凯榕", teacherName: "张劭景", lessons: [row("joint", "蒋思芸、张劭景", "1.5")] },
+      { studentName: "方小舟", teacherName: "蒋思芸", lessons: [row("joint", "蒋思芸", "2")] }, // 评价时还只有她一位
+      { studentName: "方小舟", teacherName: "张劭景", lessons: [row("joint", "蒋思芸、张劭景", "1.5")] },
     ]);
     assert.deepEqual(rows(csv), [["joint", "张劭景", "1.5"], ["joint", "蒋思芸", "2"]]);
   });
 
   it("单老师的课照旧：评价后课表换了老师，这节课只按定稿行算一次", () => {
     const live = toCsv(SCHEDULE_CSV_HEADERS, [row("lesson-1", "张劭景", "1")]);
-    const csv = applyFrozenLessons(live, [{ studentName: "姚凯榕", teacherName: "蒋思芸", lessons: [row("lesson-1", "蒋思芸", "2")] }]);
+    const csv = applyFrozenLessons(live, [{ studentName: "方小舟", teacherName: "蒋思芸", lessons: [row("lesson-1", "蒋思芸", "2")] }]);
     assert.deepEqual(rows(csv), [["lesson-1", "蒋思芸", "2"]]);
   });
 
   it("只有一位老师定稿：另一位照课表算，定稿的那位不重复记", () => {
-    const live = toCsv(SCHEDULE_CSV_HEADERS, [row("joint", "蒋思芸、张劭景", "1"), row("added", "蒋思芸、张劭景", "2"), row("other", "张劭景", "3", "Mia")]);
-    const csv = applyFrozenLessons(live, [{ studentName: "姚凯榕", teacherName: "蒋思芸", lessons: [row("joint", "蒋思芸、张劭景", "2")] }]);
+    const live = toCsv(SCHEDULE_CSV_HEADERS, [row("joint", "蒋思芸、张劭景", "1"), row("added", "蒋思芸、张劭景", "2"), row("other", "张劭景", "3", "Zoe")]);
+    const csv = applyFrozenLessons(live, [{ studentName: "方小舟", teacherName: "蒋思芸", lessons: [row("joint", "蒋思芸、张劭景", "2")] }]);
     // added 是定稿后才排的合课：蒋思芸这对已定稿不再加，张劭景照常算
     assert.deepEqual(rows(csv), [["added", "张劭景", "2"], ["joint", "张劭景", "1"], ["joint", "蒋思芸", "2"], ["other", "张劭景", "3"]]);
   });
@@ -183,7 +183,7 @@ describe("course-only schedule for scoring", () => {
 
   it("drops consultations, exams and meetings but keeps 1v1, 刷题班, 班课 and 试听", () => {
     const header = ["上课时间", "老师", "学生", "课程时长", "课程类型", "授课类型", "临时取消"];
-    const row = (课程类型: string, 授课类型: string, 课程时长 = "2") => ({ 上课时间: "2026-09-02 10:00:00", 老师: "黄钢", 学生: "Tiffany", 课程时长, 课程类型, 授课类型, 临时取消: "" });
+    const row = (课程类型: string, 授课类型: string, 课程时长 = "2") => ({ 上课时间: "2026-09-02 10:00:00", 老师: "黄钢", 学生: "Rosalie", 课程时长, 课程类型, 授课类型, 临时取消: "" });
     const csv = toCsv(header, [
       row("SAT刷题课", "刷题班"),
       row("申请咨询", "学生规划", "1"),

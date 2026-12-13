@@ -34,7 +34,7 @@ test("parseScoreRecord 读飞书真实字段形状", () => {
   const record = parseScoreRecord("rec1", {
     写作: "6",
     听力: "6.5",
-    学生: [{ record_ids: ["recStu"], table_id: "tblQGkH5DweXpOW8", text: "王雅妮-", text_arr: ["王雅妮-"], type: "text" }],
+    学生: [{ record_ids: ["recStu"], table_id: "tblQGkH5DweXpOW8", text: "夏小晴-", text_arr: ["夏小晴-"], type: "text" }],
     已核验: true,
     成绩类型: "实考",
     成绩单: [{ file_token: "x", name: "a.png" }],
@@ -46,7 +46,7 @@ test("parseScoreRecord 读飞书真实字段形状", () => {
     id: "rec1",
     no: "1",
     studentId: "recStu",
-    studentName: "王雅妮",
+    studentName: "夏小晴",
     kind: "exam",
     date: "2026-09-22",
     scores: { 听力: 6.5, 写作: 6 },

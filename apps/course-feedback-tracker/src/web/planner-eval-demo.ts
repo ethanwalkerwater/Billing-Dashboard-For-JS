@@ -83,7 +83,7 @@ export const plannerEvalDemoTasks: PlannerEvalTask[] = [
   task({
     taskId: "T08",
     studentId: "s-yang",
-    studentName: "杨呈悦 Joy",
+    studentName: "白小葵 Ann",
     plannerUserId: "admin_planner_xu",
     plannerName: "徐翰超",
     plannerRoleSnapshot: "admin",
@@ -182,9 +182,9 @@ export const plannerEvalDemoExceptions = [
     responseRecordId: "ex-yang",
     formSide: "parent" as const,
     plannerNameRaw: "徐翰超",
-    studentNameRaw: "杨呈悦",
+    studentNameRaw: "白小葵",
     exceptionCode: "name_mismatch",
-    comment: "缺 Joy 昵称",
+    comment: "缺 Ann 昵称",
   },
 ];
 

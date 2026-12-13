@@ -43,7 +43,7 @@ async function assertAdmin(): Promise<void> {
 
 /**
  * search 接口的学生关联字段只有记录 ID。学生表约 220 行（1 页），取主列「学生+联系方式」作显示文本——
- * 和 list 接口里关联字段的 text 是同一个值（如「张海錤 Linda-3777」），后面照旧用 cleanStudentName 去掉编号。
+ * 和 list 接口里关联字段的 text 是同一个值（如「何小满 Wendy-3777」），后面照旧用 cleanStudentName 去掉编号。
  */
 async function loadStudentNames(client: FeishuClient, appToken: string): Promise<Map<string, string>> {
   const records = await client.listAllRecords({ appToken, tableId: requireEnv("FEISHU_STUDENT_TABLE_ID"), fieldNames: [STUDENT_DISPLAY_FIELD] });

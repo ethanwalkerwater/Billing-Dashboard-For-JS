@@ -34,8 +34,8 @@
 - Generated five-page PDF inspected visually: no clipping, overlap, or missing sections.
 - Vercel preview Function verified with a full Chinese regression fixture: HTTP 200, five-page 759 KB PDF.
 - Preview PDF font inspection confirms embedded `NotoSerifSC-Regular`; Chinese text extraction and all rendered pages pass.
-- Real Batch 1 browser QA identified Caelyn, Claire, and Jack with their exact invalid price rows, and each error item navigated to the correct report.
-- Real Batch 2 browser QA confirmed 姚凯榕 row 10 shows honest empty placeholders, accepts a ¥0 unit price, and clears validation after explicit teacher/type selection.
+- Real Batch 1 browser QA identified Briony, Hazel, and Jonah with their exact invalid price rows, and each error item navigated to the correct report.
+- Real Batch 2 browser QA confirmed 方小舟 row 10 shows honest empty placeholders, accepts a ¥0 unit price, and clears validation after explicit teacher/type selection.
 
 ## Remaining severity
 

@@ -13,7 +13,7 @@ function draft(overrides: Partial<FeedbackTaskDraft> = {}): FeedbackTaskDraft {
     courseMonth: "2026-08",
     collectionMonth: "2026-09",
     studentRecordId: "student-1",
-    studentName: "姚凯榕",
+    studentName: "方小舟",
     teacherSourceName: "应雁心",
     teacherCanonicalName: "应雁心",
     courseNames: ["IG数学"],
@@ -72,7 +72,7 @@ describe("task sync reconciliation", () => {
   });
 
   it("freezes an answered task's lessons: later schedule changes no longer touch it", async () => {
-    const lesson = (id: string, hours: string) => ({ 上课时间: "2026-10-20 10:00:00", 老师: "应雁心", 学生: "姚凯榕", 课程时长: hours, 记录ID: id });
+    const lesson = (id: string, hours: string) => ({ 上课时间: "2026-10-20 10:00:00", 老师: "应雁心", 学生: "方小舟", 课程时长: hours, 记录ID: id });
     const created = await buildTaskSyncPlan({ existing: [], drafts: [draft({ lessons: [lesson("lesson-1", "2")] })], publicTokenPepper: pepper });
     const answered = { ...created.create[0]!, status: "completed" as const, studentResponseId: "rec-1" };
     // 评价后课表又加了一节、原来那节改了时长

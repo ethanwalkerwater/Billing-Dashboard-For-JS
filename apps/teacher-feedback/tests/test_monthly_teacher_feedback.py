@@ -497,19 +497,19 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
                     {
                         "提交时间": "2026/02/05",
                         "老师名": "包天翊",
-                        "学员名": "Charlie",
+                        "学员名": "Freddie",
                         "填写人身份": "学生",
                     },
                     {
                         "提交时间": "2026/03/09",
                         "老师名": "包天翊",
-                        "学员名": "Charlie",
+                        "学员名": "Freddie",
                         "填写人身份": "学生",
                     },
                     {
                         "提交时间": "2026/03/09",
                         "老师名": "包天翊",
-                        "学员名": "Kelvin",
+                        "学员名": "Morgan",
                         "填写人身份": "学生",
                     },
                 ],
@@ -526,13 +526,13 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
 
             self.assertEqual(2, len(records))
             self.assertEqual(2, stats["feedback_rows_in_month"])
-            self.assertEqual({"Charlie", "Kelvin"}, {r["student"] for r in records})
+            self.assertEqual({"Freddie", "Morgan"}, {r["student"] for r in records})
 
     def test_read_feedback_latest_can_keep_first_submission(self):
         with tempfile.TemporaryDirectory() as tmp:
             feedback_csv = Path(tmp) / "feedback.csv"
             rows = [
-                {"提交时间": f"2026/03/0{day} 10:00", "老师姓名": "包天翊", "学生姓名": "Charlie", "身份": "学生本人"}
+                {"提交时间": f"2026/03/0{day} 10:00", "老师姓名": "包天翊", "学生姓名": "Freddie", "身份": "学生本人"}
                 for day in (9, 5, 7)
             ]
             self.write_csv(feedback_csv, ["提交时间", "老师姓名", "学生姓名", "身份"], rows)
@@ -560,25 +560,25 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
                     {
                         "提交时间": "2026/03/26",
                         "老师名": "包天翊",
-                        "学员名": "Charlie",
+                        "学员名": "Freddie",
                         "填写人身份": "学生",
                     },
                     {
                         "提交时间": "2026/03/27",
                         "老师名": "包天翊",
-                        "学员名": "Charlie",
+                        "学员名": "Freddie",
                         "填写人身份": "学生",
                     },
                     {
                         "提交时间": "2026/04/09",
                         "老师名": "包天翊",
-                        "学员名": "Kelvin",
+                        "学员名": "Morgan",
                         "填写人身份": "学生",
                     },
                     {
                         "提交时间": "2026/04/13",
                         "老师名": "包天翊",
-                        "学员名": "Lucas",
+                        "学员名": "Basil",
                         "填写人身份": "学生",
                     },
                 ],
@@ -597,7 +597,7 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
 
             self.assertEqual(2, len(records))
             self.assertEqual(2, stats["feedback_rows_in_month"])
-            self.assertEqual({"Charlie", "Kelvin"}, {r["student"] for r in records})
+            self.assertEqual({"Freddie", "Morgan"}, {r["student"] for r in records})
 
     def test_read_feedback_latest_supports_day_first_dates_with_optional_time(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -621,7 +621,7 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
                     {
                         "提交时间": "13/08/2026 09:30:15",
                         "老师名": "Kevin Liu",
-                        "学员名": "Charlie",
+                        "学员名": "Freddie",
                         "填写人身份": "家长/监护人",
                     },
                 ],
@@ -639,7 +639,7 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
 
             self.assertEqual(3, len(records))
             self.assertEqual(0, stats["feedback_rows_invalid_date"])
-            self.assertEqual({"Alice", "Bob", "Charlie"}, {r["student"] for r in records})
+            self.assertEqual({"Alice", "Bob", "Freddie"}, {r["student"] for r in records})
 
     def test_generate_report_rejects_unrecognized_feedback_dates(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -775,21 +775,21 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
         raw_feedback_records = [
             {
                 "teacher": "包天翊",
-                "student": "Gavin",
+                "student": "Rowan",
                 "identity": "学生",
                 "submitted_at": None,
                 "raw_row": {},
             },
             {
                 "teacher": "包天翊",
-                "student": "Gavin",
+                "student": "Rowan",
                 "identity": "家长/监护人",
                 "submitted_at": None,
                 "raw_row": {},
             },
             {
                 "teacher": "包天翊",
-                "student": "Kelvin",
+                "student": "Morgan",
                 "identity": "学生",
                 "submitted_at": None,
                 "raw_row": {},
@@ -799,8 +799,8 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
         merged_records = [
             MODULE.FeedbackRecord(
                 teacher="包天翊",
-                student="Gavin",
-                student_raw_name="Gavin",
+                student="Rowan",
+                student_raw_name="Rowan",
                 identity="合并",
                 source_identities="学生|家长/监护人",
                 submitted_at="2026-03-09 00:00:00",
@@ -808,8 +808,8 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
             ),
             MODULE.FeedbackRecord(
                 teacher="包天翊",
-                student="Kelvin",
-                student_raw_name="Kelvin",
+                student="Morgan",
+                student_raw_name="Morgan",
                 identity="合并",
                 source_identities="学生",
                 submitted_at="2026-03-09 00:00:00",
@@ -819,14 +819,14 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
         MODULE.apply_weights(
             records=merged_records,
             teacher_total_hours={"包天翊": 4.0},
-            teacher_student_hours={("包天翊", "Gavin"): 2.0, ("包天翊", "Kelvin"): 2.0},
-            student_total_hours={"Gavin": 2.0, "Kelvin": 2.0},
+            teacher_student_hours={("包天翊", "Rowan"): 2.0, ("包天翊", "Morgan"): 2.0},
+            student_total_hours={"Rowan": 2.0, "Morgan": 2.0},
         )
 
         summary = MODULE.build_teacher_summary(
             records=merged_records,
             teacher_total_hours={"包天翊": 4.0},
-            teacher_student_hours={("包天翊", "Gavin"): 2.0, ("包天翊", "Kelvin"): 2.0},
+            teacher_student_hours={("包天翊", "Rowan"): 2.0, ("包天翊", "Morgan"): 2.0},
             raw_feedback_records=raw_feedback_records,
         )
 
@@ -1119,8 +1119,8 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
             feedback_records = [
                 MODULE.FeedbackRecord(
                     teacher="包天翊",
-                    student="Kelvin",
-                    student_raw_name="Kelvin",
+                    student="Morgan",
+                    student_raw_name="Morgan",
                     identity="学生",
                     source_identities="学生",
                     submitted_at="2026-03-09 00:00:00",

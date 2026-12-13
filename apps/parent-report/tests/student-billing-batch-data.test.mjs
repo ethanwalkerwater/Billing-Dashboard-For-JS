@@ -11,15 +11,15 @@ import {
 } from "../src/student-billing-batch-data.mjs";
 
 test("cleanStudentName removes trailing ids and dangling dashes", () => {
-  assert.equal(cleanStudentName("Daniel 周恩东-3735"), "Daniel 周恩东");
-  assert.equal(cleanStudentName("Mobby-3140"), "Mobby");
-  assert.equal(cleanStudentName("Archer-"), "Archer");
-  assert.equal(cleanStudentName("沈佑一"), "沈佑一");
+  assert.equal(cleanStudentName("Martin 程小川-3735"), "Martin 程小川");
+  assert.equal(cleanStudentName("Pippa-3140"), "Pippa");
+  assert.equal(cleanStudentName("Hunter-"), "Hunter");
+  assert.equal(cleanStudentName("叶小松"), "叶小松");
 });
 
 test("safeFileName strips path-hostile characters", () => {
-  assert.equal(safeFileName("Daniel/周恩东:2026"), "Daniel周恩东2026");
-  assert.equal(safeFileName("  Ivy   Wang  "), "Ivy Wang");
+  assert.equal(safeFileName("Martin/程小川:2026"), "Martin程小川2026");
+  assert.equal(safeFileName("  Ada   Wang  "), "Ada Wang");
 });
 
 test("parseRawRows reads whitespace-separated raw row numbers", () => {
@@ -29,26 +29,26 @@ test("parseRawRows reads whitespace-separated raw row numbers", () => {
 
 test("parseCompleteBillingCsv parses grouped billing rows", () => {
   const csv = `学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行
-"Daniel 周恩东-3735",2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,"1,000",100,,2000,2000,"2 3"
-"Archer-",2026-03,高老师,IG物理,1v1,正常上课,1,0,800,100,,800,800,"4"`;
+"Martin 程小川-3735",2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,"1,000",100,,2000,2000,"2 3"
+"Hunter-",2026-03,高老师,IG物理,1v1,正常上课,1,0,800,100,,800,800,"4"`;
 
   const rows = parseCompleteBillingCsv(csv, "fixture.csv");
 
   assert.equal(rows.length, 2);
-  assert.equal(rows[0].studentName, "Daniel 周恩东-3735");
-  assert.equal(rows[0].displayStudentName, "Daniel 周恩东");
+  assert.equal(rows[0].studentName, "Martin 程小川-3735");
+  assert.equal(rows[0].displayStudentName, "Martin 程小川");
   assert.equal(rows[0].month, "2026-03");
   assert.equal(rows[0].unitPrice, 1000);
   assert.equal(rows[0].grossAmount, 2000);
   assert.equal(rows[0].payableAmount, 2000);
   assert.deepEqual(rows[0].rawRows, [2, 3]);
-  assert.equal(rows[1].displayStudentName, "Archer");
+  assert.equal(rows[1].displayStudentName, "Hunter");
 });
 
 test("buildRawScheduleLookup normalizes raw schedule rows by CSV line number", () => {
   const scheduleCsv = `学生,老师,课程类型,授课类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消,上课地点,学员课程ID,老师课程ID,日程 ID
-Ivy-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
-Ivy-2488,李品轩,Alevel物理,1v1,2026/03/22 10:00,2026/03/22 12:00,650,2,910,0h-70%,校区,S2,T2,D2`;
+Ada-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
+Ada-2488,李品轩,Alevel物理,1v1,2026/03/22 10:00,2026/03/22 12:00,650,2,910,0h-70%,校区,S2,T2,D2`;
 
   const lookup = buildRawScheduleLookup(scheduleCsv);
 
@@ -60,17 +60,17 @@ Ivy-2488,李品轩,Alevel物理,1v1,2026/03/22 10:00,2026/03/22 12:00,650,2,910,
 
 test("buildStudentReports joins grouped billing rows to raw schedule details", () => {
   const billingRows = parseCompleteBillingCsv(`学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行
-Ivy-2488,2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"2"
-Ivy-2488,2026-03,李品轩,Alevel物理,1v1,0h-70%,2,2,650.8,70,临时请假,1301.6,910.8,"3"`);
+Ada-2488,2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"2"
+Ada-2488,2026-03,李品轩,Alevel物理,1v1,0h-70%,2,2,650.8,70,临时请假,1301.6,910.8,"3"`);
   const scheduleLookup = buildRawScheduleLookup(`学生,老师,课程类型,授课类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消,上课地点,学员课程ID,老师课程ID,日程 ID
-Ivy-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
-Ivy-2488,李品轩,Alevel物理,1v1,2026/03/22 10:00,2026/03/22 12:00,650,2,910,0h-70%,校区,S2,T2,D2`);
+Ada-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
+Ada-2488,李品轩,Alevel物理,1v1,2026/03/22 10:00,2026/03/22 12:00,650,2,910,0h-70%,校区,S2,T2,D2`);
 
   const reports = buildStudentReports(billingRows, scheduleLookup);
 
   assert.equal(reports.length, 1);
-  assert.equal(reports[0].studentName, "Ivy");
-  assert.equal(reports[0].studentId, "Ivy-2488");
+  assert.equal(reports[0].studentName, "Ada");
+  assert.equal(reports[0].studentId, "Ada-2488");
   assert.equal(reports[0].month, "2026-03");
   assert.equal(reports[0].totals.grossAmount, 3301.6);
   assert.equal(reports[0].totals.payableAmount, 2910.8);
@@ -83,11 +83,11 @@ Ivy-2488,李品轩,Alevel物理,1v1,2026/03/22 10:00,2026/03/22 12:00,650,2,910,
 
 test("buildStudentReports matches calendar lessons by student and month instead of raw rows", () => {
   const billingRows = parseCompleteBillingCsv(`学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行
-Ivy-2488,2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"2"`);
+Ada-2488,2026-03,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,"2"`);
   const scheduleLookup = buildRawScheduleLookup(`学生,老师,课程类型,授课类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消,上课地点,学员课程ID,老师课程ID,日程 ID
 Other-0001,张劭景,Alevel数学,1v1,2026/03/01 10:00,2026/03/01 12:00,1000,2,2000,,校区,S0,T0,D0
-Ivy-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
-Ivy-2488,李品轩,Alevel物理,1v1,2026/04/07 15:15,2026/04/07 17:15,1000,2,2000,,校区,S2,T2,D2`);
+Ada-2488,李品轩,Alevel物理,1v1,2026/03/07 15:15,2026/03/07 17:15,1000,2,2000,,校区,S1,T1,D1
+Ada-2488,李品轩,Alevel物理,1v1,2026/04/07 15:15,2026/04/07 17:15,1000,2,2000,,校区,S2,T2,D2`);
 
   const reports = buildStudentReports(billingRows, scheduleLookup);
 
@@ -100,13 +100,13 @@ test("buildStudentReports combines uploaded months per student and renders every
   const { prepareReportForEditing, updateCourseLine, buildConfirmedReport, updatePrepay, validateReport } = await import("../web/src/report-model.js");
   const { renderStudentBillingReportHtml } = await import("../src/render-student-billing-report.mjs");
   const header = "学生名,月份,老师,课程类型,授课类型,取消/上课状态,总时长（h）,取消时长（h）,课程单价（¥）,折扣（%）,折扣原因,总金额（¥）,实际金额（¥）,原始行";
-  const rows = ["2027-01", "2026-11", "2026-12"].flatMap((month) => parseCompleteBillingCsv(`${header}\nIvy-2488,${month},李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,2`, `${month}.csv`));
+  const rows = ["2027-01", "2026-11", "2026-12"].flatMap((month) => parseCompleteBillingCsv(`${header}\nAda-2488,${month},李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,2`, `${month}.csv`));
   rows.push(...parseCompleteBillingCsv(`${header}\nOther-0001,2026-12,李品轩,Alevel物理,1v1,正常上课,2,0,1000,100,,2000,2000,2`));
   const lookup = buildRawScheduleLookup(`学生,老师,课程类型,授课类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消
-Ivy-2488,李品轩,Alevel物理,1v1,2026/11/07 15:15,2026/11/07 17:15,1000,2,2000,
-Ivy-2488,李品轩,Alevel物理,1v1,2026/12/07 15:15,2026/12/07 17:15,1000,2,2000,
-Ivy-2488,李品轩,Alevel物理,1v1,2027/01/07 15:15,2027/01/07 17:15,1000,2,2000,
-Ivy-2488,李品轩,Alevel物理,1v1,2027/02/07 15:15,2027/02/07 17:15,1000,2,2000,
+Ada-2488,李品轩,Alevel物理,1v1,2026/11/07 15:15,2026/11/07 17:15,1000,2,2000,
+Ada-2488,李品轩,Alevel物理,1v1,2026/12/07 15:15,2026/12/07 17:15,1000,2,2000,
+Ada-2488,李品轩,Alevel物理,1v1,2027/01/07 15:15,2027/01/07 17:15,1000,2,2000,
+Ada-2488,李品轩,Alevel物理,1v1,2027/02/07 15:15,2027/02/07 17:15,1000,2,2000,
 Other-0001,李品轩,Alevel物理,1v1,2026/12/07 15:15,2026/12/07 17:15,1000,2,2000,`);
   const reports = buildStudentReports(rows, lookup);
   assert.equal(reports.length, 2);
@@ -142,8 +142,8 @@ Other-0001,李品轩,Alevel物理,1v1,2026/12/07 15:15,2026/12/07 17:15,1000,2,2
 
 test("buildStudentReports keeps only uploaded months when the schedule spans a gap", () => {
   const rows = parseCompleteBillingCsv(`学生名,月份,老师,课程类型,总时长（h）,实际金额（¥）
-Ivy-2488,2026-07,李品轩,物理,2,2000
-Ivy-2488,2026-09,李品轩,物理,2,2000`);
+Ada-2488,2026-07,李品轩,物理,2,2000
+Ada-2488,2026-09,李品轩,物理,2,2000`);
   const report = buildStudentReports(rows, buildRawScheduleLookup("学生,老师,上课时间"))[0];
   assert.deepEqual(report.calendars.map((calendar) => calendar.month), ["2026-07", "2026-09"]);
   assert.equal(report.monthLabel, "2026年7月、2026年9月");

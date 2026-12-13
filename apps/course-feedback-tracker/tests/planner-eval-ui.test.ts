@@ -11,7 +11,7 @@ import type { PostgrestLike } from "../src/shared/rdb";
 
 const statuses: PlannerEvalTaskStatus[] = ["unsent", "sent", "completed", "declined"];
 const tasks: PlannerEvalTask[] = statuses.flatMap((parentStatus) => statuses.map((studentStatus) => ({
-  taskId: `${parentStatus}-${studentStatus}`, evalMonth: "2026-11", studentId: "student", studentName: "杨呈悦 Joy",
+  taskId: `${parentStatus}-${studentStatus}`, evalMonth: "2026-11", studentId: "student", studentName: "白小葵 Ann",
   plannerUserId: "planner", plannerName: "周宁", plannerRoleSnapshot: "planner", parentStatus, studentStatus,
   parentResponseId: null, studentResponseId: null, frozen: false,
 })));
@@ -28,12 +28,12 @@ test("进度分类覆盖双方状态组合，拒绝仍属未评，冻结任务�
   }
 });
 
-test("两版问卷链接均预填原始姓名和月份，保留 Joy、空格与特殊字符", () => {
+test("两版问卷链接均预填原始姓名和月份，保留 Ann、空格与特殊字符", () => {
   for (const side of ["parent", "student"] as const) {
     const url = new URL(buildPlannerEvalFormUrl({ baseUrl: `https://example.com/${side}?existing=1`,
-      plannerName: "周宁 & A", studentName: "杨呈悦 Joy", evalMonth: "2026-11", side }));
+      plannerName: "周宁 & A", studentName: "白小葵 Ann", evalMonth: "2026-11", side }));
     assert.equal(url.searchParams.get("prefill_规划老师"), "周宁 & A");
-    assert.equal(url.searchParams.get("prefill_学生姓名"), "杨呈悦 Joy");
+    assert.equal(url.searchParams.get("prefill_学生姓名"), "白小葵 Ann");
     assert.equal(url.searchParams.get("prefill_评价月份"), "2026-11");
     assert.equal(url.searchParams.get("prefill_表单身份"), side === "parent" ? "家长" : "学生");
     assert.equal(url.searchParams.get("existing"), "1");
@@ -183,7 +183,7 @@ function memoryDb(tables: Record<string, Record<string, unknown>[]>) {
 
 /** 11 月任务已占着家长答卷 rec1（教务改过标签），飞书里这份答卷被改成 12 月。typo=学生姓名填错、靠手工绑定才匹配上。 */
 function movedFixture({ typo = false, month = "2026-12" } = {}) {
-  const task = (month: string) => ({ task_id: `t-${month}`, eval_month: month, student_id: "s1", student_name: "杨呈悦", planner_user_id: "fs_p",
+  const task = (month: string) => ({ task_id: `t-${month}`, eval_month: month, student_id: "s1", student_name: "白小葵", planner_user_id: "fs_p",
     planner_name: "周宁", parent_status: month === "2026-11" ? "completed" : "sent", student_status: "unsent",
     parent_response_id: month === "2026-11" ? "rec1" : null, student_response_id: null, parent_sent_at: "2026-11-01", student_sent_at: null, frozen: false });
   const tables: Record<string, Record<string, unknown>[]> = {
@@ -193,7 +193,7 @@ function movedFixture({ typo = false, month = "2026-12" } = {}) {
       comment: "谢谢老师", tag_primary: "服务态度", tag_updated_by: "fs_admin" }],
     planner_eval_bindings: typo ? [{ response_record_id: "rec1", task_id: "t-2026-11", form_side: "parent", actor: "fs_admin" }] : [],
   };
-  const record = { record_id: "rec1", created_time: 1764547200000, fields: { 表单身份: "家长", 评价月份: month, 规划老师: "周宁", 学生姓名: typo ? "杨呈月" : "杨呈悦",
+  const record = { record_id: "rec1", created_time: 1764547200000, fields: { 表单身份: "家长", 评价月份: month, 规划老师: "周宁", 学生姓名: typo ? "杨呈月" : "白小葵",
     及时回应: "非常同意", 升学规划: "同意", 有效跟进: "同意", 感到满意: "满意", 您最想反馈的一句话: "谢谢老师" } };
   const deps = { db: memoryDb(tables), getUid: () => "pe_admin", env: (name: string) => name,
     feishu: () => ({ client: { listAllRecords: async ({ tableId }: { tableId: string }) => (tableId === "PLANNER_EVAL_PARENT_TABLE_ID" ? [record] : []) } }) } as never;

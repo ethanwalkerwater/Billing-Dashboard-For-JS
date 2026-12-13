@@ -9,20 +9,20 @@ import {
 
 test("deriveWebPdfOutputPath puts the pdf into the web output folder", () => {
   const result = deriveWebPdfOutputPath(
-    "outputs/parent_reports/claude-ivy-2488-2026-03.html",
+    "outputs/parent_reports/claude-ada-2488-2026-03.html",
   );
   assert.equal(
     result,
-    path.resolve("outputs/parent_reports_web/claude-ivy-2488-2026-03.pdf"),
+    path.resolve("outputs/parent_reports_web/claude-ada-2488-2026-03.pdf"),
   );
 });
 
 test("deriveWebPdfOutputPath honors a custom output directory", () => {
   const result = deriveWebPdfOutputPath(
-    "/tmp/whatever/codex-ivy-2488-2026-03.html",
+    "/tmp/whatever/codex-ada-2488-2026-03.html",
     "/tmp/out",
   );
-  assert.equal(result, "/tmp/out/codex-ivy-2488-2026-03.pdf");
+  assert.equal(result, "/tmp/out/codex-ada-2488-2026-03.pdf");
 });
 
 test("buildWebPdfOptions produces a vector continuous-page config", () => {

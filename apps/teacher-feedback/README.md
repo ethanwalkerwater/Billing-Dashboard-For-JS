@@ -110,8 +110,8 @@ python3 apps/teacher-feedback/scripts/monthly_teacher_feedback.py \
 - 把 `templates/name_mapping_template.csv` 复制为 `templates/name_mapping.csv` 后持续维护。
 - 建议优先维护：
   - 老师名后缀（如“老师”）统一
-  - 英文名空格统一（如 `Lucas Zhang` -> `LucasZhang`）
-  - 中英文混合名空格统一（如 `Stephen 杨` -> `Stephen杨`）
+  - 英文名空格统一（如 `Basil Zhang` -> `BasilZhang`）
+  - 中英文混合名空格统一（如 `Harold 王` -> `Harold王`）
 
 ## 6. Dashboard 使用说明
 - 指标切换：每个指标独立显示并按分值从高到低排序，不混图。

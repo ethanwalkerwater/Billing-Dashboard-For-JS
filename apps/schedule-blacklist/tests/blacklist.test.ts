@@ -28,7 +28,7 @@ const config: Config = {
   keyFieldIds: { teacher: "fldT", student: "fldS", startsAt: "fldStart" },
 };
 
-const pair = (over: Partial<Pair> = {}): Pair => ({ id: "recP1", teacher: "林川", studentId: "recS1", studentName: "赵可欣 Coco", studentCode: "1032", reason: "", addedBy: "陈晓", addedAt: NOW, ...over });
+const pair = (over: Partial<Pair> = {}): Pair => ({ id: "recP1", teacher: "林川", studentId: "recS1", studentName: "赵可欣 Momo", studentCode: "1032", reason: "", addedBy: "陈晓", addedAt: NOW, ...over });
 
 /** 假飞书：按表返回记录，记下发出的卡片和写入 */
 function fakeDeps(input: { pairs?: Record<string, unknown>[]; lessons?: Record<string, { fields: Record<string, unknown> }>; students?: Record<string, string>; teachers?: string[]; chatId?: string | null; failSendFor?: string; networkFailFor?: string; forbidden?: string[]; silentlyMissing?: string[]; sendCost?: number; alertOpenIds?: string[]; failAlertUpdate?: boolean; failDeleteOnce?: string; opCost?: number; createCost?: number; failSendCode?: number; renameTeacherTo?: string }) {
@@ -149,7 +149,7 @@ function fakeDeps(input: { pairs?: Record<string, unknown>[]; lessons?: Record<s
 
 /** 课表「老师」是多选：线上每行都是字符串数组；传数组就是合课 */
 const lessonFields = (teacher: string | string[], students: string[], startsAt: number) => ({ 老师: Array.isArray(teacher) ? teacher : [teacher], 学生: [{ record_ids: students, text: "x" }], 上课时间: startsAt, 下课时间: startsAt + 2 * HOUR, 课程类型: ["雅思口语"], 授课类型: "线上" });
-const pairFields = { 老师: "林川", 学生: "赵可欣 Coco-1032", 学生ID: "recS1", 原因: "家长要求换老师", 添加人: "陈晓", 添加时间: NOW };
+const pairFields = { 老师: "林川", 学生: "赵可欣 Momo-1032", 学生ID: "recS1", 原因: "家长要求换老师", 添加人: "陈晓", 添加时间: NOW };
 
 beforeEach(() => {
   resetCaches();
@@ -158,7 +158,7 @@ beforeEach(() => {
 
 describe("解析", () => {
   it("学员信息主列拆出名字和尾号", () => {
-    assert.deepEqual(parseStudentLabel("张三 Leo-3777"), { name: "张三 Leo", code: "3777" });
+    assert.deepEqual(parseStudentLabel("张三 Rex-3777"), { name: "张三 Rex", code: "3777" });
     assert.deepEqual(parseStudentLabel("李四-"), { name: "李四", code: "" });
     assert.deepEqual(parseStudentLabel("王五"), { name: "王五", code: "" });
   });
@@ -194,7 +194,7 @@ describe("撞黑名单", () => {
 
   it("多学生的课逐个查，按学生 ID 匹配（重名不误报）", () => {
     assert.equal(findConflicts(lesson(), [pair()], NOW).length, 1);
-    assert.equal(findConflicts(lesson(), [pair({ studentId: "recS2", studentName: "赵可欣 Coco" })], NOW).length, 0);
+    assert.equal(findConflicts(lesson(), [pair({ studentId: "recS2", studentName: "赵可欣 Momo" })], NOW).length, 0);
   });
 
   it("老师不同、已经开始的课、没有时间的课都不算", () => {
@@ -242,7 +242,7 @@ describe("撞黑名单", () => {
     assert.match(text, /家长要求/);
     assert.match(text, /record=recL/);
     assert.match(text, /teacher=%E6%9E%97%E5%B7%9D&student=recS1/);
-    assert.match(text, /\*\*林川\*\* 和 \*\*赵可欣 Coco · 1032\*\*/);
+    assert.match(text, /\*\*林川\*\* 和 \*\*赵可欣 Momo · 1032\*\*/);
     assert.doesNotMatch(JSON.stringify(alertCard({ lesson: lesson(), pairs: [pair()], config, operatorOpenId: "ou_x></at><at id=all" })), /id=all/);
   });
 
@@ -260,22 +260,22 @@ describe("撞黑名单", () => {
 
   it("多学生的课撞了两位：一张卡，写出是哪两位和各自原因，黑名单链接只带老师", () => {
     const text = JSON.stringify(alertCard({ lesson: lesson({ studentIds: ["recS1", "recS2", "recS3"] }), pairs: [pair(), pair({ studentId: "recS2", studentName: "孙一诺", studentCode: "", reason: "家长要求" })], config }));
-    assert.match(text, /这节课 3 位学生里，\*\*赵可欣 Coco · 1032\*\*、\*\*孙一诺\*\* 在 \*\*林川\*\* 的黑名单里/);
-    assert.match(text, /赵可欣 Coco · 1032：未填\\n孙一诺：家长要求/);
+    assert.match(text, /这节课 3 位学生里，\*\*赵可欣 Momo · 1032\*\*、\*\*孙一诺\*\* 在 \*\*林川\*\* 的黑名单里/);
+    assert.match(text, /赵可欣 Momo · 1032：未填\\n孙一诺：家长要求/);
     assert.match(text, /teacher=%E6%9E%97%E5%B7%9D"/);
   });
 
   it("合课撞了两位老师：一张卡逐位写清哪位老师和哪位学生，原因带上老师，链接不带老师", () => {
     const hits = [pair({ reason: "家长要求" }), pair({ id: "recP2", teacher: "周敏", studentId: "recS2", studentName: "孙一诺", studentCode: "", reason: "风格不合" })];
     const text = JSON.stringify(alertCard({ lesson: lesson({ teachers: ["林川", "周敏"], studentIds: ["recS1", "recS2"] }), pairs: hits, config }));
-    assert.match(text, /这节课 2 位老师合上，\*\*林川\*\* 和 \*\*赵可欣 Coco · 1032\*\*；\*\*周敏\*\* 和 \*\*孙一诺\*\* 在排课黑名单里/);
-    assert.match(text, /林川 × 赵可欣 Coco · 1032：家长要求\\n周敏 × 孙一诺：风格不合/);
+    assert.match(text, /这节课 2 位老师合上，\*\*林川\*\* 和 \*\*赵可欣 Momo · 1032\*\*；\*\*周敏\*\* 和 \*\*孙一诺\*\* 在排课黑名单里/);
+    assert.match(text, /林川 × 赵可欣 Momo · 1032：家长要求\\n周敏 × 孙一诺：风格不合/);
     assert.match(text, /"url":"https:\/\/app\.jsjy\.asia\/blacklist\/"/);
   });
 
   it("合课只撞了其中一位：照常写这位老师", () => {
     const text = JSON.stringify(alertCard({ lesson: lesson({ teachers: ["周敏", "林川"], studentIds: ["recS1"] }), pairs: [pair()], config }));
-    assert.match(text, /\*\*林川\*\* 和 \*\*赵可欣 Coco · 1032\*\* 在排课黑名单里/);
+    assert.match(text, /\*\*林川\*\* 和 \*\*赵可欣 Momo · 1032\*\* 在排课黑名单里/);
     assert.match(text, /teacher=%E6%9E%97%E5%B7%9D&student=recS1/);
   });
 });
@@ -296,9 +296,9 @@ describe("课表变更事件", () => {
     const { deps, sent, alertLog } = fakeDeps({ pairs: pairsData, lessons: { recOne: { fields: lessonFields(["周敏", "林川"], ["recS1"], NOW + HOUR) }, recBoth: { fields: lessonFields(["林川", "周敏"], ["recS1", "recS2"], NOW + 2 * HOUR) }, recNone: { fields: lessonFields(["周敏", "郑一"], ["recS1"], NOW + 3 * HOUR) } } });
     const result = await handleScheduleChange(deps, { actions: ["recOne", "recBoth", "recNone"].map((id) => ({ record_id: id, action: "record_added" })) });
     assert.deepEqual(result, { checked: 3, alerts: 2, skipped: 0, failed: 0 });
-    assert.match(JSON.stringify(sent[0].card), /\*\*林川\*\* 和 \*\*赵可欣 Coco · 1032\*\* 在排课黑名单里/);
-    assert.match(JSON.stringify(sent[1].card), /2 位老师合上，\*\*林川\*\* 和 \*\*赵可欣 Coco · 1032\*\*；\*\*周敏\*\* 和 \*\*李想 · 2041\*\*/);
-    assert.equal(alertLog[1]["撞了谁"], "林川 × 赵可欣 Coco · 1032、周敏 × 李想 · 2041");
+    assert.match(JSON.stringify(sent[0].card), /\*\*林川\*\* 和 \*\*赵可欣 Momo · 1032\*\* 在排课黑名单里/);
+    assert.match(JSON.stringify(sent[1].card), /2 位老师合上，\*\*林川\*\* 和 \*\*赵可欣 Momo · 1032\*\*；\*\*周敏\*\* 和 \*\*李想 · 2041\*\*/);
+    assert.equal(alertLog[1]["撞了谁"], "林川 × 赵可欣 Momo · 1032、周敏 × 李想 · 2041");
   });
 
   it("飞书隔几小时重推同一事件：「提醒记录」里已发送就不再发；新的改动（新事件）会再提醒", async () => {
@@ -763,7 +763,7 @@ describe("课表变更事件", () => {
   });
 
   it("网页查未来课：热缓存里列名过期（飞书拒绝旧列名）时刷新列名重试一次", async () => {
-    const { deps } = fakeDeps({ students: { recS1: "赵可欣 Coco-1032" }, pairs: [pairFields], lessons: { recL1: { fields: lessonFields("林川", ["recS1"], NOW + HOUR) } } });
+    const { deps } = fakeDeps({ students: { recS1: "赵可欣 Momo-1032" }, pairs: [pairFields], lessons: { recL1: { fields: lessonFields("林川", ["recS1"], NOW + HOUR) } } });
     await loadTeachers(deps); // 预热（旧列名「老师」）
     const originalFields = deps.feishu.listFields;
     deps.feishu.listFields = async (args) => (await originalFields(args)).map((f) => (f.field_name === "老师" ? { ...f, field_name: "授课老师" } : f));
@@ -792,7 +792,7 @@ describe("课表变更事件", () => {
 });
 
 describe("网站读写", () => {
-  const students = { recS1: "赵可欣 Coco-1032", recS2: "李想-2041", recS3: "李想-3310" };
+  const students = { recS1: "赵可欣 Momo-1032", recS2: "李想-2041", recS3: "李想-3310" };
 
   it("加一对：校验老师和学生、写入飞书、带回已排的课", async () => {
     const { deps, created, searches } = fakeDeps({ students, lessons: { recL1: { fields: lessonFields("林川", ["recS2"], NOW + HOUR) }, recOld: { fields: lessonFields("林川", ["recS2"], NOW - HOUR) } } });
@@ -824,7 +824,7 @@ describe("网站读写", () => {
 
   it("撤销删除：只认服务端签的凭据，带回原来的添加人和时间", async () => {
     const pairsData = [{ ...pairFields, 添加人: "刘佳", 添加时间: NOW - 86400_000 }];
-    const { deps, created } = fakeDeps({ students: { ...students, recS1: "赵可欣 Coco-1032" }, pairs: pairsData });
+    const { deps, created } = fakeDeps({ students: { ...students, recS1: "赵可欣 Momo-1032" }, pairs: pairsData });
     const handle = createHandler({ currentUid: () => "u1", findAdmin: async () => ({ role: "admin", display_name: "陈晓" }), internalKey: "k".repeat(48), service: () => deps, log: () => undefined });
     const removed = (await handle({ action: "remove", id: "recP1" })) as { restoreToken?: string };
     assert.ok(removed.restoreToken);
@@ -838,7 +838,7 @@ describe("网站读写", () => {
     const token2 = ((await handle2({ action: "remove", id: "recP1" })) as { restoreToken?: string }).restoreToken;
     const back = (await handle2({ action: "add", teacher: "林川", studentId: "recS1", restoreToken: token2 })) as { ok: boolean };
     assert.equal(back.ok, true);
-    assert.deepEqual([gone.created[0]["学生"], gone.created[0]["添加人"]], ["赵可欣 Coco-1032", "刘佳"]);
+    assert.deepEqual([gone.created[0]["学生"], gone.created[0]["添加人"]], ["赵可欣 Momo-1032", "刘佳"]);
     // 篡改、换了配对、过期的凭据都不认
     const [payload, sig] = (removed.restoreToken as string).split(".");
     const forged = Buffer.from(JSON.stringify({ teacher: "林川", studentId: "recS1", addedBy: "别人", addedAt: 1, exp: NOW + 1e9 })).toString("base64url");
@@ -903,7 +903,7 @@ describe("网站读写", () => {
 
 describe("云函数入口的权限", () => {
   function handlerWith(input: { uid?: string; admin?: AdminRow; key?: string }) {
-    const { deps } = fakeDeps({ pairs: [pairFields], students: { recS1: "赵可欣 Coco-1032" } });
+    const { deps } = fakeDeps({ pairs: [pairFields], students: { recS1: "赵可欣 Momo-1032" } });
     const reads: string[] = [];
     const original = deps.feishu.listRecords;
     deps.feishu.listRecords = async (args) => {

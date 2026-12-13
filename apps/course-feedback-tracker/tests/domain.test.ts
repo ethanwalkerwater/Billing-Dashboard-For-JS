@@ -13,8 +13,8 @@ import {
 import type { ScheduleRecord, StudentRecord } from "../src/domain/index";
 
 const students: StudentRecord[] = [
-  { recordId: "student-1", name: "姚凯榕" },
-  { recordId: "student-2", name: "Lucas Zhang" },
+  { recordId: "student-1", name: "方小舟" },
+  { recordId: "student-2", name: "Basil Zhang" },
 ];
 
 function schedule(overrides: Partial<ScheduleRecord> = {}): ScheduleRecord {
@@ -58,7 +58,7 @@ describe("task grouping", () => {
     );
     assert.deepEqual(
       result.tasks.map((task) => [task.teacherCanonicalName, task.studentName, task.scheduleRecordIds]),
-      [["蒋思芸", "姚凯榕", ["lesson-1", "lesson-2"]], ["张劭景", "姚凯榕", ["lesson-1"]]],
+      [["蒋思芸", "方小舟", ["lesson-1", "lesson-2"]], ["张劭景", "方小舟", ["lesson-1"]]],
     );
     assert.deepEqual(result.invalidRecords, [{ recordId: "lesson-3", reasons: ["缺少老师"] }]);
     assert.equal(new Set(result.tasks.flatMap((task) => task.scheduleRecordIds)).size, 2);
@@ -76,7 +76,7 @@ describe("task grouping", () => {
     );
 
     assert.equal(result.tasks.length, 2);
-    const yao = result.tasks.find((task) => task.studentName === "姚凯榕");
+    const yao = result.tasks.find((task) => task.studentName === "方小舟");
     assert.deepEqual(new Set(yao?.courseNames), new Set(["IG数学", "数学刷题班"]));
     assert.equal(yao?.courseMonth, "2026-08");
     assert.equal(yao?.collectionMonth, "2026-09");
@@ -194,12 +194,12 @@ describe("form URL", () => {
     const value = buildPrefilledFormUrl({
       baseUrl: "https://example.feishu.cn/share/base/form/demo",
       teacherName: "应雁心",
-      studentName: "姚凯榕",
+      studentName: "方小舟",
       courseMonth: "2026-10",
     });
     const url = new URL(value);
     assert.equal(url.searchParams.get(FORM_PREFILL_KEYS.teacher), "应雁心");
-    assert.equal(url.searchParams.get(FORM_PREFILL_KEYS.student), "姚凯榕");
+    assert.equal(url.searchParams.get(FORM_PREFILL_KEYS.student), "方小舟");
     assert.equal(url.searchParams.get("prefill_反馈课程月份"), "2026-10");
     assert.equal(url.searchParams.get("hide_反馈课程月份"), "1");
     // 业务方决定不用任务 ID，URL 里不能出现它。
