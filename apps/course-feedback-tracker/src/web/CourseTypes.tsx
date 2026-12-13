@@ -11,9 +11,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { COURSE_TEACHING_TYPES, NON_COURSE_KEYWORDS, canonicalizeName, classifyLesson } from "@/domain";
 import type { LessonKindSource } from "@/domain";
 import { cn } from "@/lib/utils";
-import { parseCsv } from "@/server/export/csv";
+import { parseCsv, splitTeacherCell } from "@/server/export/csv";
 import { LIVE_SCORES_FROM } from "@/server/scores/recompute";
-import { COURSE_TYPE_RULES_TABLE, SCORE_RESULTS_TABLE, SNAPSHOTS_TABLE } from "@/shared/rdb";
+import { COURSE_TYPE_RULES_TABLE, SCORE_SUMMARIES_VIEW, SNAPSHOTS_TABLE } from "@/shared/rdb";
 import { PageHeader } from "./AppNav";
 import type { Page } from "./AppNav";
 import { callFeedbackApi, db } from "./cloudbase";
@@ -90,8 +90,8 @@ function useCourseTypes() {
           row.lessons += 1;
           row.hours += hours;
           row.teachingTypes.set(teachingType || "空", (row.teachingTypes.get(teachingType || "空") ?? 0) + 1);
-          const teacher = cells[col("老师")];
-          if (teacher) row.teachers.set(teacher, (row.teachers.get(teacher) ?? 0) + hours);
+          // 合上的课（「A、B」）每位老师各记这节课的课时
+          for (const teacher of splitTeacherCell(cells[col("老师")] ?? "")) row.teachers.set(teacher, (row.teachers.get(teacher) ?? 0) + hours);
           if (kind.isCourse) {
             row.autoCourseLessons += 1;
             row.courseHours += hours;
@@ -195,7 +195,7 @@ export function CourseTypes({ page, onPageChange, onSignOut }: { page: Page; onP
               },
             );
       if (result.error) throw new Error(result.error.message);
-      const drafts = await db.from(SCORE_RESULTS_TABLE).select<{ course_month: string }>("course_month").eq("status", "draft");
+      const drafts = await db.from(SCORE_SUMMARIES_VIEW).select<{ course_month: string }>("course_month").eq("status", "draft");
       const draftMonths = (drafts.data ?? []).map((row) => row.course_month).filter((month) => month >= LIVE_SCORES_FROM);
       for (const courseMonth of draftMonths) await callFeedbackApi({ action: "recompute-scores", courseMonth });
       await reload();

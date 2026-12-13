@@ -10,8 +10,8 @@ import {
   validateCancellation,
 } from "./rules";
 import type { CancellableLesson, CancellationReason, CancellationTier, ListedLesson } from "./rules";
-import { formatLessonTime, groupAlertCard, groupCancellationCard, teacherCancellationCard } from "./messages";
-import type { FeishuCard } from "./messages";
+import { formatLessonTime, groupAlertCard, groupCancellationCard, teacherCancellationCard, teacherLabel } from "./messages";
+import type { FeishuCard, TeacherNotice } from "./messages";
 
 /** 取消编号的有效期：学生在选课页点确认后，30 分钟内提交问卷才有效。 */
 export const INTENT_TTL_MS = 30 * 60_000;
@@ -86,6 +86,8 @@ export interface CancellationDeps {
     user(openId: string, card: FeishuCard): Promise<void>;
     group(card: FeishuCard): Promise<void>;
   };
+  /** 「老师-日历」没填的老师按名字查飞书账号（老师信息表）；没配就只靠「老师-日历」 */
+  teacherOpenId?(name: string): Promise<string | null>;
 }
 
 export class CancellationError extends Error {
@@ -144,7 +146,7 @@ export async function createIntent(
     studentName: link.studentName,
     scheduleRecordId,
     lessonLabel: `${formatLessonTime(lesson)} · ${lesson.courseName}`,
-    teacherName: lesson.teacherName,
+    teacherName: teacherLabel(lesson),
     lessonStartMs: lesson.startMs,
     createdMs: nowMs,
     expiresMs: nowMs + INTENT_TTL_MS,
@@ -230,15 +232,20 @@ export async function processRequest(deps: CancellationDeps, requestRecordId: st
 
   await deps.requests.writeResult(requestRecordId, `已生效：${tier}（${tierLabel(tier)}）`);
   const context = { studentName: intent.studentName, lesson, tier, tierText: tierLabel(tier), request };
-  let teacherNotified = false;
-  if (lesson.teacherOpenId) {
-    try {
-      await deps.notify.user(lesson.teacherOpenId, teacherCancellationCard(context));
-      teacherNotified = true;
-    } catch {
-      teacherNotified = false;
+  // 课上列出的老师每位都私聊；一位查不到或发失败不影响其他老师和教务群
+  const notices: TeacherNotice[] = [];
+  const sent = new Set<string>();
+  const teachers = lesson.teachers.length ? lesson.teachers : [{ name: "", openId: null }];
+  for (const teacher of [...teachers, ...(lesson.otherCalendarPeople ?? [])]) {
+    let openId = teacher.openId;
+    if (!openId && teacher.name && deps.teacherOpenId) openId = await deps.teacherOpenId(teacher.name).catch(() => null);
+    let notified = Boolean(openId && sent.has(openId));
+    if (openId && !notified) {
+      notified = await deps.notify.user(openId, teacherCancellationCard(context)).then(() => true, () => false);
+      if (notified) sent.add(openId);
     }
+    notices.push({ name: teacher.name, openId, notified });
   }
-  await deps.notify.group(groupCancellationCard({ ...context, teacherNotified }));
+  await deps.notify.group(groupCancellationCard({ ...context, notices }));
   return { status: "applied", tier };
 }

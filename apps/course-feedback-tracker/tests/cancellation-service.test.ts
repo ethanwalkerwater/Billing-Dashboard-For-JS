@@ -19,8 +19,7 @@ function harness(overrides: { lesson?: Partial<CancellableLesson>; now?: number 
   const lesson: CancellableLesson = {
     recordId: "recLesson",
     studentRecordIds: ["stuA"],
-    teacherName: "黄钢",
-    teacherOpenId: "ou_teacher",
+    teachers: [{ name: "黄钢", openId: "ou_teacher" }],
     courseName: "IG英语",
     startMs: START,
     endMs: START + 2 * HOUR,
@@ -159,7 +158,7 @@ test("intent creation refuses links, lessons and students that do not match", as
 });
 
 test("sick leave is written as 学生病假-0% and a teacher without Feishu account triggers a manual reminder", async () => {
-  const h = harness({ lesson: { teacherOpenId: null } });
+  const h = harness({ lesson: { teachers: [{ name: "黄钢", openId: null }] } });
   const { intentId } = await createIntent(h.deps, "tokA", "recLesson");
   h.submit("recSick", intentId, "sick");
   assert.deepEqual(await processRequest(h.deps, "recSick"), { status: "applied", tier: "学生病假-0%" });
@@ -181,7 +180,7 @@ test("a failed schedule write keeps the request pending and alerts the group", a
 });
 
 test("a missing teacher is explicit and a failed private message does not claim the account is missing", async () => {
-  const h = harness({ lesson: { teacherName: "", scheduleUrl: undefined } });
+  const h = harness({ lesson: { teachers: [{ name: "", openId: "ou_teacher" }], scheduleUrl: undefined } });
   h.deps.notify.user = async () => { throw new Error("message failed"); };
   const { intentId } = await createIntent(h.deps, "tokA", "recLesson");
   h.submit("recReq1", intentId);
@@ -189,4 +188,50 @@ test("a missing teacher is explicit and a failed private message does not claim 
   assert.match(text(h.groupCards[0].header), /老师未填写/);
   assert.match(text(h.groupCards[0]), /私聊发送失败/);
   assert.doesNotMatch(text(h.groupCards[0]), /没有对应飞书账号|查看本节课课表|undefined/);
+});
+
+test("合上的课：标题列出全部老师，每位老师都私聊，没账号的那位请教务手动告知", async () => {
+  const h = harness({ lesson: { teachers: [{ name: "蒋思芸", openId: "ou_a" }, { name: "张劭景", openId: null }, { name: "李寅鑫", openId: "ou_c" }] } });
+  h.deps.notify.user = async (openId, card) => {
+    if (openId === "ou_c") throw new Error("message failed");
+    h.userCards.push([openId, card]);
+  };
+  const { intentId } = await createIntent(h.deps, "tokA", "recLesson");
+  assert.equal(h.intents.get(intentId)?.teacherName, "蒋思芸、张劭景、李寅鑫");
+  h.submit("recJoint", intentId);
+  assert.equal((await processRequest(h.deps, "recJoint")).status, "applied");
+  assert.deepEqual(h.userCards.map(([openId]) => openId), ["ou_a"]);
+  assert.match(text(h.userCards[0][1].header), /蒋思芸、张劭景、李寅鑫 · Kiki 的课程已取消/);
+  const group = text(h.groupCards[0]);
+  assert.match(group, /<at id=ou_a><\/at> <at id=ou_c><\/at>/);
+  assert.match(group, /蒋思芸 已收到私聊通知/);
+  assert.match(group, /没能私聊通知老师（课表「老师-日历」没有对应飞书账号；私聊发送失败），请教务手动告知：张劭景、李寅鑫/);
+});
+
+test("「老师-日历」没填的老师按名字查飞书账号；查询出错不挡其他老师和教务群", async () => {
+  const h = harness({ lesson: { teachers: [{ name: "蒋思芸", openId: null }, { name: "张劭景", openId: null }] } });
+  h.deps.teacherOpenId = async (name) => {
+    if (name === "张劭景") throw new Error("no permission");
+    return "ou_found";
+  };
+  const { intentId } = await createIntent(h.deps, "tokA", "recLesson");
+  h.submit("recLookup", intentId);
+  assert.equal((await processRequest(h.deps, "recLookup")).status, "applied");
+  assert.deepEqual(h.userCards.map(([openId]) => openId), ["ou_found"]);
+  assert.match(text(h.groupCards[0]), /蒋思芸 已收到私聊通知/);
+  assert.match(text(h.groupCards[0]), /请教务手动告知：张劭景/);
+});
+
+test("「老师-日历」里对不上名字的人也私聊；对不上账号的老师仍请教务手动告知", async () => {
+  const h = harness({ lesson: {
+    teachers: [{ name: "蒋思芸", openId: null }, { name: "张劭景", openId: null }],
+    otherCalendarPeople: [{ name: "Cindy", openId: "ou_x" }, { name: "Jason", openId: "ou_y" }],
+  } });
+  const { intentId } = await createIntent(h.deps, "tokA", "recLesson");
+  h.submit("recCalendar", intentId);
+  assert.equal((await processRequest(h.deps, "recCalendar")).status, "applied");
+  assert.deepEqual(h.userCards.map(([openId]) => openId), ["ou_x", "ou_y"]);
+  assert.match(text(h.groupCards[0].header), /蒋思芸、张劭景 · Kiki/);
+  assert.match(text(h.groupCards[0]), /Cindy、Jason 已收到私聊通知/);
+  assert.match(text(h.groupCards[0]), /请教务手动告知：蒋思芸、张劭景/);
 });

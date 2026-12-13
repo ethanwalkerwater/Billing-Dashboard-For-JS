@@ -46,6 +46,24 @@ describe("month rules", () => {
 });
 
 describe("task grouping", () => {
+  it("一节课两位老师（飞书多选）：每位老师各一份任务、各记这节课；学生侧这节课仍只有一条课表记录", async () => {
+    const result = await groupScheduleIntoTasks(
+      [
+        schedule({ teacherNames: ["蒋思芸", "张劭景"] }),
+        schedule({ recordId: "lesson-2", teacherNames: ["蒋思芸"] }),
+        schedule({ recordId: "lesson-3", teacherNames: [] }),
+      ],
+      students,
+      { collectionMonth: "2026-09" },
+    );
+    assert.deepEqual(
+      result.tasks.map((task) => [task.teacherCanonicalName, task.studentName, task.scheduleRecordIds]),
+      [["蒋思芸", "姚凯榕", ["lesson-1", "lesson-2"]], ["张劭景", "姚凯榕", ["lesson-1"]]],
+    );
+    assert.deepEqual(result.invalidRecords, [{ recordId: "lesson-3", reasons: ["缺少老师"] }]);
+    assert.equal(new Set(result.tasks.flatMap((task) => task.scheduleRecordIds)).size, 2);
+  });
+
   it("deduplicates student-teacher pairs and merges course names", async () => {
     const result = await groupScheduleIntoTasks(
       [
