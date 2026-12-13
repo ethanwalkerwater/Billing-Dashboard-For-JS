@@ -14,3 +14,6 @@ custom-login-key*.json
 dist-thanks/
 
 dist-planner-eval/
+
+# 设计稿 Demo 只留本机（不进 Git，Tailwind 也不扫它）
+docs/student-feedback-demo/
