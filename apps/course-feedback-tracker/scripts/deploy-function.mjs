@@ -54,8 +54,17 @@ const required = [
   "CLOUDBASE_API_KEY",
   "FEISHU_LOGIN_BASE_URL",
   "CLOUDBASE_LOGIN_KEY",
+  // 规划评价同步要读的飞书表（缺了登录照样成功，点「同步」才报错）
+  "PLANNER_EVAL_APP_TOKEN",
+  "PLANNER_EVAL_PARENT_TABLE_ID",
+  "PLANNER_EVAL_STUDENT_TABLE_ID",
 ];
 const missing = required.filter((key) => !envVariables[key]);
+// 排课黑名单转发：配了内部密钥就必须够长、而且要有验签，不然转发会被静默跳过或被伪造
+if (envVariables.BLACKLIST_INTERNAL_KEY && (envVariables.BLACKLIST_INTERNAL_KEY.length < 32 || !envVariables.FEISHU_EVENT_ENCRYPT_KEY)) {
+  console.error("BLACKLIST_INTERNAL_KEY 要 32 位以上，并且要配 FEISHU_EVENT_ENCRYPT_KEY（只有它能证明事件是飞书发的）");
+  process.exit(1);
+}
 if (missing.length > 0) {
   console.error(`server.env 缺少：${missing.join("、")}`);
   process.exit(1);
@@ -72,5 +81,5 @@ delete config.framework;
 writeFileSync(generated, `${JSON.stringify(config, null, 2)}\n`);
 
 for (const name of process.argv.slice(2).length > 0 ? process.argv.slice(2) : ["feedback-api", "feedback-score"]) {
-  deployFunction({ root, name: name, configFile: generated });
+  deployFunction({ root, name, configFile: generated });
 }

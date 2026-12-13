@@ -2,11 +2,12 @@
  * 取消课程用到的飞书读写：课表（读窗口内的课、写「临时取消」）和「取消申请」问卷表。
  * 字段名集中在这里，切换到主课表时只改配置，不改代码。
  */
-import type { CancellableLesson, CancellationReason, CancellationTier } from "../../cancellation/rules";
+import { nameMatchKey } from "../../domain/identity";
+import type { CancellableLesson, CancellationReason, CancellationTier, LessonTeacher } from "../../cancellation/rules";
 import type { CancelRequest } from "../../cancellation/service";
 import { FORM_INTENT_FIELD } from "../../cancellation/service";
 import type { FeishuClient } from "../feishu/client";
-import { readLinkIds } from "../feishu/parsers";
+import { readLinkIds, readStringList } from "../feishu/parsers";
 import type { FeishuRecord } from "../feishu/types";
 
 export interface CancelFeishuConfig {
@@ -52,16 +53,33 @@ function readMs(value: unknown): number | null {
   return null;
 }
 
-/** 人员字段：[{ id: "ou_xxx", name }]；取第一位 */
-function readPersonOpenId(value: unknown): string | null {
+/** 人员字段：[{ id: "ou_xxx", name }]，可能有多人 */
+function readPeople(value: unknown): LessonTeacher[] {
   const list = Array.isArray(value) ? value : value ? [value] : [];
-  for (const item of list) {
-    if (item && typeof item === "object") {
-      const id = (item as Record<string, unknown>).id;
-      if (typeof id === "string" && id.startsWith("ou_")) return id;
-    }
-  }
-  return null;
+  return list.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const { id, name } = item as Record<string, unknown>;
+    return [{ name: typeof name === "string" ? name.trim() : "", openId: typeof id === "string" && id.startsWith("ou_") ? id : null }];
+  });
+}
+
+/**
+ * 「老师」列出的每位老师配上「老师-日历」里同名的人的 open_id。
+ * 飞书显示名常和课表名不同（英文名老师）：单老师课名字对不上时，日历里只有一个人就认作这位老师（一直这样用）。
+ * 合上的课不这样猜：日历里剩下的人可能是教务，配错了群卡片会写成「已通知」。对不上的老师留空（请教务告知），剩下的人照样私聊。
+ */
+export function readLessonTeachers(fields: Record<string, unknown>): Pick<CancellableLesson, "teachers" | "otherCalendarPeople"> {
+  const people = readPeople(fields["老师-日历"]);
+  const names = readStringList(fields["老师"]);
+  if (names.length === 0) return { teachers: people.filter((person) => person.name || person.openId), otherCalendarPeople: [] };
+  const unmatched = [...people];
+  const teachers = names.map((name) => {
+    const index = unmatched.findIndex((person) => person.name && nameMatchKey(person.name) === nameMatchKey(name));
+    return { name, openId: index < 0 ? null : unmatched.splice(index, 1)[0].openId };
+  });
+  const missing = teachers.filter((teacher) => !teacher.openId);
+  if (names.length === 1 && missing.length === 1 && unmatched.length === 1) missing[0].openId = unmatched.splice(0, 1)[0].openId;
+  return { teachers, otherCalendarPeople: unmatched.filter((person) => person.openId) };
 }
 
 /** 学生是关联字段时用学生表记录 ID；测试表若是文本字段，退回用逗号拆开的学生名 */
@@ -82,8 +100,7 @@ export function parseLesson(record: FeishuRecord): CancellableLesson | null {
   return {
     recordId: record.record_id,
     studentRecordIds: readStudentKeys(fields["学生"]),
-    teacherName: plainText(fields["老师"]) || plainText(fields["老师-日历"]),
-    teacherOpenId: readPersonOpenId(fields["老师-日历"]),
+    ...readLessonTeachers(fields),
     courseName: plainText(fields["课程类型"]),
     startMs,
     endMs,

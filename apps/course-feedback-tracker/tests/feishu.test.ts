@@ -34,6 +34,16 @@ describe("Feishu record parsers", () => {
     });
   });
 
+  it("课表「老师」是多选：数组、旧的裸字符串、空值都读成去空去重的名字数组", () => {
+    const teachers = (老师: unknown) => parseScheduleRecord({ record_id: "rec", fields: { 上课时间: 1_786_669_200_000, 老师 } }).teacherNames;
+    assert.deepEqual(teachers(["李寅鑫"]), ["李寅鑫"]);
+    assert.deepEqual(teachers(["蒋思芸", " 张劭景 ", "蒋思芸", ""]), ["蒋思芸", "张劭景"]);
+    assert.deepEqual(teachers("应雁心"), ["应雁心"]);
+    assert.deepEqual(teachers(null), []);
+    assert.deepEqual(teachers(undefined), []);
+    assert.deepEqual(teachers([{ text: "应雁心" }]), ["应雁心"]);
+  });
+
   it("reads linked record ids from every shape the API and CLI return", () => {
     const shapes: Array<[string, unknown]> = [
       ["record_ids", [{ record_ids: ["recA", "recB"], type: "text" }]],

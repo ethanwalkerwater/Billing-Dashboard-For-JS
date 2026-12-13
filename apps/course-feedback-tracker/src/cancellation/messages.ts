@@ -35,6 +35,11 @@ export function formatDateTime(ms: number): string {
   return `${parts.date} ${parts.time}`;
 }
 
+/** 课上全部老师，「、」连接；一位都没有时写明未填写 */
+export function teacherLabel(lesson: Pick<CancellableLesson, "teachers">): string {
+  return lesson.teachers.map((teacher) => teacher.name).filter(Boolean).join("、");
+}
+
 const REASON_TEXT: Record<CancellationReason, string> = { personal: "个人原因", sick: "病假" };
 
 function card(title: string, template: string, lines: string[], scheduleUrl?: string): FeishuCard {
@@ -61,7 +66,7 @@ interface CancellationContext {
 
 export function teacherCancellationCard(context: CancellationContext): FeishuCard {
   const { lesson, request } = context;
-  const teacher = lesson.teacherName || "老师未填写";
+  const teacher = teacherLabel(lesson) || "老师未填写";
   return card(`${teacher} · ${context.studentName} 的课程已取消`, "orange", [
     `**授课老师**：**${teacher}**`,
     `**学生**：${context.studentName}`,
@@ -75,12 +80,24 @@ export function teacherCancellationCard(context: CancellationContext): FeishuCar
   ], lesson.scheduleUrl);
 }
 
-export function groupCancellationCard(context: CancellationContext & { teacherNotified: boolean }): FeishuCard {
-  const { lesson, request } = context;
+/** 每位老师的私聊结果：openId 是找到的飞书账号，notified 是私聊发出去了 */
+export interface TeacherNotice {
+  name: string;
+  openId: string | null;
+  notified: boolean;
+}
+
+export function groupCancellationCard(context: CancellationContext & { notices: TeacherNotice[] }): FeishuCard {
+  const { lesson, request, notices } = context;
   const sick = request.reason === "sick";
-  const teacher = lesson.teacherName || "老师未填写";
+  const teacher = teacherLabel(lesson) || "老师未填写";
+  const names = (list: TeacherNotice[]) => list.map((notice) => notice.name || "日历里没写名字的老师").join("、");
+  const done = notices.filter((notice) => notice.notified);
+  const missed = notices.filter((notice) => !notice.notified);
+  const reasons = [...new Set(missed.map((notice) => (notice.openId ? "私聊发送失败" : "课表「老师-日历」没有对应飞书账号")))].join("；");
+  const ats = [...new Set(notices.flatMap((notice) => (notice.openId ? [` <at id=${notice.openId}></at>`] : [])))].join("");
   return card(`${teacher} · ${context.studentName} 的课程已取消`, sick ? "yellow" : "blue", [
-    `**授课老师**：**${teacher}**${lesson.teacherOpenId ? ` <at id=${lesson.teacherOpenId}></at>` : ""}`,
+    `**授课老师**：**${teacher}**${ats}`,
     `**学生**：${context.studentName}`,
     "**本节课已取消，无需按原安排上课。**",
     `**课程**：${lesson.courseName}`,
@@ -88,9 +105,8 @@ export function groupCancellationCard(context: CancellationContext & { teacherNo
     `**收费**：${context.tier}（${context.tierText}）`,
     `**原因**：${REASON_TEXT[request.reason]}${request.note ? `，${request.note}` : ""}`,
     sick ? `**病假证明**：${request.hasSickProof ? "已上传，请到「取消申请」表核实" : "未上传，请跟进"}` : "",
-    context.teacherNotified
-      ? `${teacher} 已收到私聊通知。`
-      : `⚠️ 没能私聊通知老师（${lesson.teacherOpenId ? "私聊发送失败" : "课表「老师-日历」没有对应飞书账号"}），请教务手动告知：${teacher}。`,
+    done.length ? `${names(done)} 已收到私聊通知。` : "",
+    missed.length ? `⚠️ 没能私聊通知老师（${reasons}），请教务手动告知：${names(missed)}。` : "",
   ], lesson.scheduleUrl);
 }
 
@@ -103,7 +119,7 @@ export function groupAlertCard(input: {
   return card("取消课程异常，需要人工处理", "red", [
     `**问题**：${input.message}`,
     input.studentName ? `**学生**：${input.studentName}` : "",
-    input.lesson ? `**课程**：${input.lesson.courseName} · ${input.lesson.teacherName} · ${formatLessonTime(input.lesson)}` : "",
+    input.lesson ? `**课程**：${input.lesson.courseName} · ${teacherLabel(input.lesson)} · ${formatLessonTime(input.lesson)}` : "",
     `**申请记录**：${input.requestRecordId}`,
     "课表没有被修改。",
   ]);

@@ -99,11 +99,19 @@ export function scheduleRows(input: {
   return rows;
 }
 
+/** 课表「老师」单元格（多选导出成「A、B」，也认逗号）拆成名字 */
+export function splitTeacherCell(cell: string): string[] {
+  return [...new Set(cell.split(/[,，、]+/).map((name) => name.trim()).filter(Boolean))];
+}
+
 /**
  * 有人评价过的任务课时定稿：评分用的课表里，这对学生-老师的课换成任务上存的那几行（评价时的课表），
  * 之后课表再加课、取消、改时长都不影响这位学生的权重。
- * 换法：去掉定稿行（按记录ID）和这对学生-老师的其他单人单师行（后来新加的课），再补上定稿行。
- * 多人课（学生列是「A、B」）在评分脚本里本来就对不上任何答卷，只按记录ID去重。
+ * 换法：单老师的行和以前一样，记录ID 定稿过、或（学生, 老师）是定稿对的（后来新加的课）整行去掉；
+ * 多位老师的行只去掉定稿的老师——（记录ID, 老师）是定稿行的、或（学生, 老师）是定稿对的——还剩老师的留下。
+ * 最后按（记录ID, 老师）补上定稿行，老师列只写这位老师。
+ * 「老师」是多选，合上的课两位老师可能各自在不同时候定稿，所以键要带老师，只按记录ID会互相覆盖。
+ * 多人课（学生列是「A、B」）在评分脚本里本来就对不上任何答卷，不用管。
  */
 export function applyFrozenLessons(
   scheduleCsv: string,
@@ -113,12 +121,22 @@ export function applyFrozenLessons(
   const [header, ...cells] = parseCsv(scheduleCsv);
   if (!header) return scheduleCsv;
   const pair = (student: string, teacher: string) => `${nameMatchKey(student)}\u001f${nameMatchKey(teacher)}`;
+  const lessonKey = (recordId: string | undefined, teacher: string) => `${recordId ?? ""}\u001f${nameMatchKey(teacher)}`;
   const frozenPairs = new Set(frozen.map((task) => pair(task.studentName, task.teacherName)));
+  const frozenIds = new Set(frozen.flatMap((task) => task.lessons.map((lesson) => lesson["记录ID"] ?? "")));
   const frozenRows = new Map<string, LessonRow>();
-  for (const task of frozen) for (const lesson of task.lessons) frozenRows.set(lesson["记录ID"] ?? "", lesson);
-  const live = cells
-    .map((row) => Object.fromEntries(header.map((name, index) => [name, row[index] ?? ""])))
-    .filter((row) => !frozenRows.has(row["记录ID"] ?? "") && !frozenPairs.has(pair(row["学生"] ?? "", row["老师"] ?? "")));
+  for (const task of frozen) {
+    for (const lesson of task.lessons) frozenRows.set(lessonKey(lesson["记录ID"], task.teacherName), { ...lesson, 老师: task.teacherName });
+  }
+  const live = cells.flatMap((row) => {
+    const record: LessonRow = Object.fromEntries(header.map((name, index) => [name, row[index] ?? ""]));
+    const teachers = splitTeacherCell(record["老师"] ?? "");
+    // 单老师的课照旧：记录ID 定稿过就整行换成定稿行（评价后课表换了老师也不重复算）
+    if (teachers.length <= 1 && frozenIds.has(record["记录ID"] ?? "")) return [];
+    const kept = teachers.filter((teacher) => !frozenRows.has(lessonKey(record["记录ID"], teacher)) && !frozenPairs.has(pair(record["学生"] ?? "", teacher)));
+    if (kept.length === teachers.length) return [record];
+    return kept.length ? [{ ...record, 老师: kept.join("、") }] : [];
+  });
   const columns = [...new Set([...header, ...SCHEDULE_CSV_HEADERS])];
   return toCsv(columns, [...live, ...frozenRows.values()]);
 }

@@ -14,6 +14,11 @@ export const LISTING_WINDOW_MS = 14 * DAY;
 export type CancellationTier = "0h-70%" | "2h-50%" | "6h-30%" | "提前取消-0%" | "学生病假-0%";
 export type CancellationReason = "personal" | "sick";
 
+export interface LessonTeacher {
+  name: string;
+  openId: string | null;
+}
+
 export interface CancellableLesson {
   /** 课表记录 ID */
   recordId: string;
@@ -21,9 +26,13 @@ export interface CancellableLesson {
   scheduleUrl?: string;
   /** 课表「学生」关联到学生表的记录 ID */
   studentRecordIds: string[];
-  teacherName: string;
-  /** 「老师-日历」人员字段里的飞书 open_id；拿不到时为 null，改由教务群提醒 */
-  teacherOpenId: string | null;
+  /**
+   * 课表「老师」（多选）列出的每位老师，「老师」没填时退回「老师-日历」里的人。
+   * openId 来自「老师-日历」人员字段，拿不到时为 null，改由教务群提醒。
+   */
+  teachers: LessonTeacher[];
+  /** 「老师-日历」里有、但对不上「老师」名字的人（飞书显示名和课表写法不同），也私聊 */
+  otherCalendarPeople?: LessonTeacher[];
   courseName: string;
   startMs: number;
   endMs: number;
