@@ -11,7 +11,7 @@
   ],
   "scripts": {
     "build": "turbo run build",
-    "test": "npm run test:node && npm run test:billing-python && npm run test:teacher-income-report && npm run test:feedback && npm run test:course-feedback-tracker && npm run test:teacher-income-alert && npm run test:ielts-progress && npm run test:teacher-birthday && npm run test:teacher-share && npm run test:schedule-blacklist && npm run test:student-countdown",
+    "test": "npm run test:node && npm run test:billing-python && npm run test:teacher-income-report && npm run test:feedback && npm run test:course-feedback-tracker && npm run test:teacher-income-alert && npm run test:ielts-progress && npm run test:teacher-birthday && npm run test:teacher-share && npm run test:schedule-blacklist && npm run test:student-countdown && npm run test:academic-planning",
     "test:node": "node --test packages/billing-core/tests/*.test.mjs apps/parent-report/tests/*.test.mjs scripts/*.test.mjs",
     "test:core": "npm test -w @jingshi/billing-core",
     "test:billing-python": "npm run test:python -w @jingshi/billing-report",
@@ -47,7 +47,10 @@
     "build:schedule-blacklist": "npm run build -w @jingshi/schedule-blacklist",
     "test:schedule-blacklist": "npm test -w @jingshi/schedule-blacklist",
     "task": "node scripts/task.mjs",
-    "test:student-countdown": "npm test -w @jingshi/student-countdown"
+    "test:student-countdown": "npm test -w @jingshi/student-countdown",
+    "dev:academic-planning": "npm run dev -w @jingshi/academic-planning",
+    "build:academic-planning": "npm run build -w @jingshi/academic-planning",
+    "test:academic-planning": "npm test -w @jingshi/academic-planning"
   },
   "devDependencies": {
     "turbo": "^2.10.5"
