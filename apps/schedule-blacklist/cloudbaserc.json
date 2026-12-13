@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "version": "2.0",
+  "envId": "jingshi-test-d5gp401i44a0fa7a7",
+  "region": "ap-shanghai",
+  "functionRoot": "dist-functions",
+  "functions": [
+    {
+      "name": "blacklist-api",
+      "timeout": 60,
+      "memorySize": 128,
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "installDependency": false,
+      "description": "排课黑名单：维护不能排在一起的老师和学生，课表撞上时提醒教务群"
+    }
+  ]
+}
