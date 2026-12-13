@@ -1,0 +1,19 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "version": "2.0",
+  "envId": "jingshi-test-d5gp401i44a0fa7a7",
+  "region": "ap-shanghai",
+  "functionRoot": "dist-functions",
+  "functions": [
+    {
+      "name": "abroad-api",
+      "timeout": 20,
+      "memorySize": 128,
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "installDependency": false,
+      "description": "留学 CRM：后台读写、家长进度页和公开表单、每周二飞书周报",
+      "triggers": [{ "name": "weekly-digest", "type": "timer", "config": "0 0 10 * * 2 *" }]
+    }
+  ]
+}
