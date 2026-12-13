@@ -7,6 +7,7 @@ import {
   parseLesson,
   parseScoreRecord,
   positiveRate,
+  readTeachers,
   subjectsOf,
   tally,
   teachersOf,
@@ -67,14 +68,23 @@ test("parseLesson：取消、刷题、无学生不计入；识别不出科目单
   const fields = {
     上课时间: SEP22 + 10 * 3600_000,
     学生: [{ record_ids: ["recA", "recB"], text: "A-" }],
-    老师: "王储君",
+    老师: ["王储君"],
     课程类型: "雅思提高班-阅读",
   };
-  assert.deepEqual(parseLesson(fields), { studentIds: ["recA", "recB"], teacher: "王储君", subjects: ["阅读"], date: "2026-09-22" });
+  assert.deepEqual(parseLesson(fields), { studentIds: ["recA", "recB"], teachers: ["王储君"], subjects: ["阅读"], date: "2026-09-22" });
+  assert.equal(parseLesson({ ...fields, 老师: null }), null, "没填老师");
+  assert.equal(parseLesson({ ...fields, 老师: [] }), null);
   assert.equal(parseLesson({ ...fields, 临时取消: "2h-50%" }), null);
   assert.equal(parseLesson({ ...fields, 课程类型: "雅思提高班-刷题" }), null);
   assert.equal(parseLesson({ ...fields, 学生: undefined }), null);
   assert.deepEqual(parseLesson({ ...fields, 课程类型: "雅思英语" }), { unknownType: "雅思英语" });
+});
+
+test("parseLesson：课表「老师」多选读成名字数组，合课不拼成一个名字，旧字符串兼容", () => {
+  const fields = { 上课时间: SEP22, 学生: [{ record_ids: ["recA"] }], 课程类型: "雅思写作" };
+  assert.deepEqual((parseLesson({ ...fields, 老师: ["蒋思芸", "张劭景"] }) as Lesson).teachers, ["蒋思芸", "张劭景"]);
+  assert.deepEqual((parseLesson({ ...fields, 老师: " 王储君 " }) as Lesson).teachers, ["王储君"]);
+  assert.deepEqual(readTeachers([" 甲", "", "甲", { text: "乙" }]), ["甲", "乙"], "去空、去重、保留顺序");
 });
 
 let seq = 0;
@@ -82,7 +92,7 @@ function score(partial: Partial<ScoreRecord> & Pick<ScoreRecord, "date" | "kind"
   seq += 1;
   return { id: `r${seq}`, no: String(seq), studentId: "s1", studentName: "小明", attachments: 1, verified: true, submitter: "", note: "", teachers: {}, problems: [], ...partial };
 }
-const lesson = (date: string, teacher: string, subjects: Lesson["subjects"], studentIds = ["s1"]): Lesson => ({ date, teacher, subjects, studentIds });
+const lesson = (date: string, teacher: string | string[], subjects: Lesson["subjects"], studentIds = ["s1"]): Lesson => ({ date, teachers: Array.isArray(teacher) ? teacher : [teacher], subjects, studentIds });
 
 test("buildSamples：每次实考和上一次比（C 规则），授课窗口 [上次, 本次)", () => {
   const baseline = score({ kind: "baseline", date: "2026-06-01", scores: { 听力: 5, 写作: 5.5 } });
@@ -151,4 +161,22 @@ test("多位老师各算一次，整体按样本去重", () => {
   assert.equal(positiveRate(byTeacher.get("甲")!), 0.5);
   assert.equal(byTeacher.get("乙")!.n, 1);
   assert.equal(positiveRate(byTeacher.get("乙")!), 1);
+});
+
+test("合课：每位老师名下都算这节课，样本只有一份（整体不翻倍）", () => {
+  const { samples } = buildSamples(
+    [score({ kind: "baseline", date: "2026-06-01", scores: { 写作: 5 } }), score({ kind: "exam", date: "2026-07-01", scores: { 写作: 6 } })],
+    [lesson("2026-06-10", ["甲", "乙"], ["写作"]), lesson("2026-06-11", "甲", ["写作"])],
+  );
+  assert.equal(samples.length, 1);
+  assert.deepEqual(samples[0]!.teachers, [{ name: "甲", lessons: 2 }, { name: "乙", lessons: 1 }]);
+  assert.equal(tally(samples).n, 1);
+  const byTeacher = groupTally(samples, teachersOf);
+  assert.deepEqual([byTeacher.get("甲")!.n, byTeacher.get("乙")!.n], [1, 1]);
+});
+
+test("改多选前同步的旧快照（单个 teacher 字符串）照样能算", () => {
+  const old = { date: "2026-06-10", teacher: "甲", subjects: ["写作"], studentIds: ["s1"] } as unknown as Lesson;
+  const { samples } = buildSamples([score({ kind: "baseline", date: "2026-06-01", scores: { 写作: 5 } }), score({ kind: "exam", date: "2026-07-01", scores: { 写作: 6 } })], [old]);
+  assert.deepEqual(samples[0]!.teachers, [{ name: "甲", lessons: 1 }]);
 });

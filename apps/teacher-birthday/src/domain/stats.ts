@@ -1,4 +1,4 @@
-/** 「这一年」= 今天往前 365 天。只算计费课（有单价、时长 > 0，口径同薪资预警）且非临时取消。 */
+/** 「这一年」= 今天往前 365 天。只算计费课（有单价、时长 > 0，口径同薪资预警）且非临时取消。合课每位老师各记 1 节、全时长。 */
 import type { LessonStats } from "./dates";
 
 const DAY = 86_400_000;
@@ -15,23 +15,33 @@ function readNumber(value: unknown): number | null {
   return null;
 }
 
+/** 课表「老师」多选：接口给字符串数组；旧数据 / 测试里还有单个字符串、[{text}]。去空、去重、保留顺序 */
+export function readTeachers(value: unknown): string[] {
+  const names = (Array.isArray(value) ? value : [value]).map((item) =>
+    typeof item === "string" ? item.trim() : item && typeof item === "object" ? String((item as { text?: unknown }).text ?? "").trim() : "",
+  );
+  return [...new Set(names.filter(Boolean))];
+}
+
 /** search 接口条件：老师 + 上课时间（ExactDate 只精确到天，前后各放宽一天，精确边界在 scheduleStats 里判） */
 export function scheduleFilter(scheduleName: string, todayMs: number) {
   return {
     conjunction: "and" as const,
     conditions: [
-      { field_name: "老师", operator: "is", value: [scheduleName] },
+      // 多选上 is 是「完全等于」，会漏掉合课；查回来在 scheduleStats 里再按名字确认
+      { field_name: "老师", operator: "contains", value: [scheduleName] },
       { field_name: "上课时间", operator: "isGreater", value: ["ExactDate", String(todayMs - 366 * DAY)] },
       { field_name: "上课时间", operator: "isLess", value: ["ExactDate", String(todayMs + DAY)] },
     ],
   };
 }
 
-export function scheduleStats(records: Array<{ fields: Record<string, unknown> }>, todayMs: number): LessonStats {
+export function scheduleStats(records: Array<{ fields: Record<string, unknown> }>, scheduleName: string, todayMs: number): LessonStats {
   let lessons = 0;
   let hours = 0;
   const students = new Set<string>();
   for (const { fields } of records) {
+    if (!readTeachers(fields["老师"]).includes(scheduleName.trim())) continue;
     const startsAt = fields["上课时间"];
     if (typeof startsAt !== "number" || startsAt >= todayMs || startsAt < todayMs - 365 * DAY) continue;
     const length = readNumber(fields["课程时长"]) ?? 0;

@@ -9,7 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "tsx --test tests/*.test.ts",
     "deploy:functions": "node scripts/deploy-function.mjs",
-    "deploy:web": "npm run build && tcb hosting deploy dist /birthday -e jingshi-test-d5gp401i44a0fa7a7",
+    "deploy:web": "node ../../scripts/deploy-preflight.mjs && npm run build && tcb hosting deploy dist /birthday -e jingshi-test-d5gp401i44a0fa7a7",
     "rehearse": "node scripts/rehearse.mjs"
   },
   "dependencies": {

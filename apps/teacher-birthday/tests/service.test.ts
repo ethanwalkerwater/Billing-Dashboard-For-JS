@@ -34,7 +34,7 @@ function fakeDeps(over: { generate?: BirthdayDeps["generate"]; listLessons?: Bir
       getTeacher: async (id) => (id === "recT" ? teacher : null),
       updateTeacher: async (recordId, fields) => { updates.push({ recordId, fields }); },
       listWishes: async (name) => wishes.filter((w) => w.fields.老师 === name),
-      listLessons: over.listLessons ?? (async () => [{ fields: { 上课时间: ymdToMs({ y: 2026, m: 9, d: 1 }), 课程单价: "800", 课程时长: 2, 学生: { link_record_ids: ["s1"] } } }]),
+      listLessons: over.listLessons ?? (async () => [{ fields: { 老师: ["汤朔"], 上课时间: ymdToMs({ y: 2026, m: 9, d: 1 }), 课程单价: "800", 课程时长: 2, 学生: { link_record_ids: ["s1"] } } }]),
       tmpUrls: async (tokens) => new Map(tokens.map((t) => [t, `https://tmp/${t}`])),
       send: async (to, card) => { sent.push({ to, card: JSON.stringify(card) }); },
     },
