@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>菁仕倒计时</title>
+<!-- 电视浏览器（HiBrowser / TV Bro）内核版本、字体、视口都不定：
+     · 只用 ES5，不用 CSS 变量和 flex gap 等新写法，transform/transition 带 -webkit- 前缀；
+     · 尺寸全用 rem（设计稿 1920×1080 上 1rem = 100px），脚本按视口宽高里较小的比例改根字号，
+       所有盒子都不超过视口，电视浏览器不会因为页面比屏幕宽而缩放、平移；四周留 5% 防切边；
+     · 大数字不用裁切窗口，电视字体的字形比 1em 高，裁切会露出相邻的字。 -->
+<style>
+  /* 自带裁剪过的思源黑体：电视系统字体常常没有粗体、字形发虚（字体由 scripts/subset-fonts.py 生成） */
+  @font-face { font-family: "JS Sans"; font-weight: 400; src: url(fonts/sc-400.woff2) format("woff2"), url(fonts/sc-400.woff) format("woff"); }
+  @font-face { font-family: "JS Sans"; font-weight: 700; src: url(fonts/sc-700.woff2) format("woff2"), url(fonts/sc-700.woff) format("woff"); }
+  * { box-sizing: border-box; }
+  html { font-size: 5.2083vw; }
+  html, body { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: #fff; }
+  body {
+    position: relative; color: #0E2848; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+    font-family: "JS Sans", -apple-system, "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", Roboto, sans-serif;
+    -webkit-font-smoothing: antialiased; cursor: none;
+  }
+  .frame { position: absolute; top: 5%; bottom: 5%; left: 5%; right: 5%; }
+
+  .top { position: absolute; top: 0; left: 0; right: 0; height: .4rem; font-size: .29rem; line-height: .4rem; color: #6B7385; letter-spacing: .04em; }
+  .brand { float: left; color: #0E2848; font-weight: 600; }
+  #today { float: right; }
+
+  .stage { position: absolute; top: .86rem; bottom: 1.08rem; left: 0; right: 0; }
+  .slide { position: absolute; top: 0; bottom: 0; left: 0; right: 0;
+    display: -webkit-box; display: -webkit-flex; display: flex;
+    -webkit-box-align: center; -webkit-align-items: center; align-items: center;
+    -webkit-box-pack: justify; -webkit-justify-content: space-between; justify-content: space-between; }
+  .left { width: 52%; }
+  .right { white-space: nowrap; text-align: right; }
+
+  .mask { overflow: hidden; padding: .12em 0; margin: -.12em 0; }
+  .mask > * { display: block; -webkit-transform: translateY(135%); transform: translateY(135%); }
+  .name { margin: 0 0 .37rem; font-size: 1.54rem; font-weight: 700; line-height: 1.2; letter-spacing: .02em; }
+  .lead { margin: 0 0 .24rem; font-size: .65rem; font-weight: 500; line-height: 1.3; }
+  .lead b { font-weight: 700; }
+  .when { margin: 0; font-size: .42rem; color: #6B7385; line-height: 1.4; }
+
+  .num { display: inline-block; vertical-align: baseline; font-size: 4.61rem; font-weight: 700; line-height: 1.2; letter-spacing: -.02em; }
+  .num.word { font-size: 3.26rem; letter-spacing: 0; }
+  .soon .num { color: #C2410C; }
+  .d { display: inline-block; opacity: 0; -webkit-transform: translateY(.3em); transform: translateY(.3em); }
+  .unit { display: inline-block; vertical-align: baseline; margin-left: .23rem; font-size: .84rem; font-weight: 600; opacity: 0;
+    -webkit-transform: translateY(40%); transform: translateY(40%); }
+  .same .name { -webkit-transform: none; transform: none; }
+  .keep .name { visibility: hidden; }
+
+  /* 进场：文字从遮罩里由下往上，数字逐位升起淡入 */
+  .in .mask > *, .in .d, .in .unit {
+    -webkit-transition: -webkit-transform 1s cubic-bezier(.16, 1, .3, 1), opacity .7s ease-out;
+    transition: transform 1s cubic-bezier(.16, 1, .3, 1), opacity .7s ease-out; }
+  .in .mask > *, .in .d, .in .unit { opacity: 1; -webkit-transform: none; transform: none; }
+  .in .left .mask:nth-child(2) > * { -webkit-transition-delay: .08s; transition-delay: .08s; }
+  .in .left .mask:nth-child(3) > * { -webkit-transition-delay: .16s; transition-delay: .16s; }
+  .in .d { -webkit-transition-delay: .15s; transition-delay: .15s; }
+  .in .d + .d { -webkit-transition-delay: .27s; transition-delay: .27s; }
+  .in .d + .d + .d { -webkit-transition-delay: .39s; transition-delay: .39s; }
+  .in .unit { -webkit-transition-delay: .55s; transition-delay: .55s; }
+  /* 出场：往上收走，比进场快 */
+  .out .mask > *, .out .right {
+    -webkit-transition: -webkit-transform .55s cubic-bezier(.7, 0, .84, 0), opacity .45s ease-in;
+    transition: transform .55s cubic-bezier(.7, 0, .84, 0), opacity .45s ease-in; }
+  .out .mask > * { -webkit-transform: translateY(-135%); transform: translateY(-135%); }
+  .out .right { -webkit-transform: translateY(-.65rem); transform: translateY(-.65rem); opacity: 0; }
+  .out .d, .out .unit { opacity: 1; -webkit-transform: none; transform: none; }
+
+  .dots { position: absolute; left: 0; right: 0; bottom: 0; height: .13rem; white-space: nowrap; font-size: 0; }
+  .dot { position: relative; display: inline-block; vertical-align: top; width: .13rem; height: .13rem; margin-right: .17rem; border-radius: .07rem; background: #E6E8EE; overflow: hidden;
+    -webkit-transition: width .5s cubic-bezier(.16, 1, .3, 1); transition: width .5s cubic-bezier(.16, 1, .3, 1); }
+  .dot.on { width: .77rem; }
+  .dot i { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; background: #0E2848;
+    -webkit-transform: scaleX(0); transform: scaleX(0); -webkit-transform-origin: 0 50%; transform-origin: 0 50%; }
+  .dot.done i, .dot.on.run i { -webkit-transform: scaleX(1); transform: scaleX(1); }
+  .dot.on.run i { -webkit-transition: -webkit-transform linear; transition: transform linear; }
+
+  .empty { font-size: .77rem; color: #6B7385; -webkit-box-pack: center; -webkit-justify-content: center; justify-content: center; }
+
+  /* 只在 ?demo 时出现的调场景浮层 */
+  .demo { position: fixed; right: 16px; bottom: 16px; padding: 8px; background: #fff; border: 1px solid #E6E8EE; border-radius: 8px;
+    font: 13px/1 -apple-system, "PingFang SC", sans-serif; cursor: auto; box-shadow: 0 4px 16px rgba(14, 40, 72, .08); }
+  .demo button { font: inherit; margin: 2px; padding: 6px 10px; border: 1px solid #E6E8EE; border-radius: 6px; background: #fff; color: #0E2848; cursor: pointer; }
+  .demo button.on { background: #0E2848; color: #fff; border-color: #0E2848; }
+</style>
+</head>
+<body>
+<div class="frame">
+  <div class="top"><span class="brand">菁仕教育</span><span id="today"></span></div>
+  <div class="stage" id="stage"></div>
+  <div class="dots" id="dots"></div>
+</div>
+<script src="students.js"></script>
+<script src="days.js"></script>
+<script>
+(function () {
+  var HOLD = 5000;
+  var query = location.search;
+  var nowMatch = /[?&]now=(\d{4}-\d{2}-\d{2})/.exec(query);
+  var nowOverride = nowMatch ? nowMatch[1] : null; // ?now=2027-01-07 按北京时间该日 10 点看
+  function now() { return nowOverride ? Date.parse(nowOverride + 'T02:00:00Z') : Date.now(); }
+
+  // 设计稿 1920×1080：按视口宽高里较小的比例定根字号（1rem），16:9 电视正好铺满，别的比例也整屏可见
+  function fit() {
+    var w = window.innerWidth || document.documentElement.clientWidth;
+    var h = window.innerHeight || document.documentElement.clientHeight;
+    document.documentElement.style.fontSize = 100 * Math.min(w / 1920, h / 1080) + 'px';
+  }
+  fit();
+  window.addEventListener('resize', fit);
+
+  var stage = document.getElementById('stage');
+  var dots = document.getElementById('dots');
+  var index = -1, timer = null, current = null, lastCount = -1;
+
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+  function numberHtml(days) {
+    if (days === 0 || days === 1) return '<div class="num word"><span class="d">' + (days ? '明天' : '今天') + '</span></div>';
+    return '<div class="num"><span class="d">' + String(days).split('').join('</span><span class="d">') + '</span></div><span class="unit">天</span>';
+  }
+
+  function slideHtml(e) {
+    var lead = e.days > 1 ? '距 <b>' + esc(e.subject) + '</b> 考试还有' : '<b>' + esc(e.subject) + '</b> 考试就在';
+    return '<div class="left">' +
+      '<div class="mask"><h1 class="name">' + esc(e.name) + '</h1></div>' +
+      '<div class="mask"><p class="lead">' + lead + '</p></div>' +
+      '<div class="mask"><p class="when">' + esc(e.when) + '</p></div>' +
+      '</div><div class="right">' + numberHtml(e.days) + '</div>';
+  }
+
+  var OUT = 550; // 出场时长，新一页等旧的收走再进
+
+  function show(node, wait) {
+    stage.appendChild(node);
+    setTimeout(function () {
+      node.offsetWidth; // 先排版再加 .in，过渡才会生效
+      node.className += ' in';
+    }, wait);
+  }
+
+  function leave(node, keepName) {
+    if (!node) return;
+    node.className = node.className.replace(' in', '') + ' out' + (keepName ? ' keep' : '');
+    setTimeout(function () { node.parentNode && node.parentNode.removeChild(node); }, OUT + 150);
+  }
+
+  function renderDots(count, at) {
+    if (count !== lastCount) {
+      // shortcut: 场次多于 20 个点会挤，名单真变多时改成「3 / 25」
+      var html = '';
+      for (var i = 0; i < count; i++) html += '<span class="dot"><i></i></span>';
+      dots.innerHTML = html;
+      lastCount = count;
+    }
+    var list = dots.children;
+    for (var j = 0; j < list.length; j++) {
+      list[j].className = 'dot' + (j === at ? ' on' : j < at ? ' done' : '');
+      list[j].firstChild.style.transitionDuration = list[j].firstChild.style.webkitTransitionDuration = '';
+    }
+    var bar = list[at] && list[at].firstChild;
+    if (!bar || count < 2) return;
+    bar.offsetWidth;
+    bar.style.transitionDuration = bar.style.webkitTransitionDuration = HOLD + 'ms';
+    list[at].className += ' run';
+  }
+
+  function step(dir) {
+    var t = now();
+    document.getElementById('today').textContent = Days.dateLabel(Days.bjToday(t));
+    var list = Days.upcoming(window.EXAMS || [], t);
+    var prev = current;
+    clearTimeout(timer);
+    if (!list.length) {
+      if (!prev || prev.className.indexOf('empty') < 0) {
+        leave(prev);
+        current = document.createElement('div');
+        current.className = 'slide empty';
+        current.innerHTML = '<div class="mask"><span>暂无考试</span></div>';
+        show(current, prev ? OUT : 0);
+      }
+      renderDots(0, 0);
+      index = -1;
+      timer = setTimeout(function () { step(1); }, 60000); // 只为跨夜后刷新日期，不发请求
+      return;
+    }
+    index = (index + (dir || 1) + list.length) % list.length;
+    var e = list[index];
+    var key = [e.name, e.subject, e.date, e.days].join('|');
+    // 只剩一场时同一页不重播动画，但照样定时重算，过了零点天数才会变
+    if (list.length === 1 && prev && prev.getAttribute('data-key') === key) {
+      timer = setTimeout(function () { step(1); }, HOLD);
+      return;
+    }
+    // 同一学生连着放时名字不动，只换科目和天数
+    var same = !!prev && prev.getAttribute('data-name') === e.name;
+    var node = document.createElement('div');
+    node.setAttribute('data-name', e.name);
+    node.setAttribute('data-key', key);
+    node.className = 'slide' + (e.days <= 7 ? ' soon' : '') + (same ? ' same' : '');
+    node.innerHTML = slideHtml(e);
+    leave(prev, same);
+    current = node;
+    show(node, prev ? OUT : 0);
+    renderDots(list.length, index);
+    timer = setTimeout(function () { step(1); }, HOLD);
+  }
+
+  // 电视遥控器：左右键手动翻页，确认键全屏（藏掉浏览器地址栏）
+  document.addEventListener('keydown', function (ev) {
+    if (ev.keyCode === 37) step(-1);
+    if (ev.keyCode === 39) step(1);
+    if (ev.keyCode === 13) {
+      var el = document.documentElement;
+      var go = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen;
+      if (go) go.call(el);
+    }
+  });
+
+  if (/[?&]demo\b/.test(query)) {
+    var presets = [['今天', ''], ['7 天内', '2027-01-04'], ['明天考', '2027-01-07'], ['当天', '2027-01-08'], ['全部考完', '2027-01-21']];
+    var panel = document.createElement('div');
+    panel.className = 'demo';
+    panel.innerHTML = presets.map(function (p) {
+      return '<button data-now="' + p[1] + '"' + ((nowOverride || '') === p[1] ? ' class="on"' : '') + '>' + p[0] + '</button>';
+    }).join('');
+    panel.addEventListener('click', function (ev) {
+      var b = ev.target;
+      if (b.tagName !== 'BUTTON') return;
+      nowOverride = b.getAttribute('data-now') || null;
+      var all = panel.querySelectorAll('button');
+      for (var i = 0; i < all.length; i++) all[i].className = all[i] === b ? 'on' : '';
+      index = -1;
+      step(1);
+    });
+    document.body.appendChild(panel);
+    document.body.style.cursor = 'auto';
+  }
+
+  step(1);
+})();
+</script>
+</body>
+</html>

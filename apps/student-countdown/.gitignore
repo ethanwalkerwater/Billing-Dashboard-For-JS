@@ -1,0 +1,3 @@
+web/students.js
+# 裁剪后的字体里含名单用字，不进 Git，部署前由 scripts/subset-fonts.py 生成
+web/fonts/
