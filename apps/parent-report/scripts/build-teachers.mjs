@@ -17,7 +17,7 @@ const DEFAULT_CUMULATIVE_SCORES = path.resolve(
   "../../outputs/teacher-feedback/cumulative/teacher_scores.csv",
 );
 
-const SUBJECT_ORDER = ["数学", "物理", "化学", "经济", "英语"];
+const SUBJECT_ORDER = ["数学", "物理", "化学", "理科", "经济", "英语"];
 const FIELD = { 姓名: "name", 学科: "subject", 头像: "photo", 标签: "tag", 简介: "desc", 学习提升: "improve", 责任心: "responsibility", 个人魅力: "charisma" };
 
 const photoFiles = fs.readdirSync(TEACHER_DIR).filter((f) => /\.(png|jpe?g|webp)$/i.test(f));

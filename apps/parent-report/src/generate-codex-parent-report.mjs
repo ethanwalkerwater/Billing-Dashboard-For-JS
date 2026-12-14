@@ -150,13 +150,13 @@ function renderTimeline(report) {
 function renderTeacherStream(teachers) {
   return teachers
     .map((teacher) => ({ teacher, portrait: portraitDataUri(teacher) }))
-    .filter((entry) => entry.portrait)
+    .filter(({ teacher, portrait }) => portrait || teacher.desc)
     .map(({ teacher, portrait }) => `
       <article class="teacher-card">
-        <div class="teacher-photo"><img src="${portrait}" alt="${escapeHtml(teacher.actualName || teacher.name)}" /></div>
+        ${portrait ? `<div class="teacher-photo"><img src="${portrait}" alt="${escapeHtml(teacher.actualName || teacher.name)}" /></div>` : ""}
         <div class="teacher-copy">
           <h3>${escapeHtml(teacher.actualName || teacher.name)}</h3>
-          <p>${escapeHtml(teacherSummary(teacher))}</p>
+          <p>${escapeHtml(portrait ? teacherSummary(teacher) : teacher.desc)}</p>
           <div class="teacher-metrics">
             <div><span>当月总授课</span><strong>${formatNumber(teacher.monthlyTotalDuration)}h</strong></div>
             <div><span>课次数</span><strong>${formatNumber(teacher.monthlyTotalLessons)}</strong></div>

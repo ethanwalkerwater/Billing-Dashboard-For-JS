@@ -36,7 +36,7 @@ type Spec = [string, number, Record<string, unknown>?];
 const teacherSpecs: Spec[] = [
   [T.scheduleName, 1], [T.gender, 3, select("男", "女")], [T.birth, 5, date], [T.join, 5, date],
   [T.phone, 13], [T.wechat, 1], [T.feishu, 11, { multiple: false }],
-  [T.subject, 3, select("数学", "物理", "化学", "经济", "英语")],
+  [T.subject, 3, select("数学", "物理", "化学", "理科", "经济", "英语")],
   [T.education, 1], [T.intro, 1], [T.teaching, 1], [T.courses, 4, select()], [T.photo, 17],
   [T.active, 7], [T.handwritten, 1], [T.ai, 1],
   [T.lessons, 2, { formatter: "0" }], [T.students, 2, { formatter: "0" }], [T.hours, 2, { formatter: "0.0" }],

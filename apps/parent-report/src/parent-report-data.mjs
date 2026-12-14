@@ -5,12 +5,10 @@ const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "�
 const require = createRequire(import.meta.url);
 const TEACHER_CATALOG = require("../data/teachers.json").teachers || [];
 const TEACHER_ASSET_ROOT = "apps/parent-report/assets/teacher";
-const TEACHER_IMAGES = Object.fromEntries(TEACHER_CATALOG
-  .filter((teacher) => teacher.photo)
-  .map((teacher) => [teacher.name, `${TEACHER_ASSET_ROOT}/${teacher.photo}`]));
 const TEACHER_PROFILES = TEACHER_CATALOG.map((teacher) => ({
   name: teacher.name,
   actualName: teacher.name,
+  desc: teacher.desc,
   image: teacher.photo ? `${TEACHER_ASSET_ROOT}/${teacher.photo}` : "",
   background: teacher.desc ? [teacher.desc] : ["菁仕授课团队成员。"],
 }));
@@ -216,6 +214,7 @@ function buildTeachers(lessons, monthlyStats) {
     .sort((a, b) => a.firstLesson.localeCompare(b.firstLesson))
     .map((teacher) => {
       const stats = monthlyStatsFor(monthlyStats, teacher.name);
+      const profile = TEACHER_PROFILES.find((item) => item.name === teacher.name);
       return {
         name: teacher.name,
         actualName: teacher.name,
@@ -224,7 +223,8 @@ function buildTeachers(lessons, monthlyStats) {
         studentLessonCount: teacher.lessonCount,
         studentDuration: money(teacher.duration),
         focus: [...teacher.courses].join(" / "),
-        image: TEACHER_IMAGES[teacher.name] || "",
+        image: profile?.image || "",
+        desc: profile?.desc,
         background: TEACHER_BACKGROUND[teacher.name] || ["菁仕授课团队成员。"],
         monthlyScore: null,
         ...stats,
