@@ -5,6 +5,22 @@ import { execFileSync } from "node:child_process";
 
 import { buildParentReportData } from "../src/parent-report-data.mjs";
 import { renderParentReportHtml } from "../src/generate-parent-report.mjs";
+import { renderCodexParentReportHtml } from "../src/generate-codex-parent-report.mjs";
+import { renderFacultyCard } from "../src/render-faculty.mjs";
+
+test("已收录但暂无照片的老师保留简介，未收录的老师不生成卡片", () => {
+  const report = buildParentReportData([
+    "学生,老师,课程类型,授课类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消",
+    "演示甲-901,未建档,化学,1v1,2026/12/01 10:00,2026/12/01 11:00,500,1,500,",
+  ].join("\n"), { student: "演示甲-901", month: "2026-12" });
+  const teacher = { name: "演示老师", desc: "教授化学", photo: null };
+  report.moreTeachers = [{ ...teacher, background: [teacher.desc] }];
+  for (const html of [renderParentReportHtml(report), renderCodexParentReportHtml(report), renderFacultyCard(teacher)]) {
+    assert.match(html, /<h3>演示老师<\/h3>/);
+    assert.match(html, /教授化学/);
+    assert.doesNotMatch(html, /<h3>未建档<\/h3>|<img src="(?:null|undefined)?"/);
+  }
+});
 
 const privateFixture = "data/local/shared/schedule.csv";
 const hasPrivateFixture = process.env.RUN_LEGACY_PARENT_FIXTURE_TESTS === "1"

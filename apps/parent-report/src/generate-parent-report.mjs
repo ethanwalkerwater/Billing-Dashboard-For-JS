@@ -183,21 +183,17 @@ function renderScheduleList(report) {
   `;
 }
 
-function renderFacultyList(teachers, startIndex = 0) {
-  const teachersWithPortrait = teachers
-    .map((teacher) => ({ teacher, image: portraitDataUri(teacher) }))
-    .filter((entry) => entry.image);
-
-  return teachersWithPortrait.map(({ teacher, image }, index) => {
+function renderFacultyList(teachers) {
+  return teachers.map((teacher) => {
+    const image = portraitDataUri(teacher);
+    if (!image && !teacher.desc) return "";
     const displayName = teacher.actualName || teacher.name;
     return `
       <article class="faculty-card">
-        <div class="faculty-photo">
-          <img src="${image}" alt="${escapeHtml(displayName)}" />
-        </div>
+        ${image ? `<div class="faculty-photo"><img src="${image}" alt="${escapeHtml(displayName)}" /></div>` : ""}
         <div class="faculty-body">
           <h3>${escapeHtml(displayName)}</h3>
-          <p>${escapeHtml(teacherSummary(teacher))}</p>
+          <p>${escapeHtml(image ? teacherSummary(teacher) : teacher.desc)}</p>
           <div class="faculty-metrics">
             <div class="faculty-metric">
               <span class="faculty-metric-label">授课</span>
@@ -440,7 +436,7 @@ export function renderParentReportHtml(report) {
       </section>
       <section class="faculty-section">
         <h3>更多老师</h3>
-        <div class="faculty-list">${renderFacultyList(report.moreTeachers, report.teachers.length)}</div>
+        <div class="faculty-list">${renderFacultyList(report.moreTeachers)}</div>
       </section>
     </section>
 

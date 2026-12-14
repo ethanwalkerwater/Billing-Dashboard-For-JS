@@ -64,7 +64,7 @@ export function renderFacultyCard(t, {
     return `            <div class="faculty-metric"><span class="faculty-metric-label">${k}</span><strong class="faculty-metric-value">${esc(v)}</strong></div>`;
   }).join("\n");
   return `      <article class="faculty-card">
-        <div class="portrait-crop faculty-photo">${src ? `<img src="${src}" alt="${esc(t.name)}" />` : ""}</div>
+        ${src ? `<div class="portrait-crop faculty-photo"><img src="${src}" alt="${esc(t.name)}" /></div>` : ""}
         <div class="faculty-panel">
           <div class="faculty-head"><h3>${esc(t.name)}</h3><span class="faculty-tag">${esc(t.tag)}</span></div>
           <p class="faculty-desc">${esc(t.desc)}</p>
