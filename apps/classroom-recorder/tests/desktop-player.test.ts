@@ -33,8 +33,8 @@ test("第二行的优先级", () => {
 });
 
 test("云端进度：上传中 / 离线 / 整理中；总结出来后不再说；上传失败、内容太少照实说", () => {
-  assert.equal(playerNote(lesson({ pendingUpload: true, audioSec: 3130, cloudSec: 2950 }), info(), true)!.text, "正在上传最后 3 分钟");
-  assert.equal(playerNote(lesson({ pendingUpload: true, audioSec: 3130, cloudSec: 2280 }), info(), false)!.text, "云端已收到 38/53 分钟，联网后自动补传");
+  assert.equal(playerNote(lesson({ pendingUpload: true, audioSec: 3130, cloudSec: 2950 }), info(), true)!.text, "正在上传最后 3 分钟，先别合盖");
+  assert.equal(playerNote(lesson({ pendingUpload: true, audioSec: 3130, cloudSec: 2280 }), info(), false)!.text, "云端已收到 38/53 分钟，请联网补传，先别合盖");
   assert.equal(playerNote(lesson(), info(), true)!.text, "正在整理课堂内容，总结好了会出现在上面");
   assert.equal(playerNote(lesson({ phase: "report", summary: "总结" }), info(), true), null, "总结已出：正常就不说话");
   assert.equal(playerNote(lesson({ status: "done", summary: "总结" }), info(), true), null);

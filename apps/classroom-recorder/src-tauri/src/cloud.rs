@@ -45,6 +45,15 @@ fn iso(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)).unwrap_or_default()
 }
 
+// 签名和收尾也优先直连。只有建连失败才能换线路重试，避免重复提交已送达的 POST。
+async fn send_upload(rb: RequestBuilder, direct: &reqwest::Client) -> reqwest::Result<Response> {
+    let Some(copy) = rb.try_clone() else { return rb.send().await };
+    match direct.execute(copy.build()?).await {
+        Err(e) if e.is_connect() => rb.send().await,
+        result => result,
+    }
+}
+
 impl Core {
     /// 带登录态的请求：顺手维护 online 标记，401 清掉 token。
     pub async fn call(self: &Arc<Self>, method: Method, path: &str, f: impl FnOnce(RequestBuilder) -> RequestBuilder) -> Result<Response, ApiError> {
@@ -60,7 +69,11 @@ impl Core {
             Some(h) => rb.header("x-diar", h),
             None => rb,
         };
-        let res = f(rb).send().await;
+        let res = if UPLOAD_GEN.try_with(|_| ()).is_ok() {
+            send_upload(f(rb), &self.http_direct).await
+        } else {
+            f(rb).send().await
+        };
         self.set_online(matches!(&res, Ok(r) if r.status().as_u16() < 500));
         let res = res.map_err(|_| ApiError::Net)?;
         match res.status().as_u16() {
@@ -669,6 +682,24 @@ pub async fn mark_copied(core: &Arc<Core>, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn upload_bypasses_proxy_and_does_not_replay_http_errors() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/finish", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            assert!(stream.read(&mut buf).unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let direct = reqwest::Client::builder().no_proxy().build().unwrap();
+        let proxy = reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:0").unwrap()).build().unwrap();
+        let res = send_upload(proxy.post(url).json(&json!({"parts": []})), &direct).await.unwrap();
+        assert_eq!(res.status(), 503);
+        server.join().unwrap();
+    }
     use crate::recorder::{LessonFile, Segment};
 
     #[test]
