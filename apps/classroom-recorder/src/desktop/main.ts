@@ -223,7 +223,7 @@ function renderDetail(l: Lesson | undefined) {
   } else if (player && (l.status === 'processing' || l.status === 'empty' || missed(l))) {
     body = ''; // 进度、上传、内容太少都在录音条第二行说，不另起一块
   } else if (missed(l)) {
-    body = `<div class="hero"><div class="sub lead">这节课没有录音</div><div class="sub">${l.status === 'empty' ? '只录到几分钟、没有讲课声音，不算录制' : '下课已超过 10 分钟，不会再自动录制'}</div></div>`;
+    body = `<div class="hero"><div class="sub lead">这节课没有录音</div><div class="sub">${l.status === 'empty' ? '没有识别到足够的课堂内容' : '下课已超过 10 分钟，不会再自动录制'}</div></div>`;
   } else if (l.status === 'upcoming') {
     body = `<div class="hero"><div class="big num">${esc(l.start)}</div><div class="sub">开课前 3 分钟自动开始录制，你什么都不用做</div>
       <div class="acts">${Date.now() < l.startAt - EARLY
@@ -254,8 +254,8 @@ function renderDetail(l: Lesson | undefined) {
   } else if (l.status === 'processing' && l.pendingUpload) {
     const left = leftMin(l), total = Math.ceil((l.audioSec ?? 0) / 60), got = Math.min(total, Math.floor((l.cloudSec ?? 0) / 60));
     body = s.rec.online
-      ? `<div class="hero"><div class="sub lead"><span class="spin dark" style="display:inline-block;vertical-align:-2px;margin-right:8px"></span>${left ? `正在上传最后 ${left} 分钟…` : '正在确认录音…'}</div><div class="sub">传完就开始整理；现在合上电脑也可以，下次打开会接着传</div></div>`
-      : `<div class="hero"><div class="sub lead">录音完整保存在这台电脑上，不会丢</div><div class="sub">${total ? `云端已收到 ${got}/${total} 分钟，` : ''}剩下的联网后自动补传，传完才开始整理。现在合上电脑也可以，下次打开菁仕课堂会接着传</div><div class="sub">开着 VPN 会传得很慢，关掉能更快传完</div></div>`;
+      ? `<div class="hero"><div class="sub lead"><span class="spin dark" style="display:inline-block;vertical-align:-2px;margin-right:8px"></span>${left ? `正在上传最后 ${left} 分钟…` : '正在确认录音…'}</div><div class="sub">请保持联网，等录音上传完成再合盖</div></div>`
+      : `<div class="hero"><div class="sub lead">录音已存本机，上传尚未完成</div><div class="sub">${total ? `云端已收到 ${got}/${total} 分钟，` : ''}请保持菁仕课堂运行，联网后会自动补传</div><div class="sub">进度不动时可换手机热点，等传完再合盖</div></div>`;
   } else if (l.status === 'processing') {
     body = '<div class="hero"><div class="sub lead">录音已到云端，正在整理</div><div class="sub">总结好了会发到你的飞书，一般 5 分钟内；回到这里也会自动更新</div></div>';
   } else if (l.status === 'cancelled') {

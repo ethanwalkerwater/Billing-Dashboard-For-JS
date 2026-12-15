@@ -472,6 +472,8 @@ async function scheduledLesson(id: string, session: Session) {
 
 /** 同一节课只收第一台上传的电脑：老师两台电脑都开着时，两边都会自动录，分段序号相同会互相覆盖 */
 async function claimDevice(lesson: LessonDoc, device: string): Promise<LessonDoc | string> {
+  // 兜底还在识别时，签名和收尾都要稍后重试，避免原设备把补传记成成功。
+  if (!lesson.finish && lesson.partsAt && lesson.stage === "transcribing") return "UPLOAD_BUSY";
   if (!device || lesson.device === device) return lesson;
   if (lesson.device) return "OTHER_DEVICE";
   const claimed = await pg("PATCH", LESSONS, `_id=${eq(lesson._id)}&device=is.null`, { device });
@@ -483,7 +485,8 @@ async function claimDevice(lesson: LessonDoc, device: string): Promise<LessonDoc
  * 403 会每小时重试、409 会显示「上传未完成，请联系教务」
  */
 const ownFail = (code: string) =>
-  code === "SHARED" ? json(200, { done: true, missing: [], ok: true })
+  code === "UPLOAD_BUSY" ? fail(503, code, "正在确认录音，请稍后重试")
+  : code === "SHARED" ? json(200, { done: true, missing: [], ok: true })
   : code === "OTHER_DEVICE" ? fail(409, code, "这节课已经在另一台电脑上录制") : fail(code === "NOT_YOUR_LESSON" ? 403 : 404, code, "这节课不在你的课表里");
 
 async function uploadSegment(event: HttpEvent, session: Session, id: string, seq: number) {
@@ -1376,7 +1379,7 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   };
   const patch: Partial<LessonDoc> = {
     // ""：验收过了但整理后没有一个字（时间线说话不到 10 秒，否则验收不过）——不管录音多长都按没录到，不进注定失败的总结
-    stage: !transcript || L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
+    stage: L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
     diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
   };
   if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
@@ -1407,7 +1410,9 @@ async function afterTranscript(doc: LessonDoc, patch: Partial<LessonDoc>) {
   if (doc.kind !== "meeting" && doc.kind !== "merged" && patch.stage !== "empty") await sendReview(doc._id);
   const early = `${doc._id}/${L.EARLY_FILE}`;
   const unusedEarly = doc.earlyAt && (patch.mergedFileId ?? doc.mergedFileId) !== early ? [early] : [];
-  await removeObjects([...Object.values(doc.segments ?? {}).map((s) => s.fileId), ...unusedEarly, ...(await partFiles(doc))]);
+  // 缺清单或缺块时，晚到的块可能没进 merged.mp3，留到录音过期。
+  const parts = doc.finish && !doc.gapMinutes ? await partFiles(doc) : [];
+  await removeObjects([...Object.values(doc.segments ?? {}).map((s) => s.fileId), ...unusedEarly, ...parts]);
 }
 
 /** 执行一步，返回要写回的字段；null = 外部还没好（转写进行中），本轮结束 */
@@ -1428,7 +1433,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     if (!doc.finish) {
       // App 没回来：最后一块传上来还不到 2 小时的（随时录制可能还在录、还在补传），接着等
       const newest = Math.max(0, ...[...stored.values()].map((p) => p.at));
-      if (now < Math.max(L.partsOrphanFrom(doc), newest) + L.PARTS_GRACE_MS) return null;
+      if (now < newest + L.PARTS_GRACE_MS) return null;
     }
     const sizes = new Map([...stored].map(([n, p]) => [n, p.size]));
     const plan = L.planParts(doc.finish?.parts, sizes, now, doc.finish ? Date.parse(doc.finish.endedAt) : 0);
@@ -1442,7 +1447,8 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     if (!complete) {
       const name = `${[doc.course, doc.student].filter(Boolean).join(" · ")}（${L.shMonthDay(doc.startAt)}）`;
       const total = doc.finish?.parts ? Math.round(doc.finish.parts.reduce((s, p) => s + p.bytes, 0) / L.AUDIO_BYTES_PER_SEC / 60) : 0;
-      await notifyAdmins(`${doc.teacherName} 的 ${name}下课 2 小时录音还没传完，已用云端收到的 ${Math.round(audioSec / 60)}${total ? `/${total}` : ""} 分钟先出报告` +
+      const hours = !doc.finish && doc.kind === "lesson" ? L.SCHEDULED_UPLOAD_GRACE_MS / L.HOUR : L.PARTS_GRACE_MS / L.HOUR;
+      await notifyAdmins(`${doc.teacherName} 的 ${name}下课 ${hours} 小时录音还没传完，已用云端收到的 ${Math.round(audioSec / 60)}${total ? `/${total}` : ""} 分钟开始转写` +
         `${doc.finish ? "" : "（App 一直没回来，不知道整节多长）"}。\n课程编号 ${doc._id}，上传失败原因：tcb logs search -q 'logType:accesslog AND "${doc._id}"'`);
     }
     const asrFields = await submitAudio(doc, fileID, bytes, { gapMinutes: plan.gapMinutes, audioSec }, plan.use);
@@ -1486,7 +1492,11 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     // 本机分人失败转腾讯的课：截整秒前按句整理（口水词、单字应答、同人合段），删落在长静音里的整句；其余课不动
     const detail = doc.diar?.fallback && data.ResultDetail?.length ? D.cleanTencent(data.ResultDetail, await fallbackSilences(doc)) : data.ResultDetail;
     const transcript = L.formatTranscript(detail, detail === data.ResultDetail ? data.Result ?? "" : "");
-    // 录音很短又几乎没人说话：不算录制，不调模型、不发通知，App 里当作没录
+    // 无清单时的空稿不落库，保留原设备补传资格，避免沿用这次兜底的任务。
+    if (!transcript && doc.partsAt && !doc.finish) {
+      const diar = doc.diar && { mode: doc.diar.mode, modelReady: doc.diar.modelReady };
+      return { stage: "empty", asrTaskId: null, diar };
+    }
     if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript };
     return { stage: "summarizing", transcript: doc.kind === "meeting" ? transcript : await withRoles(transcript) };
   }
@@ -1740,9 +1750,9 @@ function pendingLessons(now: number, limit: number, exclude?: string) {
   const quiet = now - L.DIRECT_QUIET_MS;
   const direct = `and(stage.eq.recording,partsAt.is.null,or(earlyAt.not.is.null,finalUploadAt.not.is.null),or(earlyAt.is.null,earlyAt.lte.${quiet}),or(finalUploadAt.is.null,finalUploadAt.lte.${quiet}))`;
   const legacy = `and(stage.eq.recording,earlyAt.is.null,finalUploadAt.is.null,partsAt.is.null,or(and(kind.eq.lesson,endAt.lte.${now},updatedAt.lte.${now - L.ORPHAN_QUIET_MS}),and(kind.in.(adhoc,meeting),updatedAt.lte.${now - L.ADHOC_QUIET_MS})))`;
-  // 分块上传、App 没回来的课：过了 L.partsOrphanFrom 2 小时（随时录制在 runStep 里再看最后一块）
+  // 与 L.partsOrphanAt 一致，未到期的课不占兜底批次。
   const grace = now - L.PARTS_GRACE_MS;
-  const parts = `and(stage.eq.recording,partsAt.not.is.null,or(and(kind.eq.lesson,endAt.lte.${grace}),and(kind.in.(adhoc,meeting),partsAt.lte.${grace})))`;
+  const parts = `and(stage.eq.recording,partsAt.not.is.null,or(and(kind.eq.lesson,endAt.lte.${now - L.SCHEDULED_UPLOAD_GRACE_MS}),and(kind.in.(adhoc,meeting),partsAt.lte.${grace})))`;
   const queued = exclude
     ? `and(stage.eq.queued,or(finalUploadAt.not.is.null,updatedAt.lte.${now - L.MISSING_GRACE_MS}))`
     : "stage.eq.queued";
@@ -1993,6 +2003,7 @@ async function adminLesson(id: string, admin: AdminSession) {
   const { finish, mergedFileId, rawTranscript, teacherOpenId, ...rest } = doc;
   return json(200, {
     ...rest,
+    missingFinish: doc.kind === "lesson" && !finish,
     transcriptEdited: rawTranscript != null,
     sourceLessons,
     mins: L.reportData(doc).mins,

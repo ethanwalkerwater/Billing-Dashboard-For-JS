@@ -54,8 +54,8 @@ export function playerNote(l: Lesson, info: LocalInfo | null, online: boolean): 
   if (l.pendingUpload) {
     const total = Math.ceil((l.audioSec ?? 0) / 60), got = Math.min(total, Math.floor((l.cloudSec ?? 0) / 60));
     const left = Math.ceil(Math.max(0, (l.audioSec ?? 0) - (l.cloudSec ?? 0)) / 60); // 和胶囊上的「最后 N 分钟」同一算法
-    if (!online) return { text: total ? `云端已收到 ${got}/${total} 分钟，联网后自动补传` : '云端还没收到，联网后自动补传', warn: false };
-    return { text: left ? `正在上传最后 ${left} 分钟` : '正在确认录音…', warn: false };
+    if (!online) return { text: total ? `云端已收到 ${got}/${total} 分钟，请联网补传，先别合盖` : '请联网补传，先别合盖', warn: false };
+    return { text: left ? `正在上传最后 ${left} 分钟，先别合盖` : '正在确认录音，先别合盖', warn: false };
   }
   if (l.status === 'empty') return l.phase === 'little' ? { text: '识别到的课堂内容较少，没有生成总结', warn: false } : { text: '云端还没收到，联网后自动补传', warn: false };
   if (l.status === 'processing') return { text: '正在整理课堂内容，总结好了会出现在上面', warn: false };

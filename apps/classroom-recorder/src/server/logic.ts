@@ -31,14 +31,15 @@ export const AUDIO_FILE = "merged.mp3";
 export const EARLY_FILE = "early.mp3";
 /**
  * 0.1.14 起 App 上课时每 5 分钟（10 个 30 秒分段）直传一块录音到 `{id}/p-{老师和电脑}/{序号}.mp3`，云端整节到齐才拼起来转写。
- * 下课（课表课按计划下课时间，随时录制按最后一块）2 小时后还没到齐，就用已到的块出报告并通知管理员。
+ * 课表课没收到清单时给跨校区和隔夜补传留一天。收到清单且块齐就立即处理。
  */
 export const PART_SECONDS = 300;
+export const SCHEDULED_UPLOAD_GRACE_MS = DAY;
 export const PARTS_GRACE_MS = 2 * HOUR;
 /** 还能收整节课录音的课：没开始处理的，或者收尾时什么录音都没找到（empty 且没有转写）的 */
 export const acceptsAudio = (doc: { stage: Stage; transcript?: string | null }) =>
   doc.stage === "recording" || (doc.stage === "empty" && doc.transcript == null);
-/** 不算录制：录音不到 5 分钟，且转写里说的话不到 100 个字（约 25 秒的话；线上 5 分钟内的真课都有几百字） */
+/** 不算录制：空稿，或录音不到 5 分钟且说话不到 100 字 */
 export const EMPTY_MAX_SEC = 5 * 60;
 export const EMPTY_MAX_CHARS = 100;
 export const CHUNK_CHARS = 12_000;
@@ -47,7 +48,7 @@ export const ARCHIVE_CHARS = 120_000;
 
 export const SCHEDULE_FIELDS = ["老师", "学生", "上课时间", "下课时间", "课程时长", "课程类型", "上课地点", "临时取消", "老师课程ID"];
 
-/** empty = 录音太短又没人说话，不算录制：不调模型、不出总结，App 里当作没录 */
+/** empty = 没有可用转写，不算录制：不调模型、不出总结，App 里当作没录 */
 export type Stage = "recording" | "queued" | "transcribing" | "summarizing" | "done" | "failed" | "empty";
 /** failed = 重试用完了还没成；empty 见 Stage。0.1.9 及以前的 App 不认这两个，会显示成空白总结 */
 export type LessonStatus = "upcoming" | "recording" | "processing" | "done" | "cancelled" | "failed" | "empty";
@@ -576,13 +577,13 @@ export function planParts(manifest: FinishPart[] | undefined, stored: Map<number
   };
 }
 
-/** App 没回来的分块课：课表课从计划下课算 2 小时，随时录制从第一块算（再看最后一块，见 classroom-api） */
-export const partsOrphanFrom = (doc: Pick<LessonDoc, "kind" | "endAt" | "partsAt">) =>
-  doc.kind === "adhoc" || doc.kind === "meeting" ? (doc.partsAt ?? 0) : doc.endAt;
+/** 没收到清单时最早可收尾的时间；列出分块后还要确认最近两小时没有新块。 */
+export const partsOrphanAt = (doc: Pick<LessonDoc, "kind" | "endAt" | "partsAt">) =>
+  doc.kind === "adhoc" || doc.kind === "meeting" ? (doc.partsAt ?? 0) + PARTS_GRACE_MS : doc.endAt + SCHEDULED_UPLOAD_GRACE_MS;
 
 /** 转写里实际说了多少字（去掉 [说话人 时间] 标签、标点和空白） */
 export const spokenChars = (transcript: string) => transcript.replace(/\[[^\]]*\]/g, "").replace(/[\s\p{P}]/gu, "").length;
-export const isEmptyRecording = (audioSec: number, transcript: string) => audioSec < EMPTY_MAX_SEC && spokenChars(transcript) < EMPTY_MAX_CHARS;
+export const isEmptyRecording = (audioSec: number, transcript: string) => !transcript.trim() || (audioSec < EMPTY_MAX_SEC && spokenChars(transcript) < EMPTY_MAX_CHARS);
 
 /** 没发 finish 的 recording 行：App 是不是已经不会再传了（见 ORPHAN_QUIET_MS） */
 export function orphanEnded(doc: Pick<LessonDoc, "kind" | "endAt" | "updatedAt" | "earlyAt" | "finalUploadAt">, now: number): boolean {
@@ -599,7 +600,7 @@ export function nextStep(doc: Pick<LessonDoc, "stage" | "failedStage" | "attempt
   if (doc.stage === "transcribing") return { action: "poll" };
   if (doc.stage === "summarizing") return { action: "summarize" };
   if (doc.stage === "recording" && !doc.finish && doc.partsAt) {
-    return now >= partsOrphanFrom(doc) + PARTS_GRACE_MS ? { action: "parts" } : { action: "none" };
+    return now >= partsOrphanAt(doc) ? { action: "parts" } : { action: "none" };
   }
   if (doc.stage === "recording" && !doc.finish && orphanEnded(doc, now)) {
     const seqs = Object.keys(doc.segments).map(Number).sort((a, b) => a - b);

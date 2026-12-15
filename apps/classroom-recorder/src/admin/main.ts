@@ -17,7 +17,7 @@ interface Archive {
 }
 interface Row { _id: string; student: string; course: string; kind?: 'lesson' | 'adhoc' | 'meeting' | 'merged'; teacherName: string; startAt: number; endAt: number; audioSec?: number | null; stage: Stage; attempts: number; promptVersion: number | null; stats?: Stats | null }
 interface Detail extends Row {
-  error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
+  missingFinish?: boolean; error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
   mins: number; gapMinutes?: number; fileName: string; audioUrl: string | null; audioDeletedAt?: number | null; reportUrl: string | null;
   archive?: Archive | null; recStart: number; updatedAt?: number; asrTaskId?: number | null;
   /** 只用到腾讯兜底的提交状态：started 且没有任务号 = 提交结果不明，等管理员核对 */
@@ -196,9 +196,11 @@ const FILTER_KEYS: FilterKey[] = ['teacher', 'student', 'kind', 'stage'];
 const STAGES = [['done', '已完成'], ['processing', '转写中'], ['recording', '录制中'], ['failed', '失败'], ['empty', '未计入']];
 const KINDS = [['lesson', '课程'], ['meeting', '会议'], ['merged', '合并反馈']];
 
+const waitingForUpload = (row: Row) => row.stage === 'recording' && row.kind === 'lesson' && Date.now() > row.endAt + 30 * 60_000;
+
 function status(row: Row): [string, string] {
   if (row.stage === 'done') return ['已完成', 'b-ok'];
-  if (row.stage === 'recording') return ['录制中', 'b-warn'];
+  if (row.stage === 'recording') return [waitingForUpload(row) ? '等待上传' : '录制中', 'b-warn'];
   if (row.stage === 'empty') return ['未计入', 'b-plain'];
   if (row.stage === 'failed') return row.attempts >= 3 ? ['失败', 'b-bad'] : ['重试中', 'b-warn'];
   return [row.stage === 'summarizing' ? '生成中' : '转写中', 'b-info'];
@@ -313,8 +315,9 @@ async function showLesson(id: string) {
           <button class="btn sm" id="tencentLink">接回原任务</button></div>` : ''}</div>`
     : d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
         <span class="err">${esc(d.error || '处理失败')}</span><button class="btn sm" id="retry">重新处理</button></div></div>`
+    : waitingForUpload(d) ? '<div class="card empty">还在等待录音，请让老师用上课的电脑联网打开菁仕课堂。</div>'
     : d.stage === 'recording' ? '<div class="card empty">正在上课录制，下课后自动转写</div>'
-    : d.stage === 'empty' ? '<div class="card empty">几乎没人说话，不算录制，没有生成总结</div>'
+    : d.stage === 'empty' ? '<div class="card empty">未识别到足够的课堂内容，没有生成总结</div>'
     : !done && d.kind === 'merged' ? '<div class="card empty">正在生成合并反馈，通常 15 秒左右</div>'
     : !done && !d.transcript ? '<div class="card empty">正在转写，通常下课后几分钟内完成</div>'
     : '';
@@ -329,6 +332,7 @@ async function showLesson(id: string) {
     ${d.audioUrl ? `<div class="card player"><audio id="audio" controls preload="metadata" src="${esc(d.audioUrl)}"></audio>
       <a class="btn sm" href="${esc(`${d.audioUrl}&download=${encodeURIComponent(`${d.fileName}.mp3`)}`)}">${ICON.dl}MP3</a></div>`
       : d.audioDeletedAt ? '<div class="card empty" style="margin-bottom:16px">录音已超过 30 天自动删除，转写和总结仍保留</div>' : ''}
+    ${d.missingFinish && d.audioSec ? `<div class="card panel" style="margin-bottom:16px"><span class="badge b-warn">录音待核对</span> 未收到老师电脑的结束清单。云端处理了 ${Math.round(d.audioSec / 60)} 分钟，排课 ${Math.round((d.endAt - d.startAt) / 60_000)} 分钟。请先核对录音，再使用总结。</div>` : ''}
     ${pending}
     ${tabs.length ? `<div class="row" style="justify-content:space-between;margin-bottom:12px">
       <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${detailTab === k}">${t}</button>`).join('')}</div>

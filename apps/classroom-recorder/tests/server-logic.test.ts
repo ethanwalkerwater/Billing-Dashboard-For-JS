@@ -535,7 +535,8 @@ test("不算录制：不到 5 分钟且说话不到 100 字；失败重试用完
   assert.equal(L.isEmptyRecording(272, tx("呵呵")), true);
   assert.equal(L.isEmptyRecording(299, tx("好".repeat(99))), true);
   assert.equal(L.isEmptyRecording(299, tx("好".repeat(100))), false); // 短但真在讲
-  assert.equal(L.isEmptyRecording(300, ""), false); // 5 分钟以上照常处理
+  assert.equal(L.isEmptyRecording(600, ""), true);
+  assert.equal(L.isEmptyRecording(300, tx("好")), false);
   const schedule = { id: "rec1", cancelled: false } as L.ScheduleLesson;
   assert.equal(L.lessonStatus(schedule, { stage: "empty", attempts: 0 }), "empty");
   assert.equal(L.lessonStatus(schedule, { stage: "failed", attempts: 2 }), "processing");
