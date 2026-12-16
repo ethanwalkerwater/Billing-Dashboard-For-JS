@@ -39,7 +39,7 @@ export const PARTS_GRACE_MS = 2 * HOUR;
 /** 还能收整节课录音的课：没开始处理的，或者收尾时什么录音都没找到（empty 且没有转写）的 */
 export const acceptsAudio = (doc: { stage: Stage; transcript?: string | null }) =>
   doc.stage === "recording" || (doc.stage === "empty" && doc.transcript == null);
-/** 不算录制：空稿，或录音不到 5 分钟且说话不到 100 字 */
+/** 不算录制：空稿，或录音不超过 5 分钟且说话不到 100 字 */
 export const EMPTY_MAX_SEC = 5 * 60;
 export const EMPTY_MAX_CHARS = 100;
 export const CHUNK_CHARS = 12_000;
@@ -583,7 +583,7 @@ export const partsOrphanAt = (doc: Pick<LessonDoc, "kind" | "endAt" | "partsAt">
 
 /** 转写里实际说了多少字（去掉 [说话人 时间] 标签、标点和空白） */
 export const spokenChars = (transcript: string) => transcript.replace(/\[[^\]]*\]/g, "").replace(/[\s\p{P}]/gu, "").length;
-export const isEmptyRecording = (audioSec: number, transcript: string) => !transcript.trim() || (audioSec < EMPTY_MAX_SEC && spokenChars(transcript) < EMPTY_MAX_CHARS);
+export const isEmptyRecording = (audioSec: number, transcript: string) => !transcript.trim() || (audioSec <= EMPTY_MAX_SEC && spokenChars(transcript) < EMPTY_MAX_CHARS);
 
 /** 没发 finish 的 recording 行：App 是不是已经不会再传了（见 ORPHAN_QUIET_MS） */
 export function orphanEnded(doc: Pick<LessonDoc, "kind" | "endAt" | "updatedAt" | "earlyAt" | "finalUploadAt">, now: number): boolean {
@@ -1008,7 +1008,7 @@ export function mergeArchives(items: Array<{ lessonId: string; archive: Archive;
 /** 秒数 t 在合并反馈的第几节（从 0 起）；不是合并反馈都算第 0 节 */
 const partOf = (a: Archive, t: number) => Math.max(0, (a.parts ?? []).filter((p) => p.start <= t).length - 1);
 
-const learnSegments = (a: Archive) => a.segments.filter((s) => LEARN_KINDS.includes(s.kind));
+export const learnSegments = (a: Archive) => a.segments.filter((s) => LEARN_KINDS.includes(s.kind));
 const segLine = (s: Segment, i: number) => `${i}. ${mmss(s.start * 1000)}–${mmss(s.end * 1000)} ${s.kind}｜${s.title}｜${s.detail}`;
 /** 合并反馈：每一节开头加一行「—— 第 N 节 ——」 */
 const partHead = (a: Archive, list: Segment[], i: number) =>
@@ -1036,6 +1036,7 @@ export function assembleReport(report: Omit<ClassReport, "homework" | "next">, a
 
 export function reportMessages(meta: PromptMeta, archive: Archive, prompts: Prompts = DEFAULT_PROMPTS) {
   const learn = learnSegments(archive);
+  if (!learn.length) throw new Error("没有可用于生成课堂总结的学习环节");
   const inLearn = (t: number) => learn.some((s) => t >= s.start && t < s.end);
   const { homework, next } = archiveFacts(archive);
   const system = `你是菁仕教育的资深教研老师，根据一节课的课堂时间档案（由程序从录音整理，已去掉课前、课间和闲聊），同时写两份内容：给家长的课堂总结、给老师和教研看的结构化课堂报告。

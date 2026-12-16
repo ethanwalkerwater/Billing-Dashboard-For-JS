@@ -1492,8 +1492,8 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     // 本机分人失败转腾讯的课：截整秒前按句整理（口水词、单字应答、同人合段），删落在长静音里的整句；其余课不动
     const detail = doc.diar?.fallback && data.ResultDetail?.length ? D.cleanTencent(data.ResultDetail, await fallbackSilences(doc)) : data.ResultDetail;
     const transcript = L.formatTranscript(detail, detail === data.ResultDetail ? data.Result ?? "" : "");
-    // 无清单时的空稿不落库，保留原设备补传资格，避免沿用这次兜底的任务。
-    if (!transcript && doc.partsAt && !doc.finish) {
+    // 无清单时的零星语句不落库，保留原设备补传资格，避免沿用这次兜底的任务。
+    if (doc.partsAt && !doc.finish && L.spokenChars(transcript) < L.EMPTY_MAX_CHARS) {
       const diar = doc.diar && { mode: doc.diar.mode, modelReady: doc.diar.modelReady };
       return { stage: "empty", asrTaskId: null, diar };
     }
@@ -1522,6 +1522,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
         await updateLesson(doc._id, { archive });
         doc.archive = archive;
       }
+      if (!L.learnSegments(archive).length) return { stage: "empty", error: "没有可用于生成课堂总结的学习环节" };
       const a = archive;
       const out = await withSummaryModel(doc, (c) => L.writeSummary(c, metaOf(doc), a, prompts));
       const early: Partial<LessonDoc> = {

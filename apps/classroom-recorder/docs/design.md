@@ -98,8 +98,8 @@ interface Lesson {
 }
 ```
 
-云端处理状态（`classroom_lessons.stage`）：`recording → queued → transcribing → summarizing → done | failed | empty`，对外映射为 `processing / done`；重试 3 次用完的 failed 对外是 `failed`（App 显示「没能生成」）。转写为空，或录音不到 5 分钟且转写里说的话不到 100 字的记 `empty`（不算录制）：转写后直接停，不调模型、不发通知，App 里课表的课显示「未录制」、随时录制不显示，后台标「未计入」。
-已收到清单但结束 2 小时后仍缺段时，用已有分段出报告并标明估算缺失时长。没有清单的分块课见下文。无清单的临时合并若转写为空，保留 `transcript IS NULL`，原设备仍可交清单。识别未完成时，迟到的分块收尾请求返回 503 让客户端稍后重试。
+云端处理状态（`classroom_lessons.stage`）：`recording → queued → transcribing → summarizing → done | failed | empty`，对外映射为 `processing / done`；重试 3 次用完的 failed 对外是 `failed`（App 显示「没能生成」）。转写为空，或录音不超过 5 分钟且转写里说的话不到 100 字的记 `empty`（不算录制）：转写后直接停，不调模型、不发通知，App 里课表的课显示「未录制」、随时录制不显示，后台标「未计入」。
+已收到清单但结束 2 小时后仍缺段时，用已有分段出报告并标明估算缺失时长。没有清单的分块课见下文。无清单的临时合并若有效发言不足 100 字，保留 `transcript IS NULL`，原设备仍可交清单。识别未完成时，迟到的分块收尾请求返回 503 让客户端稍后重试。课堂档案没有学习环节时，停止自动生成，保留档案供后台核对，后台预览也不能只凭课名生成总结。
 
 ## Rust ↔ Web 约定（Tauri）
 

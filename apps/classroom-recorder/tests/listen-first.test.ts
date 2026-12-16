@@ -358,3 +358,14 @@ test("总结模型：step-5 已成功、只是记模型名写库失败 → 不�
   assert.ok(!ai(calls).some((c) => !isStep(c)), "全程 step-5，没有 DeepSeek");
   assert.ok(patches(calls).some((x) => x.stage === "done"));
 });
+
+test("档案只有课堂交流，正式流水线和后台预览都不能凭课名生成反馈", async () => {
+  const chatOnly: L.Archive = { ...archive, segments: [{ start: 112, end: 128, kind: "课堂交流", title: "简短回应", detail: "不行" }] };
+  const calls = fakeCloud({ ...base, archive: chatOnly });
+  await main({ action: "tick", lessonId: "recA" });
+  assert.ok(patches(calls).some(p => p.stage === "empty"));
+  assert.ok(!patches(calls).some(p => p.summary || p.report));
+  assert.ok(!calls.some(c => c.url.includes("chat/completions")));
+  assert.equal(messages(calls).length, 0);
+  assert.throws(() => L.reportMessages({ student: "小宇", course: "英语", teacher: "唐老师", monthDay: "12月1日" }, chatOnly), /学习环节/);
+});
