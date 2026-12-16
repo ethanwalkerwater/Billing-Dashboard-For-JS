@@ -37,7 +37,7 @@ export const PARTS_GRACE_MS = 2 * HOUR;
 /** 还能收整节课录音的课：没开始处理的，或者收尾时什么录音都没找到（empty 且没有转写）的 */
 export const acceptsAudio = (doc: { stage: Stage; transcript?: string | null }) =>
   doc.stage === "recording" || (doc.stage === "empty" && doc.transcript == null);
-/** 不算录制：空稿，或录音不超过 5 分钟且说话不到 100 字 */
+/** 课表课录音再长也可能只有几句杂音；随时录制沿用短录音规则 */
 export const EMPTY_MAX_SEC = 5 * 60;
 export const EMPTY_MAX_CHARS = 100;
 export const CHUNK_CHARS = 12_000;
@@ -568,7 +568,8 @@ export const partsOrphanAt = (doc: Pick<LessonDoc, "kind" | "endAt" | "partsAt">
 
 /** 转写里实际说了多少字（去掉 [说话人 时间] 标签、标点和空白） */
 export const spokenChars = (transcript: string) => transcript.replace(/\[[^\]]*\]/g, "").replace(/[\s\p{P}]/gu, "").length;
-export const isEmptyRecording = (audioSec: number, transcript: string) => !transcript.trim() || (audioSec <= EMPTY_MAX_SEC && spokenChars(transcript) < EMPTY_MAX_CHARS);
+export const isEmptyRecording = (audioSec: number, transcript: string, kind?: LessonDoc["kind"]) =>
+  !transcript.trim() || ((kind === "lesson" || audioSec <= EMPTY_MAX_SEC) && spokenChars(transcript) < EMPTY_MAX_CHARS);
 
 /** 没发 finish 的 recording 行：App 是不是已经不会再传了（见 ORPHAN_QUIET_MS） */
 export function orphanEnded(doc: Pick<LessonDoc, "kind" | "endAt" | "updatedAt" | "earlyAt" | "finalUploadAt">, now: number): boolean {

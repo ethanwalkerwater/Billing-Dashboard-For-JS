@@ -1384,7 +1384,7 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   };
   const patch: Partial<LessonDoc> = {
     // ""：验收过了但整理后没有一个字（时间线说话不到 10 秒，否则验收不过）——不管录音多长都按没录到，不进注定失败的总结
-    stage: L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
+    stage: L.isEmptyRecording(audioSec, transcript, doc.kind) ? "empty" : "summarizing", transcript,
     diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
   };
   if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
@@ -1496,7 +1496,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
       const diar = doc.diar && { mode: doc.diar.mode, modelReady: doc.diar.modelReady };
       return { stage: "empty", asrTaskId: null, diar };
     }
-    if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript };
+    if (L.isEmptyRecording(doc.audioSec ?? 0, transcript, doc.kind)) return { stage: "empty", transcript };
     return { stage: "summarizing", transcript: doc.kind === "meeting" ? transcript : await withRoles(transcript) };
   }
   if (step.action === "summarize" && doc.kind === "meeting") {

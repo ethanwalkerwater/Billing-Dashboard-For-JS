@@ -31,6 +31,10 @@ const finishOf = (tl: Buffer) => ({ startedAt: "2026-12-04T08:00:00Z", endedAt: 
 const W = (text: string, start: number, end: number) => ({ text, start, end });
 const shortWords = [W("我", 0, 0.3), W("们", 0.3, 0.6), W("开", 0.6, 0.9), W("始。", 0.9, 1.2), W("好", 2.1, 2.4), W("的", 2.4, 2.7), W("老", 2.7, 3), W("师。", 3, 3.3)];
 
+const explanation = "先观察图像和横轴的两个交点，记录它们的横坐标。接下来找对称轴和顶点，把顶点坐标代入顶点式，再用另一个已知点求出系数。最后把式子展开，分别代入上面找到的两个横坐标，检查函数值是不是都等于零。请把这几个步骤写在练习本上。";
+const lessonTimeline = gzipSync(encodeTimeline({ ...short, turns: [...short.turns, { start: 5, end: 36, role: "老师" }] }));
+const lessonWords = [...shortWords, ...Array.from(explanation, (c, i) => W(c, 5 + i * 0.25, 5.25 + i * 0.25))];
+
 type Word = { text: string; start: number; end: number };
 type Relay = { start: number; end: number; offset: number; sec: number };
 type World = {
@@ -165,17 +169,18 @@ test("finish：本机分人课只建识别尝试、不提交腾讯也不调转�
 });
 
 test("stepAsr：认领、经转发识别、写转写进 summarizing、记每段细节，交新的 tick 出总结；签名不对、重复事件不处理", async (t) => {
-  const w = fake(t);
+  const w = fake(t, { words: lessonWords, timeline: lessonTimeline });
   const inv = invoker(t);
   transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() });
   assert.deepEqual(await main({ ...stepEvent(RUN), signature: "0".repeat(64) }), { ok: false, error: "UNAUTHORIZED" });
   await main(stepEvent(RUN));
   assert.equal(w.row.stage, "summarizing");
-  assert.equal(w.row.transcript, "[老师 00:00-00:01] 我们开始。\n[学生 00:02-00:03] 好的老师。");
+  assert.ok(w.row.transcript.startsWith("[老师 00:00-00:01] 我们开始。\n[学生 00:02-00:03] 好的老师。"));
+  assert.ok(w.row.transcript.includes("请把这几个步骤写在练习本上"));
   assert.equal(w.relays.length, 1);
   const step = w.row.diar.step;
   assert.ok(step.claimedAt > 0);
-  assert.deepEqual(step.pieces.map((p: any) => [p.bytes, p.cut, p.out, p.rerun]), [[[0, AUDIO], "start", 8, false]]);
+  assert.deepEqual(step.pieces.map((p: any) => [p.bytes, p.cut, p.out, p.rerun]), [[[0, AUDIO], "start", lessonWords.length, false]]);
   assert.deepEqual(step.seams, []);
   assert.equal(inv.ticks().length, 1);
   assert.equal(w.row.attempts, 0);
@@ -427,7 +432,7 @@ test("长课第一遍有一段漏识别（说话 10 分钟零字）：拼接验�
 });
 
 test("认领后抛错（签名链接请求瞬断）：当临时错误建第 2 次尝试，不等 6 分钟看门狗；第 2 次正常出结果", async (t) => {
-  const w = fake(t, { signFails: 1 });
+  const w = fake(t, { signFails: 1, words: lessonWords, timeline: lessonTimeline });
   const tencent = tencentOk(t);
   const inv = invoker(t);
   transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() });
