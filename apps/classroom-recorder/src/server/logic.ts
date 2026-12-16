@@ -12,17 +12,15 @@ export { readTeachers, text };
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
-export const SEGMENT_SECONDS = 30;
 /** App 录音是 MP3 32 kbps 恒定码率：4000 字节 = 1 秒 */
 export const AUDIO_BYTES_PER_SEC = 4000;
 export const MAX_ATTEMPTS = 3;
-/** 下课（finish 里的 endedAt）2 小时后仍缺段，就用已有分段出报告 */
+/** 下课（finish 里的 endedAt）2 小时后仍缺段，先标记为待补传 */
 export const MISSING_GRACE_MS = 2 * HOUR;
 /**
  * 没发 finish 的课（合盖睡着、关机、退出 App）：云端按分段停传判断已经下课。
  * 课表里的课：过了下课时间、且 15 分钟没收到分段；上课中途断网时 App 会先存本机再补传，下课前不判断。
  * 随时录制：没有计划下课时间，30 分钟没收到分段就算结束。
- * ponytail: 下课后断网超过这个时长的，App 之后补传的那段不会再进报告；真碰上了再按 finish 重出
  */
 export const ORPHAN_QUIET_MS = 15 * 60_000;
 export const ADHOC_QUIET_MS = 30 * 60_000;
@@ -551,9 +549,9 @@ export function missingSeqs(expected: FinishSegment[], stored: LessonDoc["segmen
 export type Step =
   | { action: "none" | "wait" | "poll" | "summarize" }
   | { action: "retry"; stage: Stage }
-  | { action: "merge"; seqs: number[]; gapMinutes: number }
-  /** 直传的整段录音：按顺序找第一个存在的对象（{id}/文件名），直接提交转写，不下载不重传 */
-  | { action: "direct"; files: string[] }
+  | { action: "merge"; seqs: number[] }
+  | { action: "incomplete" }
+  | { action: "direct"; bytes: number }
   /** 分块上传的课：列出云端的块，只在清单和录音到齐后拼接转写，见 planParts */
   | { action: "parts" };
 
@@ -590,23 +588,16 @@ export function nextStep(doc: Pick<LessonDoc, "stage" | "failedStage" | "attempt
     return now >= partsOrphanAt(doc) ? { action: "parts" } : { action: "none" };
   }
   if (doc.stage === "recording" && !doc.finish && orphanEnded(doc, now)) {
-    const seqs = Object.keys(doc.segments).map(Number).sort((a, b) => a - b);
-    if (doc.earlyAt || doc.finalUploadAt) {
-      return { action: "direct", files: [...(doc.finalUploadAt ? [AUDIO_FILE] : []), ...(doc.earlyAt ? [EARLY_FILE] : [])] };
-    }
-    return { action: "merge", seqs, gapMinutes: 0 };
+    return { action: "incomplete" };
   }
   if (doc.stage !== "queued" || !doc.finish) return { action: "none" };
   if (doc.finish.parts) return { action: "parts" };
-  if (doc.finish.audio) return { action: "direct", files: [AUDIO_FILE] };
+  if (doc.finish.audio) return { action: "direct", bytes: doc.finish.audio.bytes };
   const missing = missingSeqs(doc.finish.segments, doc.segments);
   const endedAt = Date.parse(doc.finish.endedAt);
   if (missing.length && Number.isFinite(endedAt) && now < endedAt + MISSING_GRACE_MS) return { action: "wait" };
-  return {
-    action: "merge",
-    seqs: Object.keys(doc.segments).map(Number).sort((a, b) => a - b),
-    gapMinutes: missing.length ? Math.max(1, Math.round((missing.length * SEGMENT_SECONDS) / 60)) : 0,
-  };
+  if (missing.length) return { action: "incomplete" };
+  return { action: "merge", seqs: doc.finish.segments.map(s => s.seq).sort((a, b) => a - b) };
 }
 
 // ---------- 转写 ----------

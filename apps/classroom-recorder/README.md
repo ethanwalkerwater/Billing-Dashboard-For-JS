@@ -80,7 +80,7 @@ Storage 桶 `classroom`（私有）。完整录音是 `{lessonId}/merged.mp3`；
 
 直传（0.1.13 起）：整段录音的 PUT 不走系统代理，直连上海的存储；直连连不上才走系统代理。原因：老师开着全局 VPN 时，30 MB 绕到国外再回来，0.1.12 实测一节课连传 5～9 次都断（网关访问日志里出口 IP 在国外），关掉 VPN 半分钟就传完。保险录音只试一次、下课了就放弃改传整节（上课时上行留给视频课，也不反复签名叫醒数据库）。上一次没传上的原因放在下一次签名请求的查询参数里（`upload-url?kind=final&fails=2&last=final-direct-timeout-…-61s`），在 `tcb logs search -q 'logType:accesslog AND "upload-url"'` 里直接能看到。
 
-处理失败会记 `stage = failed`、`failedStage`、`error`，由下一次录课请求或定时兜底继续，累计 3 次后通知老师和管理员。0.1.12–0.1.13 课表课在计划下课时传保险录音，签名后 20 分钟还没收到 finish 才具备收尾资格，有更新的完整上传时从那次签名起算。云端开始识别后，App 晚到的 finish 沿用旧版规则，已有报告继续出。旧版下课 2 小时后仍缺段时按已有分段出报告，并注明缺失分钟数。 档案上线时重出存量报告用 `scripts/rebuild-archive.ts`（先试跑出对比页，确认后把同一份结果写库；家长总结不动）。某节课要重跑：把 `stage` 改回 `queued`（或 `summarizing`）、`attempts` 改为 0，再 `tcb fn invoke classroom-api --params '{"action":"tick","lessonId":"rec…"}'`。
+处理失败会记 `stage = failed`、`failedStage`、`error`，由下一次录课请求或定时兜底继续，累计 3 次后通知老师和管理员。0.1.12–0.1.13 课表课在计划下课时传保险录音，最近一次签名后 20 分钟未收到 finish 转等待上传。更早的逐段上传缺清单、或下课 2 小时后仍缺段时同样停在等待上传。收到清单后只拼清单内校验通过的段。 档案上线时重出存量报告用 `scripts/rebuild-archive.ts`（先试跑出对比页，确认后把同一份结果写库；家长总结不动）。某节课要重跑：把 `stage` 改回 `queued`（或 `summarizing`）、`attempts` 改为 0，再 `tcb fn invoke classroom-api --params '{"action":"tick","lessonId":"rec…"}'`。
 
 ### 课表录音晚到
 

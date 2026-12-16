@@ -15,7 +15,7 @@ interface Archive {
   /** 合并反馈的各节：秒数 t 的真实时刻 = clock0 + t × 1000 */
   parts?: Array<{ lessonId: string; start: number; end: number; clock0: number; plan: number }>;
 }
-interface Row { partsAt?: number; audioDeletedAt?: number | null; _id: string; student: string; course: string; kind?: 'lesson' | 'adhoc' | 'meeting' | 'merged'; teacherName: string; startAt: number; endAt: number; audioSec?: number | null; stage: Stage; attempts: number; promptVersion: number | null; stats?: Stats | null }
+interface Row { audioDeletedAt?: number | null; _id: string; student: string; course: string; kind?: 'lesson' | 'adhoc' | 'meeting' | 'merged'; teacherName: string; startAt: number; endAt: number; audioSec?: number | null; stage: Stage; attempts: number; promptVersion: number | null; stats?: Stats | null }
 interface Detail extends Row {
   missingFinish?: boolean; error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
   mins: number; gapMinutes?: number; fileName: string; audioUrl: string | null; audioDeletedAt?: number | null; reportUrl: string | null;
@@ -196,7 +196,7 @@ const FILTER_KEYS: FilterKey[] = ['teacher', 'student', 'kind', 'stage'];
 const STAGES = [['done', '已完成'], ['processing', '转写中'], ['recording', '录制中'], ['failed', '失败'], ['empty', '未计入']];
 const KINDS = [['lesson', '课程'], ['meeting', '会议'], ['merged', '合并反馈']];
 
-const waitingForUpload = (row: Row) => row.stage === 'empty' && !!row.partsAt && !row.audioSec && !row.audioDeletedAt
+const waitingForUpload = (row: Row) => row.stage === 'empty' && row.audioSec == null && !row.audioDeletedAt
   || row.stage === 'recording' && row.kind === 'lesson' && Date.now() > row.endAt + 30 * 60_000;
 
 function status(row: Row): [string, string] {

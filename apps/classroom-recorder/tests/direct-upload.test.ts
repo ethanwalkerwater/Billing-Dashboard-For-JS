@@ -1,5 +1,5 @@
 /**
- * 0.1.12 起 App 下课后整节课直传：签名接口只给自己的课签、对象名由服务端定；finish 核对大小；云端收尾找直传的录音。
+ * 0.1.12 起 App 下课后整节课直传：签名接口只给自己的课签、对象名由服务端定；finish 核对大小；未收到清单时不处理保险录音。
  * 函数里的 fetch 全部换成假的（数据库 / Storage / 飞书都不碰真的），没认出来的请求直接报错。
  */
 import assert from "node:assert/strict";
@@ -147,7 +147,7 @@ test("直传的 finish：大小对不上让 App 重传；对上了才转入处�
   assert.equal(parse(await call("/lessons/recA/finish", {}, { ...finish, audio: { sha256: "x", bytes: 1 } })).status, 400);
 });
 
-test("完整直传和保险收尾都只把 Storage 地址交给腾讯 ASR", async (t) => {
+test("直传只提交经过确认的整节，保险录音缺清单时保留补传资格", async (t) => {
   Object.assign(process.env, { TENCENT_SECRET_ID: "test-id", TENCENT_SECRET_KEY: "test-key" });
   const submit = t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 42 } }));
   t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", async () => ({ Data: { Status: 2, ResultDetail: [] } }));
@@ -182,30 +182,43 @@ test("完整直传和保险收尾都只把 Storage 地址交给腾讯 ASR", asyn
   row = { ...mine, earlyAt: 1 };
   deleted = [];
   assert.deepEqual(await main({ action: "ride", lessonIds: ["recA"] }), { ok: true });
-  assert.equal(row.stage, "transcribing");
-  assert.equal(row.mergedFileId, "recA/early.mp3");
-  assert.match(submit.mock.calls[1].arguments[0]!.Url!, /signed\/classroom\/recA\/early.mp3$/);
-  await call("/asr/callback", { lesson: "recA" });
   assert.equal(row.stage, "empty");
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal(row.mergedFileId, undefined);
+  assert.equal(L.acceptsAudio({ stage: row.stage as L.Stage }), true);
+  row.finalUploadAt = Date.now();
+  assert.equal(parse(await call("/lessons/recA/finish", {}, finish)).status, 200);
+  assert.equal(row.stage, "transcribing");
+  assert.equal(submit.mock.callCount(), 2);
   assert.deepEqual(deleted, []);
   assert.ok(!requests.some((request) => /^(GET|PUT).*\/object\/authenticated|^PUT /.test(request)));
 });
 
-test("状态机：早传满 20 分钟才收尾；最近签过完整录音则优先等完整录音", () => {
+test("状态机：早传和整段直传没有结束清单都要补传", () => {
   const endAt = Date.UTC(2026, 10, 12, 9, 30);
   const base = { stage: "queued" as const, attempts: 0, kind: "lesson" as const, endAt, updatedAt: endAt, segments: {} };
   const finish = { startedAt: "", endedAt: new Date(endAt).toISOString(), segments: [], audio: { sha256: "a".repeat(64), bytes: 100 } };
-  assert.deepEqual(L.nextStep({ ...base, finish }, endAt), { action: "direct", files: ["merged.mp3"] });
+  assert.deepEqual(L.nextStep({ ...base, finish }, endAt), { action: "direct", bytes: 100 });
 
   const orphan = { ...base, stage: "recording" as const, earlyAt: endAt };
   assert.deepEqual(L.nextStep(orphan, endAt + L.DIRECT_QUIET_MS - 1), { action: "none" });
-  assert.deepEqual(L.nextStep(orphan, endAt + L.DIRECT_QUIET_MS), { action: "direct", files: ["early.mp3"] });
+  assert.deepEqual(L.nextStep(orphan, endAt + L.DIRECT_QUIET_MS), { action: "incomplete" });
   const late = { ...orphan, finalUploadAt: endAt + 15 * 60_000 };
   assert.deepEqual(L.nextStep(late, endAt + L.DIRECT_QUIET_MS), { action: "none" });
-  assert.deepEqual(L.nextStep(late, late.finalUploadAt + L.DIRECT_QUIET_MS), { action: "direct", files: ["merged.mp3", "early.mp3"] });
+  assert.deepEqual(L.nextStep(late, late.finalUploadAt + L.DIRECT_QUIET_MS), { action: "incomplete" });
   const adhoc = { ...late, kind: "adhoc" as const, earlyAt: null, endAt: endAt + 3 * L.HOUR };
-  assert.deepEqual(L.nextStep(adhoc, late.finalUploadAt + L.DIRECT_QUIET_MS), { action: "direct", files: ["merged.mp3"] });
+  assert.deepEqual(L.nextStep(adhoc, late.finalUploadAt + L.DIRECT_QUIET_MS), { action: "incomplete" });
 
   assert.ok(L.acceptsAudio({ stage: "recording" }) && L.acceptsAudio({ stage: "empty", transcript: null }));
   assert.ok(!L.acceptsAudio({ stage: "empty", transcript: "[说话人1 00:00-00:03] 嗯" }) && !L.acceptsAudio({ stage: "transcribing" }) && !L.acceptsAudio({ stage: "done" }));
+});
+
+test("旧客户端补交清单可唤醒未收齐的课，锁冲突不能报成功", async () => {
+  const row = { ...mine, stage: "empty", transcript: null };
+  const part = { seq: 1, sha256: "a".repeat(64), bytes: 100 };
+  const finish = { startedAt: "2026-11-12T08:00:00Z", endedAt: "2026-11-12T08:00:30Z", segments: [part] };
+  const calls = fakeCloud(row);
+  assert.equal(parse(await call("/lessons/recA/finish", {}, { ...finish, segments: [part, part] })).status, 400);
+  assert.equal(parse(await call("/lessons/recA/finish", {}, finish)).status, 503);
+  assert.ok(calls.some(c => c.method === "PATCH" && c.url.includes("transcript=is.null") && c.url.includes("empty")));
 });
