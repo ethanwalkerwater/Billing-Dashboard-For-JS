@@ -568,6 +568,7 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
       ? (body.parts as L.FinishPart[]).map((p) => ({ n: p.n, bytes: p.bytes })).sort((a, b) => a.n - b.n) : null;
   const valid =
     segments?.every((s: any) => Number.isInteger(s?.seq) && s.seq >= 0 && /^[0-9a-f]{64}$/.test(String(s.sha256))) &&
+    new Set(segments.map((s: any) => s.seq)).size === segments.length &&
     Number.isFinite(Date.parse(body.startedAt)) && Number.isFinite(Date.parse(body.endedAt));
   if (!segments || !valid || parts === null) return fail(400, "BAD_BODY", "需要 startedAt、endedAt 和 segments[{seq, sha256, bytes}] 或 audio{sha256, bytes}（分块时另带 parts[{n, bytes}]）");
   const lesson = await ownLesson(id, session, header(event, "x-device"), !audio, header(event, "x-diar"));
@@ -623,8 +624,11 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
     return json(200, { missing: [] });
   }
   const missing = L.missingSeqs(finish.segments, lesson.segments);
-  if (lesson.stage === "recording" || lesson.stage === "queued") {
-    await updateLesson(id, { finish, stage: "queued", ...adhoc });
+  if (L.acceptsAudio(lesson) || lesson.stage === "queued") {
+    const now = Date.now();
+    const updated = await pg("PATCH", LESSONS, `_id=${eq(id)}&stage=in.(recording,queued,empty)&transcript=is.null&lockedUntil=lt.${now}&select=_id`,
+      { finish, stage: "queued", error: "", ...adhoc, updatedAt: now });
+    if (!updated.length) return fail(503, "UPLOAD_BUSY", "正在确认录音，请稍后重试");
     if (!missing.length) await processLesson(id, Date.now() + 20_000); // 齐了立刻合并提交转写，失败交给定时器重试
   }
   return json(200, { missing });
@@ -1380,7 +1384,7 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   };
   const patch: Partial<LessonDoc> = {
     // ""：验收过了但整理后没有一个字（时间线说话不到 10 秒，否则验收不过）——不管录音多长都按没录到，不进注定失败的总结
-    stage: L.isEmptyRecording(audioSec, transcript) ? "empty" : "summarizing", transcript,
+    stage: L.isEmptyRecording(audioSec, transcript, doc.kind) ? "empty" : "summarizing", transcript,
     diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
   };
   if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
@@ -1419,14 +1423,12 @@ async function afterTranscript(doc: LessonDoc, patch: Partial<LessonDoc>) {
 /** 执行一步，返回要写回的字段；null = 外部还没好（转写进行中），本轮结束 */
 async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc> | null> {
   if (step.action === "retry") return { stage: step.stage };
+  if (step.action === "incomplete") return { stage: "empty", error: doc.finish ? "录音分段未传齐" : "未收到录音结束清单" };
   if (step.action === "direct") {
-    for (const file of step.files) {
-      const name = `${doc._id}/${file}`;
-      const bytes = await objectSize(name);
-      if (bytes) return await submitAudio(doc, name, bytes, { gapMinutes: 0, audioSec: Math.round(bytes / L.AUDIO_BYTES_PER_SEC) }, null);
-    }
-    if (doc.finish) throw new Error("没有找到上传的录音");
-    return { stage: "empty", audioSec: 0 }; // App 没回来、也没传上任何录音：先算没录到；之后 App 传上整段还会接着处理（L.acceptsAudio）
+    const name = `${doc._id}/${L.AUDIO_FILE}`;
+    const bytes = await objectSize(name);
+    if (!bytes || bytes !== step.bytes) throw new Error("未找到与结束清单大小一致的录音");
+    return submitAudio(doc, name, bytes, { gapMinutes: 0, audioSec: Math.round(bytes / L.AUDIO_BYTES_PER_SEC) }, null);
   }
   if (step.action === "parts") {
     const stored = await listParts(partDir(doc._id, doc.teacherOpenId, doc.device ?? ""));
@@ -1458,7 +1460,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     const bytes = await concatObjects(fileID, step.seqs.map((seq) => doc.segments[String(seq)].fileId));
     const audioSec = Math.round(bytes / L.AUDIO_BYTES_PER_SEC);
     // 旧逐段上传只有旧客户端会走：一律腾讯（不算兜底、不发私信）
-    return { ...(await submitAsr(doc, fileID)), gapMinutes: step.gapMinutes, audioSec, ...(doc.diar?.mode === "local" ? { diar: { ...doc.diar, mode: "tencent" as const } } : {}) };
+    return { ...(await submitAsr(doc, fileID)), gapMinutes: 0, audioSec, ...(doc.diar?.mode === "local" ? { diar: { ...doc.diar, mode: "tencent" as const } } : {}) };
   }
   if (step.action === "poll") {
     const act = D.stepAction(doc.diar, Date.now(), !!doc.asrTaskId, invokeCreds());
@@ -1494,7 +1496,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
       const diar = doc.diar && { mode: doc.diar.mode, modelReady: doc.diar.modelReady };
       return { stage: "empty", asrTaskId: null, diar };
     }
-    if (L.isEmptyRecording(doc.audioSec ?? 0, transcript)) return { stage: "empty", transcript };
+    if (L.isEmptyRecording(doc.audioSec ?? 0, transcript, doc.kind)) return { stage: "empty", transcript };
     return { stage: "summarizing", transcript: doc.kind === "meeting" ? transcript : await withRoles(transcript) };
   }
   if (step.action === "summarize" && doc.kind === "meeting") {
@@ -1967,7 +1969,7 @@ async function authenticateAdmin(event: HttpEvent): Promise<AdminSession | undef
 const STAGE_FILTER: Record<string, string> = { done: "eq.done", recording: "eq.recording", failed: "eq.failed", empty: "eq.empty", processing: "in.(queued,transcribing,summarizing)" };
 
 async function adminLessons(query: Record<string, string>, admin: AdminSession) {
-  const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,partsAt,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
+  const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
   if (admin.role !== "admin") filters.push(`teacherOpenId=${eq(admin.openId)}`);
   if (STAGE_FILTER[query.stage]) filters.push(`stage=${STAGE_FILTER[query.stage]}`);
   if (query.kind === "meeting") filters.push("kind=eq.meeting");
@@ -1992,7 +1994,7 @@ async function adminPeople(admin: AdminSession) {
 
 async function adminLesson(id: string, admin: AdminSession) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,partsAt,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
   const sourceLessons = doc.sources?.length
