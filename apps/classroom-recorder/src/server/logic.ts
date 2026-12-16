@@ -554,27 +554,14 @@ export type Step =
   | { action: "merge"; seqs: number[]; gapMinutes: number }
   /** 直传的整段录音：按顺序找第一个存在的对象（{id}/文件名），直接提交转写，不下载不重传 */
   | { action: "direct"; files: string[] }
-  /** 分块上传的课：列出云端的块，到齐（或过了 2 小时）就拼起来转写，见 planParts */
+  /** 分块上传的课：列出云端的块，只在清单和录音到齐后拼接转写，见 planParts */
   | { action: "parts" };
 
-/**
- * 分块上传的课能不能拼、用哪几块。manifest = App 下课时报的清单；没有（App 没回来）就用云端现有的全部块。
- * 缺块时等到 graceFrom + 2 小时；到点后用已到的块，按缺的字节（没有清单时按中间的空洞）估算缺了几分钟。
- */
-export function planParts(manifest: FinishPart[] | undefined, stored: Map<number, number>, now: number, graceFrom: number) {
-  const have = [...stored.keys()].sort((a, b) => a - b);
-  const missing = manifest
-    ? manifest.filter((p) => stored.get(p.n) !== p.bytes).map((p) => p.n)
-    : Array.from({ length: (have.at(-1) ?? -1) + 1 }, (_, n) => n).filter((n) => !stored.has(n));
-  const use = manifest ? manifest.map((p) => p.n).filter((n) => !missing.includes(n)).sort((a, b) => a - b) : have;
-  const missingSec = manifest
-    ? manifest.filter((p) => missing.includes(p.n)).reduce((sum, p) => sum + p.bytes / AUDIO_BYTES_PER_SEC, 0)
-    : missing.length * PART_SECONDS;
-  return {
-    ready: !missing.length || now >= graceFrom + PARTS_GRACE_MS,
-    use, missing,
-    gapMinutes: missing.length ? Math.max(1, Math.round(missingSec / 60)) : 0,
-  };
+/** 连续的前几块也可能只是开头。只拼与下课清单完全一致的录音。 */
+export function planParts(manifest: FinishPart[] | undefined, stored: Map<number, number>) {
+  const missing = manifest?.filter(p => stored.get(p.n) !== p.bytes).map(p => p.n) ?? [];
+  const use = manifest && !missing.length ? manifest.map(p => p.n).sort((a, b) => a - b) : [];
+  return { use, missing };
 }
 
 /** 没收到清单时最早可收尾的时间；列出分块后还要确认最近两小时没有新块。 */

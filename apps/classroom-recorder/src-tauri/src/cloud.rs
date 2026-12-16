@@ -4,7 +4,6 @@ use crate::engine::{now_ms, Core, Lesson, MIN, NAME_WAIT};
 use crate::recorder;
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +21,7 @@ tokio::task_local! {
 
 pub enum ApiError {
     Net,
+    Upload(&'static str),
     Auth,
     Status(u16, String),
     Local(String),
@@ -30,6 +30,7 @@ pub enum ApiError {
 impl From<ApiError> for String {
     fn from(e: ApiError) -> String {
         match e {
+            ApiError::Upload(reason) => reason.into(),
             ApiError::Net => "网络连接失败，请稍后再试".into(),
             ApiError::Auth => "登录已失效，请重新使用飞书登录".into(),
             ApiError::Status(_, m) | ApiError::Local(m) => m,
@@ -276,14 +277,13 @@ pub async fn discard_pending(core: &Arc<Core>) {
 /// 块直传云存储、签名不查库（第一块除外），云端整节到齐才拼起来转写；网好时下课后再整段直传一次，省掉云端拼接。
 /// 每节课各自退避 1s→2s→…→5min；状态全在 lesson.json，重启后接着传。
 pub async fn upload_loop(core: Arc<Core>) {
-    let mut backoff: HashMap<String, (i64, i64)> = HashMap::new(); // id → (下次时间, 退避秒数)
     loop {
         let now = now_ms();
         if core.lock().cfg.token.is_some() {
             let dirs: Vec<_> = std::fs::read_dir(core.dir.join("recordings")).map(|it| it.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
             for dir in dirs {
                 let id = dir.file_name().unwrap_or_default().to_string_lossy().to_string();
-                if backoff.get(&id).is_some_and(|b| now < b.0) {
+                if core.lock().upload_backoff.get(&id).is_some_and(|b| now < b.0) {
                     continue;
                 }
                 let gen = core.lock().login_gen;
@@ -295,28 +295,41 @@ pub async fn upload_loop(core: Arc<Core>) {
                 }
                 match res {
                     Ok(()) => {
-                        backoff.remove(&id);
+                        let changed = core.lock().upload_backoff.remove(&id).is_some();
+                        if changed {
+                            core.publish();
+                        }
                     }
                     Err(ApiError::Auth) => break,
                     // 403 = 不是当前登录老师的课（换过账号）：原账号再登录还能传，只是先不打扰
                     Err(ApiError::Status(403, msg)) => {
                         eprintln!("[upload] {id}: {msg}, retry in 1h");
-                        backoff.insert(id, (now_ms() + 60 * MIN, 3600));
+                        core.lock().upload_backoff.insert(id, (now_ms() + 60 * MIN, 3600, "请核对登录账号和课程归属"));
+                        core.publish();
                     }
                     Err(ApiError::Status(404 | 409, msg)) => {
                         eprintln!("[upload] {id}: permanently rejected: {msg}");
                         let _ = recorder::update(&dir, |lf| lf.failed = Some(msg));
+                        core.lock().upload_backoff.remove(&id);
                         core.sent(&id, false);
                     }
                     Err(e) => {
-                        let secs = backoff.get(&id).map_or(1, |b| (b.1 * 2).min(300));
+                        let reason = match &e {
+                            ApiError::Status(..) => "云端暂未接收",
+                            ApiError::Local(_) => "本机录音处理未完成",
+                            ApiError::Upload(reason) => *reason,
+                            ApiError::Net => "上传连接未确认",
+                            ApiError::Auth => unreachable!(),
+                        };
+                        let secs = core.lock().upload_backoff.get(&id).map_or(1, |b| (b.1 * 2).min(300));
                         eprintln!("[upload] {id}: {} (retry in {secs}s)", String::from(e));
-                        backoff.insert(id, (now_ms() + secs * 1000, secs));
+                        core.lock().upload_backoff.insert(id, (now_ms() + secs * 1000, secs, reason));
+                        core.publish();
                     }
                 }
             }
         }
-        let wait = backoff.values().map(|b| b.0 - now_ms()).min().unwrap_or(15_000).clamp(200, 15_000);
+        let wait = core.lock().upload_backoff.values().map(|b| b.0 - now_ms()).filter(|ms| *ms > 0).min().unwrap_or(15_000).clamp(200, 15_000);
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_millis(wait as u64)) => {}
             _ = core.shared.kick_upload.notified() => {}
@@ -405,6 +418,7 @@ async fn upload_lesson(core: &Arc<Core>, dir: &Path, id: &str) -> Result<(), Api
                 core.set_shared(id, true);
                 return Ok(());
             }
+            core.lock().upload_backoff.remove(id);
             core.set_progress(id, recorder::cloud_bytes(&recorder::read(dir).map_err(local)?));
             core.publish();
         }
@@ -579,7 +593,13 @@ async fn put_part(core: &Arc<Core>, dir: &Path, id: &str, n: u32) -> Result<bool
         None => Ok(true),
         Some(e) => {
             eprintln!("[upload] {id}: {e}");
-            Err(ApiError::Net)
+            Err(ApiError::Upload(if e.contains("-timeout-") || e.contains("-http504-") {
+                "录音上传超时"
+            } else if e.contains("-http") {
+                "存储服务未接收"
+            } else {
+                "上传连接中断"
+            }))
         }
     }
 }

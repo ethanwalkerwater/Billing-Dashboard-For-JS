@@ -15,7 +15,7 @@ interface Archive {
   /** 合并反馈的各节：秒数 t 的真实时刻 = clock0 + t × 1000 */
   parts?: Array<{ lessonId: string; start: number; end: number; clock0: number; plan: number }>;
 }
-interface Row { _id: string; student: string; course: string; kind?: 'lesson' | 'adhoc' | 'meeting' | 'merged'; teacherName: string; startAt: number; endAt: number; audioSec?: number | null; stage: Stage; attempts: number; promptVersion: number | null; stats?: Stats | null }
+interface Row { partsAt?: number; audioDeletedAt?: number | null; _id: string; student: string; course: string; kind?: 'lesson' | 'adhoc' | 'meeting' | 'merged'; teacherName: string; startAt: number; endAt: number; audioSec?: number | null; stage: Stage; attempts: number; promptVersion: number | null; stats?: Stats | null }
 interface Detail extends Row {
   missingFinish?: boolean; error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
   mins: number; gapMinutes?: number; fileName: string; audioUrl: string | null; audioDeletedAt?: number | null; reportUrl: string | null;
@@ -196,11 +196,13 @@ const FILTER_KEYS: FilterKey[] = ['teacher', 'student', 'kind', 'stage'];
 const STAGES = [['done', '已完成'], ['processing', '转写中'], ['recording', '录制中'], ['failed', '失败'], ['empty', '未计入']];
 const KINDS = [['lesson', '课程'], ['meeting', '会议'], ['merged', '合并反馈']];
 
-const waitingForUpload = (row: Row) => row.stage === 'recording' && row.kind === 'lesson' && Date.now() > row.endAt + 30 * 60_000;
+const waitingForUpload = (row: Row) => row.stage === 'empty' && !!row.partsAt && !row.audioSec && !row.audioDeletedAt
+  || row.stage === 'recording' && row.kind === 'lesson' && Date.now() > row.endAt + 30 * 60_000;
 
 function status(row: Row): [string, string] {
   if (row.stage === 'done') return ['已完成', 'b-ok'];
-  if (row.stage === 'recording') return [waitingForUpload(row) ? '等待上传' : '录制中', 'b-warn'];
+  if (waitingForUpload(row)) return ['等待上传', 'b-warn'];
+  if (row.stage === 'recording') return ['录制中', 'b-warn'];
   if (row.stage === 'empty') return ['未计入', 'b-plain'];
   if (row.stage === 'failed') return row.attempts >= 3 ? ['失败', 'b-bad'] : ['重试中', 'b-warn'];
   return [row.stage === 'summarizing' ? '生成中' : '转写中', 'b-info'];
@@ -315,7 +317,7 @@ async function showLesson(id: string) {
           <button class="btn sm" id="tencentLink">接回原任务</button></div>` : ''}</div>`
     : d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
         <span class="err">${esc(d.error || '处理失败')}</span><button class="btn sm" id="retry">重新处理</button></div></div>`
-    : waitingForUpload(d) ? '<div class="card empty">还在等待录音，请让老师用上课的电脑联网打开菁仕课堂。</div>'
+    : waitingForUpload(d) ? `<div class="card empty">${esc(d.error || '还在等待录音')}。请让老师用上课的电脑联网打开菁仕课堂，传齐后自动生成总结。</div>`
     : d.stage === 'recording' ? '<div class="card empty">正在上课录制，下课后自动转写</div>'
     : d.stage === 'empty' ? '<div class="card empty">未识别到足够的课堂内容，没有生成总结</div>'
     : !done && d.kind === 'merged' ? '<div class="card empty">正在生成合并反馈，通常 15 秒左右</div>'

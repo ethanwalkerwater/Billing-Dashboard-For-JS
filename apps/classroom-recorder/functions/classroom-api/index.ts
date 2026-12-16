@@ -542,13 +542,13 @@ async function signPart(event: HttpEvent, session: Session, id: string, n: numbe
   return json(200, { url: await uploadUrl(partName(partDir(id, session.openId, device), n)) });
 }
 
-/** 分块课的 finish：核对云端每一块的大小，缺的让 App 补传；齐了马上拼起来转写，缺块的等 2 小时（见 L.planParts） */
+/** 分块课的 finish：核对云端每一块的大小，缺的让 App 补传；齐了马上拼起来转写，缺块超时后暂存，等 App 补齐 */
 async function finishParts(id: string, lesson: LessonDoc, finish: NonNullable<LessonDoc["finish"]>, adhoc: Record<string, unknown>, diarPatch: Record<string, unknown> = {}) {
   if (!L.acceptsAudio(lesson) && lesson.stage !== "queued") return json(200, { missing: [] });
   const stored = await listParts(partDir(id, lesson.teacherOpenId, lesson.device ?? ""));
-  const missing = L.planParts(finish.parts, new Map([...stored].map(([n, p]) => [n, p.size])), Date.now(), Date.now()).missing;
+  const missing = L.planParts(finish.parts, new Map([...stored].map(([n, p]) => [n, p.size]))).missing;
   const updated = await pg("PATCH", LESSONS, `_id=${eq(id)}&stage=in.(recording,queued,empty)&transcript=is.null&lockedUntil=lt.${Date.now()}&select=_id`,
-    { finish, stage: "queued", partsAt: lesson.partsAt ?? Date.now(), ...adhoc, ...diarPatch, updatedAt: Date.now() });
+    { finish, stage: "queued", error: "", partsAt: lesson.partsAt ?? Date.now(), ...adhoc, ...diarPatch, updatedAt: Date.now() });
   if (!updated.length) return fail(503, "UPLOAD_BUSY", "正在确认录音，请稍后重试");
   if (!missing.length) await processLesson(id, Date.now() + 40_000);
   return json(200, { missing });
@@ -561,8 +561,9 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
   const segments = validAudio && body.segments === undefined ? [] : audio === undefined && Array.isArray(body.segments) ? body.segments : null;
   // 分块清单（0.1.14 起）：audio 这时是整节的校验值
   const parts = body.parts === undefined ? undefined
-    : Array.isArray(body.parts) && body.parts.length <= 1000 && validAudio &&
+    : Array.isArray(body.parts) && body.parts.length > 0 && body.parts.length <= 1000 && validAudio &&
       body.parts.every((p: any) => Number.isInteger(p?.n) && p.n >= 0 && p.n <= 999 && Number.isSafeInteger(p?.bytes) && p.bytes > 0) &&
+      body.parts.reduce((bytes: number, p: L.FinishPart) => bytes + p.bytes, 0) === audio.bytes &&
       new Set(body.parts.map((p: any) => p.n)).size === body.parts.length
       ? (body.parts as L.FinishPart[]).map((p) => ({ n: p.n, bytes: p.bytes })).sort((a, b) => a.n - b.n) : null;
   const valid =
@@ -616,7 +617,7 @@ async function finishLesson(event: HttpEvent, session: Session, id: string) {
     const now = Date.now();
     const updated = await pg("PATCH", LESSONS,
       `_id=${eq(id)}&stage=in.(recording,empty)&transcript=is.null&finish=is.null&lockedUntil=lt.${now}&updatedAt=${eq(lesson.updatedAt)}&select=_id`,
-      { finish, stage: "queued", ...adhoc, ...diarPatch, updatedAt: now });
+      { finish, stage: "queued", error: "", ...adhoc, ...diarPatch, updatedAt: now });
     if (!updated.length) return fail(503, "UPLOAD_BUSY", "正在确认录音，请稍后重试");
     await processLesson(id, now + 20_000);
     return json(200, { missing: [] });
@@ -715,7 +716,7 @@ async function reviewAudio(session: Session, id: string) {
   if (doc.finish.parts?.length) {
     const dir = partDir(id, doc.teacherOpenId, doc.device ?? ""); // 块在录课老师的目录里（合上的课可能是另一位老师录的）
     const stored = await listParts(dir);
-    const plan = L.planParts(doc.finish.parts, new Map([...stored].map(([n, p]) => [n, p.size])), Date.now(), Date.now());
+    const plan = L.planParts(doc.finish.parts, new Map([...stored].map(([n, p]) => [n, p.size])));
     if (plan.missing.length) return fail(409, "MISSING", "云端录音有缺块，可改用本机原录音");
     const ordered = plan.use.map(n => partName(dir, n));
     return json(200, { urls: await reviewUrls(ordered) });
@@ -1436,23 +1437,19 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
       if (now < newest + L.PARTS_GRACE_MS) return null;
     }
     const sizes = new Map([...stored].map(([n, p]) => [n, p.size]));
-    const plan = L.planParts(doc.finish?.parts, sizes, now, doc.finish ? Date.parse(doc.finish.endedAt) : 0);
-    if (!plan.ready) return null;
-    if (!plan.use.length) return { stage: "empty", audioSec: 0 }; // 一块都没收到：不算录制；App 之后再传上来还会接着处理
-    const complete = !!doc.finish && !plan.missing.length;
+    const plan = L.planParts(doc.finish?.parts, sizes);
+    if (!doc.finish?.audio || !plan.use.length) {
+      if (doc.finish && now < Date.parse(doc.finish.endedAt) + L.PARTS_GRACE_MS) return null;
+      const reason = plan.missing.length ? `有 ${plan.missing.length} 块录音未传齐` : "未收到录音结束清单";
+      const name = [doc.course, doc.student].filter(Boolean).join(" · ");
+      await notifyAdmins(`${doc.teacherName} 的 ${name}（${L.shMonthDay(doc.startAt)}）${reason}，暂不生成总结。请让老师在原电脑联网打开菁仕课堂，补齐后自动处理。课程编号 ${doc._id}`);
+      // empty 且无转写：停止定时重试，原设备仍可补传，不占用转写任务。
+      return { stage: "empty", error: reason };
+    }
     const fileID = `${doc._id}/${L.AUDIO_FILE}`;
     const dir = partDir(doc._id, doc.teacherOpenId, doc.device ?? "");
-    const bytes = await concatObjects(fileID, plan.use.map((n) => partName(dir, n)), "audio/mpeg", complete ? doc.finish?.audio?.sha256 : undefined);
-    const audioSec = Math.round(bytes / L.AUDIO_BYTES_PER_SEC);
-    if (!complete) {
-      const name = `${[doc.course, doc.student].filter(Boolean).join(" · ")}（${L.shMonthDay(doc.startAt)}）`;
-      const total = doc.finish?.parts ? Math.round(doc.finish.parts.reduce((s, p) => s + p.bytes, 0) / L.AUDIO_BYTES_PER_SEC / 60) : 0;
-      const hours = !doc.finish && doc.kind === "lesson" ? L.SCHEDULED_UPLOAD_GRACE_MS / L.HOUR : L.PARTS_GRACE_MS / L.HOUR;
-      await notifyAdmins(`${doc.teacherName} 的 ${name}下课 ${hours} 小时录音还没传完，已用云端收到的 ${Math.round(audioSec / 60)}${total ? `/${total}` : ""} 分钟开始转写` +
-        `${doc.finish ? "" : "（App 一直没回来，不知道整节多长）"}。\n课程编号 ${doc._id}，上传失败原因：tcb logs search -q 'logType:accesslog AND "${doc._id}"'`);
-    }
-    const asrFields = await submitAudio(doc, fileID, bytes, { gapMinutes: plan.gapMinutes, audioSec }, plan.use);
-    return asrFields;
+    const bytes = await concatObjects(fileID, plan.use.map(n => partName(dir, n)), "audio/mpeg", doc.finish.audio.sha256);
+    return submitAudio(doc, fileID, bytes, { gapMinutes: 0, audioSec: Math.round(bytes / L.AUDIO_BYTES_PER_SEC) }, plan.use);
   }
   if (step.action === "merge") {
     if (!step.seqs.length) return { stage: "empty", audioSec: 0 }; // 一段都没收到：不算录制
@@ -1970,7 +1967,7 @@ async function authenticateAdmin(event: HttpEvent): Promise<AdminSession | undef
 const STAGE_FILTER: Record<string, string> = { done: "eq.done", recording: "eq.recording", failed: "eq.failed", empty: "eq.empty", processing: "in.(queued,transcribing,summarizing)" };
 
 async function adminLessons(query: Record<string, string>, admin: AdminSession) {
-  const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
+  const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,partsAt,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
   if (admin.role !== "admin") filters.push(`teacherOpenId=${eq(admin.openId)}`);
   if (STAGE_FILTER[query.stage]) filters.push(`stage=${STAGE_FILTER[query.stage]}`);
   if (query.kind === "meeting") filters.push("kind=eq.meeting");
@@ -1995,7 +1992,7 @@ async function adminPeople(admin: AdminSession) {
 
 async function adminLesson(id: string, admin: AdminSession) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,partsAt,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
   const sourceLessons = doc.sources?.length

@@ -50,6 +50,7 @@ function render() {
   else if (rec.mode === 'quiet') h = '<span class="dot"></span><span class="col"><span class="t1">好像下课了，要结束录制吗？</span><span class="t2 num" data-end></span></span><button class="btn" data-act="keep">继续录</button><button class="btn red" data-act="end">结束</button>';
   else if (rec.mode === 'ending') h = '<span class="dot"></span><span class="col"><span class="t1 num" data-end></span><span class="t2 num">已到下课后 30 分钟 · 已录 <span data-sec></span></span></span><button class="btn red" data-act="end">现在停止</button>';
   // 录完先能听（0.1.16）：结束后胶囊上直接给「回听」，打开主窗口并选中这节
+  else if (rec.mode === 'processing' && rec.uploading && l?.uploadIssue) h = `<span class="col"><span class="t1">${esc(l.uploadIssue)}</span><span class="t2">录音留在本机，正在自动重试</span></span><button class="btn white" data-act="listen">查看</button>`;
   else if (rec.mode === 'processing' && rec.uploading) h = `<span class="spin"></span><span class="col"><span class="t1">${leftMin(l) ? `已结束，正在上传最后 ${leftMin(l)} 分钟…` : '已结束，正在确认录音…'}</span><span class="t2">请保持联网，等上传完成再合盖</span></span><button class="btn white" data-act="listen">回听</button>`;
   else if (rec.mode === 'processing') h = `<span class="col"><span class="t1">已结束，录音已上传</span><span class="t2">${adhoc ? '整理' : '课堂总结'}好了会飞书通知你</span></span><button class="btn white" data-act="listen">回听</button>`;
   else if (rec.mode === 'naming') h = `<form data-name="${esc(rec.lessonId)}"><span class="t1">这段录音是关于什么？</span>
