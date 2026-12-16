@@ -163,6 +163,7 @@ function renderList(rows: ReturnType<typeof ordered>) {
       : l.status === 'recording' ? `<span class="side rec num"${l.id === s.rec.lessonId ? ' data-sec' : ''}>${l.id === s.rec.lessonId ? '' : '录制中'}</span>`
       : l.needsName ? '<span class="side">待填主题</span>'
       : l.phase === 'report' ? `<span class="side early">${l.copied ? '学情生成中' : '总结可复制'}</span>`
+      : l.pendingUpload && l.uploadIssue ? '<span class="side bad">待补传</span>'
       : l.status === 'processing' ? '<span class="side">整理中</span>'
       : l.phase === 'report-failed' ? `<span class="side bad">${l.copied ? '学情没生成' : '总结可复制'}</span>`
       : l.status === 'failed' ? '<span class="side bad">没能生成</span>'
@@ -220,6 +221,12 @@ function renderDetail(l: Lesson | undefined) {
           <span class="card-act"><span class="num" id="cnt"></span>${l.copied && !copied ? '<span>已复制过</span>' : ''}<button class="primary sm${copied ? ' ok' : ''}" data-act="copy">${copied ? '已复制 ✓' : copyLabel(l)}</button></span></div>
         <textarea class="summary" id="sum" spellcheck="false" aria-label="${name}"></textarea>
       </div>${l.kind === 'merged' ? '<p class="empty">单节课的总结和报告都还在，点上面的课程可以单独看。不要这份合并反馈了，在左边列表里右键删除，单节不受影响。</p>' : ''}`;
+  } else if (l.pendingUpload && l.uploadIssue && !l.sharedWait) {
+    const network = /超时|连接/.test(l.uploadIssue);
+    body = `<div class="hero" role="status"><div class="sub lead">${esc(l.uploadIssue)}，正在自动重试</div>
+      <div class="sub">录音留在本机，传齐后再生成总结。请保持应用运行，先别合盖。</div>
+      <div class="sub">${network ? '可暂停代理或换手机热点，再点立即补传。' : '如多次未成功，请联系教务并保留本机录音。'}</div>
+      <div class="acts"><button class="primary" data-act="retry-upload">立即补传</button></div></div>`;
   } else if (player && (l.status === 'processing' || l.status === 'empty' || missed(l))) {
     body = ''; // 进度、上传、内容太少都在录音条第二行说，不另起一块
   } else if (missed(l)) {
@@ -435,6 +442,7 @@ app.addEventListener('click', e => {
   const lessonId = sel;
   if (act === 'login') void call('login');
   else if (act === 'settings') setSheet(true);
+  else if (act === 'retry-upload' && lessonId) void call('retry_upload', { lessonId }).catch(err => showErr(String(err)));
   else if (act === 'refresh') {
     if (refreshing) return;
     refreshing = true;

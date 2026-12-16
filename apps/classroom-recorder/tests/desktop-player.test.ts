@@ -48,3 +48,9 @@ test("合上的课另一位老师在录：不说「正在上传」，录音先�
   assert.equal(playerNote(waiting, info(), true)!.text, "另一位老师在录，录音先留在本机");
   assert.equal(playerNote(waiting, info(), false)!.text, "另一位老师在录，录音先留在本机", "离线也不说「联网后自动补传」");
 });
+
+test("单课上传出错时，课表在线也显示补传进度", () => {
+  const l = lesson({ pendingUpload: true, uploadIssue: "录音上传超时", cloudSec: 300, audioSec: 3600 });
+  assert.match(playerNote(l, null, true)!.text, /5\/60 分钟，正在自动补传/);
+  assert.match(playerNote({ ...l, cloudSec: 3600 }, null, false)!.text, /等待云端确认/);
+});

@@ -74,6 +74,19 @@ async fn refresh_lessons(core: St<'_>) -> R {
 }
 
 #[tauri::command]
+fn retry_upload(core: St<'_>, lesson_id: String) -> R {
+    let mut g = core.lock();
+    if !g.local_mine(&lesson_id) || !g.unsent.contains(&lesson_id) {
+        return Err("没有待补传的本机录音".into());
+    }
+    g.upload_backoff.remove(&lesson_id);
+    drop(g);
+    core.shared.kick_upload.notify_one();
+    core.publish();
+    Ok(())
+}
+
+#[tauri::command]
 async fn delete_lesson(core: St<'_>, lesson_id: String) -> R {
     core.delete_lesson(&lesson_id)?;
     let c = core.inner().clone();
@@ -474,6 +487,7 @@ fn main() {
             login,
             logout,
             refresh_lessons,
+            retry_upload,
             check_update,
             install_update,
             snooze_update,

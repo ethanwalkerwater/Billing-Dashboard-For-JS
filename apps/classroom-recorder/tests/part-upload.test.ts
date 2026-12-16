@@ -154,15 +154,13 @@ test("分块 finish：缺的块报给 App 补传；齐了马上拼好核对校�
   assert.deepEqual(deleted, []);
 });
 
-test("planParts：到齐才拼；缺块等 2 小时，之后用已到的并估算缺了几分钟；App 没回来时按空洞算", () => {
-  const parts = [{ n: 0, bytes: 1_200_000 }, { n: 1, bytes: 1_200_000 }, { n: 2, bytes: 400_000 }];
-  const t0 = Date.UTC(2026, 10, 22, 9);
-  const full = new Map([[0, 1_200_000], [1, 1_200_000], [2, 400_000]]);
-  assert.deepEqual(L.planParts(parts, full, t0, t0), { ready: true, use: [0, 1, 2], missing: [], gapMinutes: 0 });
-  const half = new Map([[0, 1_200_000], [1, 999], [2, 400_000]]); // 大小不对也算没到
-  assert.equal(L.planParts(parts, half, t0 + L.PARTS_GRACE_MS - 1, t0).ready, false);
-  assert.deepEqual(L.planParts(parts, half, t0 + L.PARTS_GRACE_MS, t0), { ready: true, use: [0, 2], missing: [1], gapMinutes: 5 });
-  assert.deepEqual(L.planParts(undefined, new Map([[0, 1], [3, 1]]), t0, 0), { ready: true, use: [0, 3], missing: [1, 2], gapMinutes: 10 });
+test("没有清单、缺块、字节数不符都不能拼；清单按序号拼接", () => {
+  const stored = new Map([[0, 3], [1, 3], [2, 2]]);
+  assert.deepEqual(L.planParts(undefined, stored).use, []);
+  assert.deepEqual(L.planParts([...finish.parts].reverse(), stored).use, [0, 1, 2]);
+  stored.set(1, 1);
+  stored.delete(2);
+  assert.deepEqual(L.planParts(finish.parts, stored), { use: [], missing: [1, 2] });
 });
 
 test("状态机：分块课有 finish 就按块拼；App 没回来的课表课下课 24 小时、随时录制第一块 2 小时后才收尾", () => {
@@ -177,7 +175,7 @@ test("状态机：分块课有 finish 就按块拼；App 没回来的课表课�
   assert.deepEqual(L.nextStep(adhoc, base.partsAt + L.PARTS_GRACE_MS), { action: "parts" });
 });
 
-test("App 没回来：最后一块还新就接着等，过了 2 小时用已到的块出报告并私信管理员", async (t) => {
+test("App 没回来：最后一块还新就接着等，过了 2 小时只提醒一次，不把片段当整节", async (t) => {
   Object.assign(process.env, { TENCENT_SECRET_ID: "id", TENCENT_SECRET_KEY: "key", ADMIN_OPEN_IDS: "ou_admin" });
   t.after(() => delete process.env.ADMIN_OPEN_IDS);
   t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 9 } }));
@@ -204,10 +202,12 @@ test("App 没回来：最后一块还新就接着等，过了 2 小时用已到�
   assert.equal(row.stage, "recording", "最后一块 30 分钟前才传上来，接着等");
   newest = now - L.PARTS_GRACE_MS - 1;
   await main({ action: "tick", lessonId: "recA" });
-  assert.equal(row.stage, "transcribing", row.error);
-  assert.equal(row.gapMinutes, 5);
+  assert.equal(row.stage, "empty");
+  assert.ok(L.acceptsAudio(row));
+  assert.equal(row.asrTaskId, undefined);
+  await main({ action: "tick", lessonId: "recA" });
   assert.equal(messages.length, 1);
-  assert.match(messages[0], /下课 2 小时录音还没传完/);
+  assert.match(messages[0], /未收到录音结束清单，暂不生成总结/);
 });
 
 test("课表课缺清单：下课后 5 小时不处理前两块，补齐后立即按整节提交一次", async (t) => {
@@ -225,6 +225,16 @@ test("课表课缺清单：下课后 5 小时不处理前两块，补齐后立�
   await main({ action: "tick", lessonId: "recA" });
   assert.equal(row.stage, "recording");
   assert.equal(calls.some(c => c.url.includes("/object/list/")), false);
+  row.endAt -= L.DAY;
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(row.stage, "empty");
+  assert.equal(submit.mock.callCount(), 0);
+  assert.deepEqual(parse(await post("/lessons/recA/finish", {}, finish)).body, { missing: [2] });
+  await main({ action: "tick", lessonId: "recA" });
+  assert.equal(row.stage, "empty");
+  assert.match((row as any).error, /1 块录音未传齐/);
+  assert.equal(submit.mock.callCount(), 0);
+  assert.deepEqual(got, []);
   stored[2] = 2;
   assert.deepEqual(parse(await post("/lessons/recA/finish", {}, finish)).body, { missing: [] });
   assert.equal(row.stage, "transcribing");

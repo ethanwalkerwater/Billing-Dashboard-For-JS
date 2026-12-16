@@ -19,6 +19,7 @@ export interface Lesson {
   /** 本机已录完、录音还没交给云端（断网时恢复后自动上传） */
   pendingUpload?: boolean;
   uploadFailed?: boolean;
+  uploadIssue?: string;
   /** 合上的课另一位老师先录了：这台的录音先留在本机，过一阵再问云端要不要（对方没传上就由这台接着传） */
   sharedWait?: boolean;
   /** 录制中和没传完的课：云端已收到 / 本机一共录了多少秒（上课时每 5 分钟传一块） */

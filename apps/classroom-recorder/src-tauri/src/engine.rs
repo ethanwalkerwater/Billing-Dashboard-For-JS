@@ -74,6 +74,8 @@ pub struct Lesson {
     pub pending_upload: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub upload_failed: bool,
+    #[serde(skip_deserializing, skip_serializing_if = "String::is_empty")]
+    pub upload_issue: String,
     /// 云端已收到 / 本机一共录了多少秒（只出现在本机快照里，录制中和没传完的课才有）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub cloud_sec: i64,
@@ -359,6 +361,8 @@ pub struct Inner {
     pub shared: HashSet<String>,
     /// 上传进度：课程 → (云端已有字节, 本机一共字节)，上传循环每轮更新
     pub progress: HashMap<String, (u64, u64)>,
+    /// 下次尝试时间、退避秒数、给老师看的原因
+    pub upload_backoff: HashMap<String, (i64, i64, &'static str)>,
     /// 本机的随时录制（课表里没有）；云端列表还没有它或还没整理完时，用这份显示
     pub adhoc: HashMap<String, Lesson>,
     /// 刚结束、等老师填主题的随时录制：(编号, 结束时间)
@@ -510,6 +514,11 @@ impl Inner {
             let mine = self.local_mine(&l.id);
             l.pending_upload = mine && self.unsent.contains(&l.id);
             l.upload_failed = mine && self.upload_failures.contains(&l.id);
+            if l.pending_upload {
+                if let Some((_, _, reason)) = self.upload_backoff.get(&l.id) {
+                    l.upload_issue = reason.to_string();
+                }
+            }
             l.shared_wait = mine && self.shared.contains(&l.id);
             let live = l.pending_upload || self.active.as_ref().is_some_and(|a| a.lesson.id == l.id);
             if let Some(&(up, total)) = self.progress.get(&l.id).filter(|_| live) {
@@ -1755,14 +1764,18 @@ mod tests {
         g.local.insert("recShared".into(), rec("id-a", lesson("recShared", T0, 60, "upcoming")));
         g.ended.insert("recShared".into());
         g.unsent.insert("recShared".into());
+        g.upload_backoff.insert("recShared".into(), (T0, 2, "上传超时"));
         g.last_id = Some("recShared".into());
         let l = g.merged().into_iter().find(|l| l.id == "recShared").unwrap();
         assert_eq!((l.status.as_str(), l.pending_upload, l.local_sec), ("upcoming", false, 0));
+        assert!(l.upload_issue.is_empty());
         assert!(!g.local_mine("recShared"));
         assert!(g.unsent_mine().is_empty(), "B 退出时不会因为 A 没传完的录音被拦");
         g.local.insert("recMine".into(), rec("id-b", lesson("recMine", T0, 60, "upcoming")));
         g.unsent.insert("recMine".into());
         assert_eq!(g.unsent_mine(), vec!["recMine"]);
+        g.upload_backoff.insert("recMine".into(), (T0, 2, "上传超时"));
+        assert_eq!(g.merged().iter().find(|l| l.id == "recMine").unwrap().upload_issue, "上传超时");
     }
 
     #[test]

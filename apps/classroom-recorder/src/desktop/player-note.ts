@@ -54,6 +54,7 @@ export function playerNote(l: Lesson, info: LocalInfo | null, online: boolean): 
   if (l.pendingUpload) {
     const total = Math.ceil((l.audioSec ?? 0) / 60), got = Math.min(total, Math.floor((l.cloudSec ?? 0) / 60));
     const left = Math.ceil(Math.max(0, (l.audioSec ?? 0) - (l.cloudSec ?? 0)) / 60); // 和胶囊上的「最后 N 分钟」同一算法
+    if (l.uploadIssue) return { text: total && left ? `已上传约 ${got}/${total} 分钟，正在自动补传` : '正在重试，等待云端确认录音', warn: true };
     if (!online) return { text: total ? `云端已收到 ${got}/${total} 分钟，请联网补传，先别合盖` : '请联网补传，先别合盖', warn: false };
     return { text: left ? `正在上传最后 ${left} 分钟，先别合盖` : '正在确认录音，先别合盖', warn: false };
   }
