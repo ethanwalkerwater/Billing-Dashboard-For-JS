@@ -251,15 +251,16 @@ test("兜底只拿到 10 分钟空稿：不删块、不重试总结、允许原�
   assert.ok(!calls.some(c => c.method === "DELETE"));
 });
 
-test("临时合并已有少量文字：识别期间迟到的分块不能被清理；完整上传仍清理分块", async (t) => {
+test("临时合并只有零星语句：保留补传资格和分块；完整上传仍清理分块", async (t) => {
   t.mock.method(asr.v20190614.Client.prototype, "DescribeTaskStatus", async () => ({
     Data: { Status: 2, ResultDetail: [{ StartMs: 0, EndMs: 500, FinalSentence: "你好" }] },
   }));
   for (const complete of [false, true]) {
-    const row: any = { ...mine, stage: "transcribing", audioSec: 120, asrTaskId: 7, finish: complete ? finish : null };
+    const row: any = { ...mine, stage: "transcribing", audioSec: 300, asrTaskId: 7, finish: complete ? finish : null };
     const calls = fakeCloud(row, { 0: 3, 1: 3, 2: 2 });
     await main({ action: "tick", lessonId: "recA" });
     assert.equal(row.stage, "empty");
+    assert.equal(L.acceptsAudio(row), !complete);
     assert.equal(calls.some(c => c.method === "DELETE"), complete);
   }
 });
