@@ -57,6 +57,8 @@ classroom-api（CloudBase HTTP 云函数，/classroom-api）
 报告网页（静态托管 /classroom/report.html，src/report）
 ```
 
+本机分人课直连阶跃时，云函数按录音字节范围读取，边编码 Base64 边发给阶跃。目标每段 50 分钟、最长 54 分钟，每节最多同时处理两段。网络中断、限流或服务暂不可用时，第一次尝试结束前把已成功的分段压缩写入私有桶 `<课程编号>/step-resume.gz`。第二次按任务、录音、时间线、模型和字节范围校验，只补缺段，再按原顺序拼接、验收和分人。暂存不可用或校验不符时不能复用。成功后清理，过期清理也覆盖此文件。正常首轮成功不写暂存。进程被强制终止前未写出的结果无法恢复。内容拦截仍按整节转腾讯。
+
 代码：`functions/classroom-api/index.ts`（路由与 IO）、`src/server/logic.ts`（纯逻辑：课表解析、状态推进、转写格式、提示词与输出校验）、`src/report/`（报告网页）、`tests/server-logic.test.ts`。
 
 ### 数据库（CloudBase PostgreSQL，表结构 `migrations/202610160001_classroom.sql`）
