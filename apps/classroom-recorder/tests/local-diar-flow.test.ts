@@ -5,12 +5,15 @@
  */
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
+import { once } from "node:events";
+import http from "node:http";
+import https from "node:https";
 import test from "node:test";
 import { gzipSync } from "node:zlib";
 import { asr } from "tencentcloud-sdk-nodejs-asr";
 import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common";
 
-import { encodeTimeline, FRAME_BYTES, FRAME_SEC, PIECE_TARGET, RETRY_TARGET, type Timeline } from "../src/server/local-diar";
+import { stepPieces, stepTranscript, encodeTimeline, FRAME_BYTES, FRAME_SEC, PIECE_TARGET, RETRY_TARGET, type Timeline } from "../src/server/local-diar";
 
 Object.assign(process.env, {
   CLOUDBASE_ENV_ID: "env", CLOUDBASE_API_KEY: "key", REPORT_BASE_URL: "https://x/report.html", API_BASE_URL: "https://x/api",
@@ -46,6 +49,7 @@ type World = {
   beforePatch?: (query: string, patch: any) => void;
   /** 签名链接请求失败几次（模拟存储网关瞬断） */
   signFails?: number;
+  resume?: Uint8Array;
 };
 
 /** PostgREST 过滤的最小实现：eq / is.null / lt / in，路径支持 a->b->>c */
@@ -104,7 +108,14 @@ function fake(t: any, opts: Partial<World> = {}): World {
     if (url.includes("/object/sign/") && w.signFails && w.signFails-- > 0) throw new Error("fetch failed");
     if (url.includes("/object/sign/")) return Response.json({ fullSignedURL: "https://storage.test/v1/storages/object/signed/audio" });
     if (url.includes("/object/authenticated/classroom/recA/diar-")) return w.timeline ? new Response(new Uint8Array(w.timeline)) : new Response(null, { status: 404 });
-    if (method === "DELETE") return Response.json([]);
+    if (url.endsWith("/recA/step-resume.gz")) {
+      if (method === "PUT") { w.resume = new Uint8Array(init.body as Uint8Array); return Response.json({}); }
+      return w.resume ? new Response(new Uint8Array(w.resume)) : new Response(null, { status: 404 });
+    }
+    if (method === "DELETE") {
+      if (JSON.parse(String(init.body)).prefixes.includes("recA/step-resume.gz")) delete w.resume;
+      return Response.json([]);
+    }
     if (url === process.env.STEP_RELAY_URL) {
       const body = String(init.body);
       assert.equal((init.headers as Record<string, string>)["x-relay-sig"], createHmac("sha256", "relay-secret").update(body).digest("hex"));
@@ -388,6 +399,93 @@ const speak = (pauses: [number, number][]) => {
   for (let i = 0, x = 0; x < LONG_SEC - 0.3; i++, x = i * 0.25) if (!pauses.some(([a, b]) => x + 0.2 > a && x < b)) out.push(W(HAN[(i * 7) % HAN.length], x, x + 0.2));
   return out;
 };
+
+test("直连三段：第二段先断线，第一段仍可完成；新任务仅发送第二、三段，逐字稿与一次成功一致", { timeout: 15000 }, async t => {
+  const w = fake(t, { timeline: gzipSync(encodeTimeline(long)), words: speak([]) });
+  invoker(t);
+  const parts = stepPieces(long, LONG_BYTES)!;
+  const results = parts.map(p => ({ words: w.words.filter(x => x.start >= p.offset && x.start < p.offset + p.sec) }));
+  const sent: number[] = [];
+  const server = http.createServer(async (req, res) => {
+    if (req.method === "GET") {
+      const i = parts.findIndex(p => req.headers.range === `bytes=${p.start}-${p.end - 1}`);
+      assert.ok(i >= 0);
+      const p = parts[i];
+      res.writeHead(206, { "Content-Range": `bytes ${p.start}-${p.end - 1}/${LONG_BYTES}` });
+      return res.end(Buffer.alloc(p.end - p.start, i));
+    }
+    const body: Buffer[] = [];
+    for await (const chunk of req) body.push(chunk);
+    const { data, input } = JSON.parse(Buffer.concat(body).toString()).audio;
+    assert.equal(input.transcription.model, "stepaudio-2.5-asr");
+    const i = Buffer.from(data.slice(0, 4), "base64")[0];
+    sent.push(i);
+    if (i === 1 && sent.filter(n => n === 1).length === 1) return res.destroy();
+    if (i === 0) {
+      while (!sent.includes(1) && !res.destroyed) await new Promise(resolve => setTimeout(resolve, 5));
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    res.end(sse(results[i].words, parts[i].offset));
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const previous = process.env.STEP_DIRECT;
+  process.env.STEP_DIRECT = "1";
+  t.after(() => {
+    if (previous === undefined) delete process.env.STEP_DIRECT; else process.env.STEP_DIRECT = previous;
+    server.close();
+    server.closeAllConnections();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const local = `http://127.0.0.1:${address.port}`;
+  t.mock.method(https, "get", (_: URL, opts: http.RequestOptions, cb: (r: http.IncomingMessage) => void) => http.get(local, opts, cb));
+  t.mock.method(https, "request", (_: URL, opts: http.RequestOptions) => http.request(local, opts));
+  transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() }, LONG_BYTES, Math.round(LONG_SEC));
+  await main(stepEvent(RUN));
+  assert.deepEqual(sent.slice().sort(), [0, 1]);
+  assert.ok(w.row.diar.step.resumeSha);
+  await main(stepEvent(w.row.diar.step.run));
+  assert.deepEqual(sent.slice(2).sort(), [1, 2]);
+  assert.equal(w.row.stage, "summarizing");
+  assert.equal(w.row.transcript, stepTranscript(long, Math.round(LONG_SEC), parts, results));
+});
+
+for (const failure of ["断网", "限流", "写入断网", "暂存损坏", "录音已换"] as const) {
+  test(`长课跨任务恢复：${failure}，按原顺序拼接，重复投递不会再识别`, async (t) => {
+    const w = fake(t, { timeline: gzipSync(encodeTimeline(long)), words: speak([]) });
+    const base = w.relay;
+    let failWrite = failure === "写入断网";
+    w.beforePatch = (_, patch) => {
+      if (failWrite && patch.transcript) { failWrite = false; throw new Error("fetch failed"); }
+    };
+    w.relay = (r, n) => {
+      if (n === 2 && failure !== "写入断网") {
+        if (failure === "限流") return 429;
+        throw new Error("fetch failed");
+      }
+      return base(r, n);
+    };
+    invoker(t);
+    transcribing(w, { run: RUN, attempt: 1, startedAt: Date.now() }, LONG_BYTES, Math.round(LONG_SEC));
+    await main(stepEvent(RUN));
+    const step = w.row.diar.step;
+    assert.equal(step.attempt, 2);
+    assert.equal(step.target, PIECE_TARGET);
+    assert.ok(step.resumeSha && w.resume);
+    assert.equal(w.relays.length, 3);
+    if (failure === "暂存损坏") w.resume[0] ^= 1;
+    if (failure === "录音已换") w.row.diar.audioSha256 = "d".repeat(64);
+    await main(stepEvent(step.run));
+    assert.equal(w.row.stage, "summarizing");
+    assert.equal(w.row.diar.step.resumeSha, undefined);
+    assert.equal(w.resume, undefined);
+    const original = w.relays.slice(0, 3);
+    assert.deepEqual(w.relays.slice(3), failure === "写入断网" ? [] :
+      failure === "暂存损坏" || failure === "录音已换" ? original : [original[1]]);
+    assert.deepEqual(w.row.diar.step.pieces.map((p: any) => p.bytes), original.map(p => [p.start, p.end]));
+    assert.deepEqual(await main(stepEvent(step.run)), { ok: true, skipped: true });
+  });
+}
 
 test("长课接缝切在说话上：按第一遍逐字的空档换切点，只重跑一侧，用重跑后的结果；记下哪段重跑、接缝是否仍报", async (t) => {
   const tl = gzipSync(encodeTimeline(long));

@@ -431,6 +431,8 @@ export function stepTranscript(t: Timeline, audioSec: number, pieces: Piece[], r
 
 /** 一次识别尝试。run 每次尝试新生成；startedAt 写入后不改（重投也不改）；dispatchFailed = 投递明确失败（没凭据、接口报错），看门狗直接兜底 */
 export interface StepRun {
+  /** 仅网络重试时有值，私有存储中已完成段的校验值；逐字稿不进入课程列表。 */
+  resumeSha?: string;
   run: string; attempt: 1 | 2; startedAt: number; /** 每段目标秒数，没写 = PIECE_TARGET；第 2 次一般是 RETRY_TARGET */ target?: number; nudgedAt?: number | null; claimedAt?: number | null; dispatchFailed?: boolean;
   /** 识别成功后写：每段字节范围、开头切点类型和空档、说话秒数、输出 token、耗时、是否换切点重跑；seams = 每条接缝两侧最近短字的距离、换切点后是否仍报 */
   pieces?: { bytes: [number, number]; cut: CutKind; quiet: number; speech: number; out: number; ms: number; rerun: boolean }[];

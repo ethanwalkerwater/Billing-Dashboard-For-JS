@@ -8,6 +8,8 @@
  *   {"action":"rebuild","lessonId":"rec…"}            按现在的流程重出报告，只返回不写库（scripts/rebuild-archive.ts 逐节调用）
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { gzipSync, gunzipSync } from "node:zlib";
+import { uploadStep } from "./step-upload";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
@@ -75,8 +77,8 @@ export async function pg<T = any>(method: string, table: string, query = "", bod
 const STORAGE = () => `https://${requireEnv("CLOUDBASE_ENV_ID")}.api.tcloudbasegateway.com/v1/storages`;
 const BUCKET = "classroom";
 const storageAuth = () => ({ authorization: `Bearer ${requireEnv("CLOUDBASE_API_KEY")}` });
-export async function putObject(name: string, bytes: Buffer, contentType = "audio/mpeg"): Promise<string> {
-  const response = await fetch(`${STORAGE()}/object/${BUCKET}/${name}`, { method: "PUT", headers: { ...storageAuth(), "content-type": contentType }, body: new Uint8Array(bytes) });
+export async function putObject(name: string, bytes: Buffer, contentType = "audio/mpeg", signal?: AbortSignal): Promise<string> {
+  const response = await fetch(`${STORAGE()}/object/${BUCKET}/${name}`, { method: "PUT", headers: { ...storageAuth(), "content-type": contentType }, body: new Uint8Array(bytes), signal });
   if (!response.ok) throw new Error(`存储录音失败：${response.status} ${(await response.text()).slice(0, 200)}`);
   return name;
 }
@@ -1242,27 +1244,7 @@ async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<
   try {
     let res: Response;
     if (process.env.STEP_DIRECT === "1") {
-      const audio = await fetch(url, { headers: { range: `bytes=${p.start}-${p.end - 1}` }, signal });
-      // 先核对存储按范围回了 206，再读正文：存储忽略 Range 会回整个文件，不能读进内存
-      if (audio.status !== 206 || audio.headers.get("content-range")?.match(/^bytes (\d+)-(\d+)\//)?.slice(1).map(Number).join("-") !== `${p.start}-${p.end - 1}`) {
-        await audio.body?.cancel();
-        return { error: { status: 0, type: `storage_${audio.status}` } };
-      }
-      // 边读边数：超过请求的字节数立刻取消，不把多出来的读进内存
-      const want = p.end - p.start, chunks: Uint8Array[] = [], reader = audio.body!.getReader();
-      let got = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        got += value.length;
-        if (got > want) { await reader.cancel(); return { error: { status: 0, type: "storage_long" } }; }
-        chunks.push(value);
-      }
-      if (got !== want) return { error: { status: 0, type: "storage_short" } };
-      const data = Buffer.concat(chunks);
-      res = await fetch(STEP_SSE, { method: "POST", signal,
-        headers: { authorization: `Bearer ${requireEnv("STEPFUN_API_KEY")}`, "content-type": "application/json", accept: "text/event-stream", "accept-encoding": "identity" },
-        body: JSON.stringify({ audio: { data: data.toString("base64"), input: STEP_INPUT } }) });
+      res = await uploadStep(url, p, signal, STEP_SSE, requireEnv("STEPFUN_API_KEY"), STEP_INPUT);
     } else {
       const body = JSON.stringify({ url, start: p.start, end: p.end, ts: Date.now() });
       res = await fetch(requireEnv("STEP_RELAY_URL"), { method: "POST", signal, body,
@@ -1288,24 +1270,48 @@ async function stepPiece(url: string, p: D.Piece, signal: AbortSignal): Promise<
   }
 }
 
-/** 各段并发识别，到 deadline 或任一段出错就取消其余段；返回各段结果或第一个错误 */
-async function stepRun(url: string, pieces: D.Piece[], deadline: number): Promise<PieceResult[] | { error: D.StepError }> {
+type PartialRun = (PieceResult | null)[];
+const resumeObject = (id: string) => `${id}/step-resume.gz`;
+const resumeLimit = 16 * 1024 * 1024;
+const transportError = (e: D.StepError) => e.status >= 500 || e.status === 429 || e.status === 408 ||
+  /^(网络：|超时或已取消|storage_)/.test(e.type);
+
+// 校验值同时绑定重试任务、录音、分人时间线、模型与每个字节区间，旧录音的暂存结果不能混用。
+function resumeSha(doc: LessonDoc, run: string, pieces: D.Piece[], bytes: Buffer) {
+  const d = doc.diar!;
+  return createHash("sha256").update(JSON.stringify([doc._id, run, doc.mergedFileId, d.audioSha256, d.timeline?.sha256,
+    d.usedParts, STEP_INPUT, pieces.map(p => [p.start, p.end])])).update(bytes).digest("hex");
+}
+
+async function resumePieces(doc: LessonDoc, pieces: D.Piece[]): Promise<PartialRun | undefined> {
+  const step = doc.diar!.step!;
+  if (!step.resumeSha) return;
+  const bytes = await getObjectBytes(resumeObject(doc._id), resumeLimit);
+  if (!bytes || resumeSha(doc, step.run, pieces, bytes) !== step.resumeSha) return;
+  return JSON.parse(gunzipSync(bytes, { maxOutputLength: resumeLimit }).toString()) as PartialRun;
+}
+
+/** 临时故障时停止派新段，等在途请求完成。永久错误优先并取消其余请求。 */
+async function stepRun(url: string, pieces: D.Piece[], deadline: number, out: PartialRun = Array(pieces.length).fill(null)):
+  Promise<PieceResult[] | { error: D.StepError; completed: PartialRun }> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), Math.max(0, deadline - Date.now()));
   let first: D.StepError | null = null;
-  // 直连时每段的字节、base64、请求体都在本函数内存里（一段约 50 MB），256 MB 的函数最多同时 2 段；经转发不占内存，全部并发
   const width = process.env.STEP_DIRECT === "1" ? 2 : pieces.length;
-  const out: (PieceResult | { error: D.StepError })[] = [];
   let next = 0;
   try {
     await Promise.all(Array.from({ length: Math.min(width, pieces.length) }, async () => {
       while (next < pieces.length && !first) {
         const i = next++;
-        const r = (out[i] = await stepPiece(url, pieces[i], abort.signal));
-        if ("error" in r) { first ??= r.error; abort.abort(); }
+        if (out[i]) continue;
+        const r = await stepPiece(url, pieces[i], abort.signal);
+        if ("error" in r) {
+          if (D.stepErrorPermanent(r.error)) { first = r.error; abort.abort(); }
+          else first ??= r.error;
+        } else out[i] = r;
       }
     }));
-    return first ? { error: first } : (out as PieceResult[]);
+    return first ? { error: first, completed: out } : out as PieceResult[];
   } finally {
     clearTimeout(timer);
   }
@@ -1344,6 +1350,7 @@ async function stepAsr(id: string, run: string, delay: number) {
     await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
   }
   if (next?.stage === "summarizing") await dispatchTick(id);
+  if (doc?.diar?.step?.resumeSha && next) await removeObjects([resumeObject(id)]);
   await flushStepQueue(id); // 临时错误新建的第 2 次尝试
   return { ok: true };
 }
@@ -1358,8 +1365,9 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   const pieces = D.stepPieces(timeline, doc.diar!.audioBytes ?? 0, target);
   if (!pieces) return fallbackToTencent(doc, fileID, "录音切段失败");
   const deadline = hardStop - 15_000, url = await signedUrl(fileID, 3600);
-  const first = await stepRun(url, pieces, deadline);
-  if ("error" in first) return stepFailed(doc, mine, first.error);
+  const saved = await resumePieces(doc, pieces);
+  const first = await stepRun(url, pieces, deadline, saved);
+  if ("error" in first) return stepFailed(doc, mine, first.error, { pieces, completed: first.completed });
   let transcript = D.stepTranscript(timeline, audioSec, pieces, first);
   if (transcript === null) return stepFailed(doc, mine, { status: 0, type: "验收不过" }); // "" = 验收过了、确实没人说话（下面按空录音处理）
   let used = { pieces, results: first, rerun: new Set<number>() };
@@ -1377,7 +1385,7 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
   const still = new Set(D.seamsInSpeech(used.pieces, used.results));
   const r1 = (x: number) => Math.round(x * 10) / 10, r2 = (x: number) => Math.round(x * 100) / 100;
   const record: D.StepRun = {
-    ...step,
+    ...step, resumeSha: undefined,
     pieces: used.pieces.map((p, i) => ({ bytes: [p.start, p.end], cut: p.cut, quiet: r1(p.quiet), speech: r1(D.speechIn(timeline, p.offset, p.offset + p.sec)), out: used.results[i].out, ms: used.results[i].ms, rerun: used.rerun.has(i) })),
     // 没有短字的一侧是 Infinity，存成 null
     seams: D.seamGaps(used.pieces, used.results).map((g, k) => ({ head: r2(g.head), tail: r2(g.tail), still: still.has(k + 1) })),
@@ -1387,7 +1395,11 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
     stage: L.isEmptyRecording(audioSec, transcript, doc.kind) ? "empty" : "summarizing", transcript,
     diar: { ...doc.diar!, step: record, naming: String(timeline.header.naming ?? "") || null },
   };
-  if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
+  try {
+    if (!(await pg("PATCH", LESSONS, mine, { ...patch, updatedAt: Date.now() })).length) return null;
+  } catch {
+    return stepFailed(doc, mine, { status: 0, type: "网络：写入转写失败" }, { pieces, completed: first });
+  }
   // 复盘投递、删分块是附带的：出错只记日志，不能让已写库的课拿不到 tick
   await afterTranscript(doc, patch).catch((error) => console.error("转写入库后的收尾失败", doc._id, error));
   return patch;
@@ -1395,17 +1407,27 @@ async function stepRecognize(doc: LessonDoc, mine: string): Promise<Partial<Less
 
 /**
  * 识别失败：不会自己好的错误转腾讯；临时错误第 1 次 → 条件写第 2 次尝试，放锁后投；第 2 次 → 转腾讯。
- * 第 2 次每段约 25 分钟（段越短越不容易超时、被截断）；转发忙（503）、限流（429）不缩短：段数翻倍只会更挤
+ * 网络故障沿用原分段和已完成结果，识别质量问题仍按原策略切短。
  */
-async function stepFailed(doc: LessonDoc, mine: string, error: D.StepError): Promise<Partial<LessonDoc> | null> {
+async function stepFailed(doc: LessonDoc, mine: string, error: D.StepError, partial?: { pieces: D.Piece[]; completed: PartialRun }): Promise<Partial<LessonDoc> | null> {
   console.warn("阶跃识别失败", doc._id, error);
   const step = doc.diar!.step!;
   if (D.stepErrorPermanent(error)) return fallbackToTencent(doc, doc.mergedFileId!, /risk/i.test(error.type) ? "阶跃内容拦截" : "阶跃额度或鉴权");
   if (step.attempt === 2) return fallbackToTencent(doc, doc.mergedFileId!, "阶跃识别失败");
   // 整段替换：不带第 1 次的 claimedAt / nudgedAt，否则第 2 次的认领条件对不上
-  // 忙、限流、整次超时多半是带宽或并发不够，缩段只会让段数翻倍；识别质量类错误（缺 done、验收不过）才切短
-  const busy = error.status === 429 || error.status === 503 || error.type === "超时或已取消";
-  const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now(), target: busy ? D.PIECE_TARGET : D.RETRY_TARGET };
+  const keepRanges = transportError(error);
+  const r2: D.StepRun = { run: randomBytes(8).toString("hex"), attempt: 2, startedAt: Date.now(), target: keepRanges ? step.target ?? D.PIECE_TARGET : D.RETRY_TARGET };
+  if (keepRanges && partial?.completed.some(Boolean)) {
+    // 只在需要跨调用重试时写一次。存储故障时仍能按原策略重试，不丢课。
+    try {
+      const raw = Buffer.from(JSON.stringify(partial.completed));
+      if (raw.length <= resumeLimit) {
+        const bytes = gzipSync(raw, { level: 1 });
+        await putObject(resumeObject(doc._id), bytes, "application/octet-stream", AbortSignal.timeout(5000));
+        r2.resumeSha = resumeSha(doc, r2.run, partial.pieces, bytes);
+      }
+    } catch (e) { console.warn("暂存阶跃分段失败", doc._id, e); }
+  }
   if ((await pg("PATCH", LESSONS, mine, { diar: { ...doc.diar, step: r2 }, updatedAt: Date.now() })).length) stepQueue.set(doc._id, { run: r2.run, delay: 10 + randomBytes(1)[0] % 21 });
   return null;
 }
@@ -1721,6 +1743,7 @@ async function expireAudio() {
     if (row.earlyAt) names.add(`${row._id}/${L.EARLY_FILE}`);
     if (row.finalUploadAt) names.add(`${row._id}/${L.AUDIO_FILE}`);
     if (row.diar?.timeline) names.add(row.diar.timeline.object);
+    if (row.diar?.mode === "local") names.add(resumeObject(row._id));
     const segments = await pg<{ fileId: string }>("GET", SEGMENTS, `lessonId=${eq(row._id)}&select=fileId`);
     for (const segment of segments) names.add(segment.fileId);
     if (await removeObjects([...names])) await updateLesson(row._id, { mergedFileId: null, audioDeletedAt: Date.now() });
