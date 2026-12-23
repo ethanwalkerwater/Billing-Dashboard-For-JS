@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { SCHEDULE_FIELDS, aggregateSchedule, cleanStudentName, evaluateTeacher, monthSearchFilter, parseScheduleRow, scheduleUnreadable, splitAmount, summarizeStudents } from "@/domain/income";
+import { SCHEDULE_FIELDS, aggregateSchedule, cleanStudentName, evaluateTeacher, monthSearchFilter, parseScheduleRow, readScheduleMonth, scheduleUnreadable, splitAmount, summarizeStudents } from "@/domain/income";
 
 // 飞书 v1 records 接口的真实形状：单价是字符串，时长/总价是公式列返回的数字，学生是关联字段
 const feishuFields = {
@@ -264,6 +264,121 @@ test("几位老师合上的课：课时费平分（零头给排前面的），�
   assert.equal(of("蒋思芸").unitPriceAuto, 250);
   const three = aggregateSchedule([parseScheduleRow({ ...feishuFields, 老师: ["甲", "乙", "丙"], 课程总价格: 1000 })], "2026-09");
   assert.equal(Math.round(three.reduce((sum, r) => sum + r.lessonFee, 0) * 100), 100000);
+});
+
+const evening = {
+  课程类型: ["晚托班"], 老师: ["甲", "乙", "甲"],
+  上课时间: Date.parse("2026-12-01T17:00:00+08:00"),
+  下课时间: Date.parse("2026-12-01T18:00:00+08:00"),
+};
+
+test("晚托按实际班次逐人计算，学生名单、单价、总价、公式时长均不改变值班费", () => {
+  const rows = [
+    parseScheduleRow({ ...evening, 老师: [], 学生: { link_record_ids: ["s1", "s2"] }, 下课时间: evening.上课时间 + 3 * 3600_000 }),
+    parseScheduleRow(evening),
+    parseScheduleRow({ ...evening, 课程类型: "晚托班", 老师: ["丙"], 上课时间: evening.下课时间, 下课时间: evening.下课时间 + 2 * 3600_000, 课程时长: 9, 课程单价: 1, 课程总价格: 999 }),
+    parseScheduleRow({ ...feishuFields, 老师: ["乙"], 上课时间: evening.上课时间 - 3600_000 }),
+  ];
+  const result = aggregateSchedule(rows, "2026-12");
+  assert.deepEqual(Object.fromEntries(result.map((r) => [r.teacher, [r.lessons, r.hours, r.lessonFee, r.unitPriceAuto]])), {
+    甲: [1, 1, 800, 800], 乙: [2, 2, 1600, 800], 丙: [1, 2, 1600, 800],
+  });
+  const forecast = evaluateTeacher({ ...result.find((r) => r.teacher === "甲")!, settings: { baseSalary: 1000, unitPrice: null, extraIncome: null, customRate: 0.6, note: "" }, rates: { min: 0.47, max: 0.62, baseMultiplier: 1.2 } });
+  assert.deepEqual([forecast.predictedMin, forecast.predictedMax, forecast.predictedCustom], [376, 496, 480]);
+});
+
+test("晚托按上海月份汇总分钟后再舍入，连续值班不算重叠", () => {
+  const start = Date.parse("2026-12-01T00:00:00+08:00");
+  const rows = [0, 1].map((i) => parseScheduleRow({ ...evening, 上课时间: start + i * 60_000, 下课时间: start + (i + 1) * 60_000 }));
+  assert.deepEqual(aggregateSchedule(rows, "2026-11"), []);
+  assert.deepEqual(aggregateSchedule(rows, "2026-12").map((r) => r.lessonFee), [26.67, 26.67]);
+});
+
+test("晚托按时段交集关联学生，同一师生每天只记一次，临时取消不配对、不计费", () => {
+  for (const field of ["课程类型", "授课类型", "下课时间", "临时取消"]) assert.ok(SCHEDULE_FIELDS.includes(field));
+  const start = evening.上课时间;
+  const h = 3600_000;
+  const attendance = { ...evening, 老师: [], 学生: { link_record_ids: ["s1", "s2"] } };
+  const rows = [
+    evening,
+    { ...evening, 老师: ["甲"], 上课时间: start + h, 下课时间: start + 2 * h },
+    { ...evening, 老师: ["丙"], 临时取消: "提前取消-0%" },
+    { ...attendance, 临时取消: ["0h-70%"], 学生: { link_record_ids: ["cancelled"] } },
+    { ...attendance, 上课时间: start + h / 2, 下课时间: start + 1.5 * h },
+    { ...attendance, 上课时间: start + h, 下课时间: start + 2 * h, 学生: { link_record_ids: ["s3"] } },
+    { ...attendance, 上课时间: start + 24 * h, 下课时间: start + 25 * h, 学生: { link_record_ids: ["s1"] } },
+    { ...evening, 老师: ["甲"], 上课时间: start + 24 * h, 下课时间: start + 25 * h },
+  ];
+  const result = readScheduleMonth(rows.map((fields, i) => ({ record_id: `rec${i}`, fields })), "2026-12",
+    new Map([["s1", "林同学-1111"], ["s2", "林同学-2222"], ["s3", "宋同学-3333"]]));
+  assert.equal(result.length, 2);
+  const first = result.find((r) => r.teacher === "甲")!;
+  const second = result.find((r) => r.teacher === "乙")!;
+  assert.deepEqual([first.lessonFee, first.hours, first.lessons, second.lessonFee], [2400, 3, 3, 800]);
+  assert.deepEqual(first.studentLessons, {
+    s1: { name: "林同学", code: "1111", lessons: 2 }, s2: { name: "林同学", code: "2222", lessons: 1 },
+    s3: { name: "宋同学", code: "3333", lessons: 1 },
+  });
+  assert.deepEqual(Object.keys(second.studentLessons), ["s1", "s2"]);
+  const summary = summarizeStudents(first, [{ id: "blocked", teacher: "甲", studentId: "s1", studentName: "林同学", studentCode: "1111" }]);
+  assert.deepEqual([summary.total, summary.hits, summary.blocked[0].lessons], [3, 1, 2]);
+});
+
+test("晚托师生同行按每位老师每天一小时计费，名单合并该老师同日同行的学生", () => {
+  const mixed = { ...evening, 下课时间: evening.上课时间 + 3 * 3600_000, 学生: { link_record_ids: ["s1"] } };
+  const rows = [
+    mixed,
+    { ...mixed, 老师: ["甲"], 学生: { link_record_ids: ["s2"] } },
+    { ...mixed, 老师: [], 学生: { link_record_ids: ["s3"] } },
+    { ...mixed, 学生: { link_record_ids: ["s4"] }, 临时取消: "0h-70%" },
+    { ...mixed, 老师: ["乙"], 上课时间: mixed.上课时间 + 86400_000, 下课时间: mixed.下课时间 + 86400_000 },
+  ].map((fields) => parseScheduleRow(fields));
+  const result = aggregateSchedule(rows, "2026-12");
+  const first = result.find((r) => r.teacher === "甲")!;
+  const second = result.find((r) => r.teacher === "乙")!;
+  assert.deepEqual([first.lessonFee, first.lessons, first.hours, Object.keys(first.studentLessons)], [800, 1, 1, ["s1", "s2"]]);
+  assert.deepEqual([second.lessonFee, second.lessons, second.hours, Object.keys(second.studentLessons)], [1600, 2, 2, ["s1"]]);
+  assert.equal(second.studentLessons.s1.lessons, 2);
+});
+
+test("同日独立值班优先于同行默认时长，已取消的独立行也阻止回退，且不依赖行序", () => {
+  const h = 3600_000;
+  const mixed = { ...evening, 老师: ["甲", "乙", "丙"], 学生: { link_record_ids: ["s1"] } };
+  const rows = [
+    mixed,
+    { ...mixed, 学生: { link_record_ids: ["s2"] }, 上课时间: evening.上课时间 + 2 * h, 下课时间: evening.下课时间 + 2 * h },
+    { ...evening, 老师: ["甲"], 下课时间: evening.上课时间 + 1.5 * h },
+    { ...evening, 老师: ["乙"], 临时取消: ["提前取消-0%"] },
+  ].map((fields) => parseScheduleRow(fields));
+  for (const order of [rows, [...rows].reverse()]) {
+    const result = aggregateSchedule(order, "2026-12");
+    assert.equal(result.length, 2);
+    const first = result.find((r) => r.teacher === "甲")!;
+    const third = result.find((r) => r.teacher === "丙")!;
+    assert.deepEqual([first.lessonFee, first.hours, Object.keys(first.studentLessons)], [1200, 1.5, ["s1"]]);
+    assert.deepEqual([third.lessonFee, third.hours, Object.keys(third.studentLessons).sort()], [800, 1, ["s1", "s2"]]);
+  }
+});
+
+test("晚托空行、时段和个人重叠校验提示飞书记录", () => {
+  for (const patch of [
+    { 老师: [] }, { 课程类型: ["数学", "晚托班"] }, { 课程类型: "", 授课类型: "晚托班" },
+    { 上课时间: undefined }, { 下课时间: undefined }, { 下课时间: evening.上课时间 }, { 下课时间: evening.下课时间 + 1 },
+    { 下课时间: Date.parse("2026-12-02T00:00:00+08:00") },
+  ]) assert.throws(() => parseScheduleRow({ ...evening, ...patch }, undefined, "recA"), /recA/);
+  const rows = [
+    parseScheduleRow(evening, undefined, "recA"),
+    parseScheduleRow({ ...evening, 老师: ["乙"], 上课时间: evening.上课时间 + 30 * 60_000 }, undefined, "recB"),
+  ];
+  assert.throws(() => aggregateSchedule(rows, "2026-12"), /乙.*重叠.*recA.*recB/);
+});
+
+test("同步只校验当月晚托，晚托行也不能掩盖普通课的读取失败", () => {
+  const invalid = { record_id: "recInvalid", fields: { ...evening, 下课时间: undefined } };
+  assert.deepEqual(readScheduleMonth([invalid], "2026-11", new Map()), []);
+  assert.throws(() => readScheduleMonth([invalid], "2026-12", new Map()), /recInvalid/);
+  const invalidNormal = { record_id: "recNormal", fields: { 上课时间: evening.上课时间, 课程单价: 100 } };
+  assert.throws(() => readScheduleMonth([invalidNormal, { record_id: "recEvening", fields: evening }], "2026-12", new Map()), /旧数据没动/);
 });
 
 test("同步守卫：有带单价的课却一行没读出来才拦；月初只有上月末的课、或只有会议占位不拦", () => {

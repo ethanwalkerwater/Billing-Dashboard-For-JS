@@ -44,6 +44,9 @@ assert.match(app, /折扣（%）/, "summary table must include discount percent 
 assert.match(app, /折扣原因/, "summary table must include discount reason column");
 assert.match(app, /总金额（¥）/, "summary table must put amount units in headers");
 assert.match(app, /实际金额（¥）/, "summary table must include actual amount column");
+assert.match(app, /"原始行", "晚托出席天数"/);
+assert.match(app, /group\.rawRows\.join\(" "\),\s*group\.eveningDays \|\| ""/);
+assert.match(html, /id="uploadError" role="alert"/);
 assert.match(app, /type="number"/, "discount percent must be a number input");
 assert.match(app, /data-discount-input/, "discount percent input must be editable in summary rows");
 assert.match(app, /data-discount-reason/, "discount reason input must be editable in summary rows");

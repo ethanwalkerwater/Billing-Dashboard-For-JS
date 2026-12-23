@@ -37,3 +37,5 @@ npm run build:teacher-income-report
 ```
 
 修改计费或薪资规则时，上述测试和构建必须同时通过。薪资公式的业务说明见 [`apps/teacher-income-report/docs/business-rules.md`](../../apps/teacher-income-report/docs/business-rules.md)。
+
+晚托班独立值班按个人分钟数月结，每小时 800 元，照常乘系数。师生同填的旧记录保留学生整段时长，老师按人按天只记一次 60 分钟。当天该老师有独立值班记录（含已取消）时只采用独立记录。月费按学生自然月内有效出席天数计算，0 天免费，1–10 天 15,800 元，11 天及以上 16,800 元，均不参与归属和服务提成。

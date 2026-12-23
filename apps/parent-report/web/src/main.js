@@ -780,6 +780,7 @@ function courseRows(report) {
               value="${esc(line.courseType)}"
               data-row="${index}"
               data-field="courseType"
+              ${line.eveningDays ? "readonly" : ""}
               list="courseNameOptions"
             />
             ${changeDot(line, "courseType")}
@@ -787,13 +788,14 @@ function courseRows(report) {
           ${originalValue(line, "courseType")}
         </div>
         <div class="course-cell">
+          ${line.eveningDays ? "—" : `
           <div class="${fieldClass(line, "teacher")}">
             <select aria-label="第 ${index + 1} 行授课老师" data-row="${index}" data-field="teacher" required>
               ${teacherOptions(line.teacher)}
             </select>
             ${changeDot(line, "teacher")}
           </div>
-          ${originalValue(line, "teacher")}
+          ${originalValue(line, "teacher")}`}
         </div>
         <div class="course-cell">
           <div class="${fieldClass(line, "teachingType")}">
@@ -812,17 +814,19 @@ function courseRows(report) {
           ${originalValue(line, "duration", (value) => `${value}h`)}
         </div>
         <div class="course-cell">
+          ${line.eveningDays ? esc(line.unitPriceLabel) : `
           <div class="${fieldClass(line, "unitPrice")}">
             <input aria-label="第 ${index + 1} 行课程单价" type="number" min="0" step="1" value="${esc(fieldValue(index, "unitPrice", line.unitPrice))}" data-row="${index}" data-field="unitPrice" />
             ${changeDot(line, "unitPrice")}
           </div>
-          ${originalValue(line, "unitPrice", formatMoney)}
+          ${originalValue(line, "unitPrice", formatMoney)}`}
         </div>
         <div class="course-cell">
+          ${line.eveningDays ? "—" : `
           <div class="field-control">
             <input aria-label="第 ${index + 1} 行取消比例" type="number" min="0" max="100" step="1" value="${esc(fieldValue(index, "cancellationPercent", line.cancellationPercent))}" data-row="${index}" data-field="cancellationPercent" />
           </div>
-          <span class="original-value">${esc(line.isLeave || line.promoLabel ? line.billingNote : "正常课程")}</span>
+          <span class="original-value">${esc(line.isLeave || line.promoLabel ? line.billingNote : "正常课程")}</span>`}
         </div>
         <div class="course-cell payable-cell">
           <input aria-label="第 ${index + 1} 行应付金额" type="number" min="0" step="1" value="${esc(fieldValue(index, "payableAmount", line.payableAmount))}" data-row="${index}" data-field="payableAmount" />
@@ -951,7 +955,7 @@ function previewPages(report) {
               ${line.billingNote && line.billingNote !== "—" ? `<small>${esc(line.billingNote)}</small>` : ""}
             </div>
             <span>${line.duration == null ? "—" : `${esc(line.duration)}h`}</span>
-            <span>${line.unitPrice == null ? "—" : esc(previewMoney(line.unitPrice))}</span>
+            <span>${line.eveningDays ? esc(line.unitPriceLabel) : line.unitPrice == null ? "—" : esc(previewMoney(line.unitPrice))}</span>
             <span>${esc(previewMoney(line.payableAmount))}</span>
           </div>
         `).join("")}

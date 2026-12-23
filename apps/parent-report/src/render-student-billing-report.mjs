@@ -57,7 +57,7 @@ function renderCourseRows(report) {
         ${[line.teacher, line.teachingType].some(Boolean) ? `<span>${[line.teacher, line.teachingType].filter(Boolean).map(esc).join(" / ")}</span>` : ""}
       </td>
       <td>${line.duration == null ? "—" : `${formatNumber(line.duration)}h`}</td>
-      <td>${!line.unitPriceLabel || line.unitPriceLabel === "缺失" || line.unitPriceLabel === "—" ? "—" : `¥${esc(line.unitPriceLabel)}`}</td>
+      <td>${line.eveningDays ? esc(line.unitPriceLabel) : !line.unitPriceLabel || line.unitPriceLabel === "缺失" || line.unitPriceLabel === "—" ? "—" : `¥${esc(line.unitPriceLabel)}`}</td>
       <td>${line.grossUnverified ? "—" : formatMoney(line.grossAmount)}</td>
       <td>${billingDescription(line)}</td>
       <td>${formatMoney(line.payableAmount)}</td>
@@ -108,7 +108,7 @@ function renderCalendar(calendar) {
                 <div class="lesson-pill ${lesson.isLeave ? "leave" : ""}${lesson.isPromo ? " promo" : ""}">
                   <span>${esc(lesson.startTime)}-${esc(lesson.endTime)}</span>
                   <b>${esc(lesson.courseType)}</b>
-                  <em>${esc(lesson.teacher)} · ${formatNumber(lesson.duration)}h</em>
+                  <em>${lesson.teacher ? `${esc(lesson.teacher)} · ` : ""}${formatNumber(lesson.duration)}h</em>
                   ${lesson.isLeave ? `<mark>${esc(lesson.leaveLabel)}</mark>` : ""}
                   ${lesson.isPromo ? `<mark class="promo">${esc(lesson.promoText || lesson.promoLabel)}</mark>` : ""}
                 </div>

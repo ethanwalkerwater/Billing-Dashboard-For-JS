@@ -18,12 +18,60 @@ export const DISCOUNT_EFFECTIVE_DATE = "2026-11-01";
 
 export const NORMAL_STATUS = "正常上课";
 
+export const EVENING_HOURLY_RATE = 800;
+
+export function eveningMonthlyFee(days) {
+  if (!Number.isInteger(days) || days < 0) {
+    throw new Error(`晚托班出席 ${days} 天，天数无效，请核对或补充收费规则`);
+  }
+  if (!days) return 0;
+  return days <= 10 ? 15800 : 16800;
+}
+
+export function eveningPay(minutes) {
+  return Math.round(minutes * EVENING_HOURLY_RATE * 100 / 60) / 100;
+}
+
+export function validateEveningRow({ studentCount, teacherCount, startDate, endDate, minutes, source }) {
+  if (!studentCount && !teacherCount) {
+    throw new Error(`晚托班${source}：请填写学生或值班老师`);
+  }
+  if (!startDate || startDate !== endDate || !Number.isInteger(minutes) || minutes <= 0 || minutes >= 1440) {
+    throw new Error(`晚托班${source}：请填写同一天内有效的上、下课时间，结束须晚于开始`);
+  }
+}
+
+export function checkEveningOverlap(slots, person, start, end, source) {
+  const shifts = slots.get(person) ?? [];
+  const conflict = shifts.find((shift) => start < shift.end && end > shift.start);
+  if (conflict) throw new Error(`晚托班 ${person} 的时段重叠，请核对${conflict.source}和${source}`);
+  shifts.push({ start, end, source });
+  slots.set(person, shifts);
+}
+
+// 旧课表一位老师可能重复出现在多名学生的出勤行。先登记明确班次（含取消），其余按人按日补一次。
+export const EVENING_DEFAULT_MINUTES = 60;
+
+export function createEveningDutyResolver() {
+  const seen = new Set();
+  function register(teacher, day) {
+    seen.add(JSON.stringify([teacher, day]));
+  }
+  function claim(teacher, day) {
+    if (seen.has(JSON.stringify([teacher, day]))) return false;
+    register(teacher, day);
+    return true;
+  }
+  return { register, claim };
+}
+
 const MISSING_TEACHER = "未填写老师";
 const MISSING_STUDENT = "未填写学生";
 const MISSING_COURSE = "未填写课程类型";
 const MISSING_TEACHING_TYPE = "未填写授课类型";
 
 export const ISSUE_LABELS = {
+  evening_unmatched: "晚托出勤与值班未配对",
   missing_student: "缺少学生",
   missing_teacher: "缺少老师",
   missing_course_type: "缺少课程类型",
@@ -124,7 +172,7 @@ export function splitAmount(amount, count) {
 // 单老师直接返回原值，不按分取整，结果和改多选之前完全一样；离职老师各自换名后可能重名，所以按位置累加
 export function teacherShare(record, teacher, amount = record.amount) {
   const teachers = record.teachers || [];
-  if (teachers.length <= 1) return amount;
+  if (record.evening || teachers.length <= 1) return amount;
   const shares = splitAmount(amount, teachers.length);
   return roundNumber(teachers.reduce((total, name, index) => total + (name === teacher ? shares[index] : 0), 0)) || 0;
 }
@@ -215,6 +263,32 @@ export function normalizeRow(row, rawRowNumber) {
   const statusLabel = [isCancelled ? cancellation : "", discountStatus].filter(Boolean).join(" · ") || NORMAL_STATUS;
   const issues = [];
 
+  if (splitStudents(courseType).includes("晚托班") || splitStudents(teachingType).includes("晚托班")) {
+    const source = `第 ${rawRowNumber} 行`;
+    if (courseType !== "晚托班") throw new Error(`晚托班${source}：课程类型请单独选择「晚托班」`);
+    const studentList = [...new Set(splitStudents(student))];
+    const duty = !studentList.length;
+    const validTime = (value) => /\s(?:[01]?\d|2[0-3]):[0-5]\d(?::00)?$/.test(cleanText(value));
+    const minutes = startDate && endDate && validTime(row["上课时间"]) && validTime(row["下课时间"])
+      ? (endDate.getHours() - startDate.getHours()) * 60 + endDate.getMinutes() - startDate.getMinutes() : NaN;
+    validateEveningRow({
+      studentCount: studentList.length, teacherCount: teachers.length,
+      startDate: formatDate(startDate), endDate: formatDate(endDate), minutes, source,
+    });
+    const amount = duty && !isCancelled ? eveningPay(minutes) : 0;
+    return {
+      evening: true, rawRow: rawRowNumber, student, studentList, courseType,
+      teacher: duty ? teacher : "", teachers: duty ? teachers : [], eveningTeachers: duty ? [] : teachers,
+      statusLabel: cancellation || NORMAL_STATUS, discountStatus: "", chargeRate: isCancelled ? 0 : 1,
+      teachingType: "晚托班", location: cleanText(row["上课地点"]),
+      month: monthKey(startDate), date: formatDate(startDate), weekday: weekday(startDate),
+      startTime: formatTime(startDate), endTime: formatTime(endDate), minutes, duration: minutes / 60,
+      unitPrice: duty ? EVENING_HOURLY_RATE : null, sourceAmount, expectedAmount: amount, amount,
+      cancellationRaw: cancellation, cancellationStatus: cancellation || NORMAL_STATUS, isCancelled,
+      reportable: !isCancelled, issues,
+    };
+  }
+
   let expectedAmount = null;
   if (unitPrice != null && duration != null && chargeRate != null) {
     expectedAmount = unitPrice * duration * chargeRate;
@@ -286,17 +360,33 @@ export function normalizeRow(row, rawRowNumber) {
 
 export function aggregateRecords(records, view, month, entity) {
   const isStudentView = view === "student";
-  // 老师视角：合上的课每位老师记 1 节、全时长，金额只记自己那份；复制一份，不改 recordsByRow 里的原记录
-  const matched = records
-    .filter((record) => {
-      if (!record.reportable || record.month !== month) return false;
-      return isStudentView ? record.studentList.includes(entity) : record.teachers.includes(entity);
-    })
-    .map((record) => (isStudentView ? record : { ...record, amount: teacherShare(record, entity) }));
+  const duties = createEveningDutyResolver();
+  const mixed = new Map();
+  const matched = [];
+  for (const row of records) {
+    if (row.month !== month) continue;
+    if (isStudentView) {
+      if (row.reportable && row.studentList.includes(entity)) matched.push(row);
+    } else if (row.teachers.includes(entity)) {
+      if (row.evening) duties.register(entity, row.date);
+      if (row.reportable) matched.push({ ...row, amount: teacherShare(row, entity) });
+    } else if (row.reportable && row.eveningTeachers?.includes(entity)) {
+      if (!mixed.has(row.date)) mixed.set(row.date, []);
+      mixed.get(row.date).push(row);
+    }
+  }
+  for (const [day, rows] of mixed) {
+    if (!duties.claim(entity, day)) continue;
+    matched.push({
+      ...rows[0], rawRows: rows.map((row) => row.rawRow),
+      minutes: EVENING_DEFAULT_MINUTES, duration: EVENING_DEFAULT_MINUTES / 60,
+      unitPrice: EVENING_HOURLY_RATE, amount: eveningPay(EVENING_DEFAULT_MINUTES),
+    });
+  }
   const grouped = new Map();
 
   for (const record of matched) {
-    const counterparty = isStudentView ? record.teacher || MISSING_TEACHER : record.student || MISSING_STUDENT;
+    const counterparty = record.evening ? "" : isStudentView ? record.teacher || MISSING_TEACHER : record.student || MISSING_STUDENT;
     const courseType = record.courseType || MISSING_COURSE;
     const teachingType = record.teachingType || MISSING_TEACHING_TYPE;
     const key = JSON.stringify([counterparty, courseType, teachingType, record.statusLabel]);
@@ -307,6 +397,17 @@ export function aggregateRecords(records, view, month, entity) {
   const groups = [...grouped.entries()].map(([key, rows]) => {
     const [counterparty, courseType, teachingType, statusLabel] = JSON.parse(key);
     const cancelledRows = rows.filter((row) => row.isCancelled);
+    const evening = rows[0].evening;
+    const eveningDays = evening && isStudentView ? new Set(rows.map((row) => row.date)).size : 0;
+    let amount = sum(rows.map((row) => row.amount));
+    if (evening) {
+      const slots = new Map();
+      for (const row of rows) {
+        if (!isStudentView && row.eveningTeachers.length) continue;
+        checkEveningOverlap(slots, `${entity} ${row.date}`, row.startTime, row.endTime, `第 ${row.rawRow} 行`);
+      }
+      amount = isStudentView ? eveningMonthlyFee(eveningDays) : eveningPay(sum(rows.map((row) => row.minutes)));
+    }
     const unitPrices = [...new Set(rows.map((row) => row.unitPrice).filter((price) => price != null))].sort((a, b) => a - b);
     return {
       counterparty,
@@ -315,14 +416,15 @@ export function aggregateRecords(records, view, month, entity) {
       statusLabel,
       cancellationStatus: rows[0].cancellationStatus,
       discountStatus: rows[0].discountStatus,
-      lessons: rows.length,
+      ...(evening ? { evening, eveningDays } : {}),
+      lessons: eveningDays || rows.length,
       duration: sum(rows.map((row) => row.duration)),
       cancelledDuration: sum(cancelledRows.map((row) => row.duration)),
-      amount: sum(rows.map((row) => row.amount)),
+      amount,
       cancelledAmount: sum(cancelledRows.map((row) => row.amount)),
       unitPrices,
-      unitPriceLabel: priceLabel(unitPrices),
-      rawRows: rows.map((row) => row.rawRow).sort((a, b) => a - b),
+      unitPriceLabel: eveningDays ? `包月 · ${eveningDays}天` : priceLabel(unitPrices),
+      rawRows: rows.flatMap((row) => row.rawRows ?? row.rawRow).sort((a, b) => a - b),
       issueCount: rows.reduce((total, row) => total + row.issues.length, 0),
     };
   });
@@ -345,9 +447,9 @@ export function aggregateRecords(records, view, month, entity) {
     counterpartyLabel: isStudentView ? "老师" : "学生",
     groups,
     totals: {
-      lessons: matched.length,
+      lessons: sum(groups.map((group) => group.lessons)),
       duration: sum(matched.map((record) => record.duration)),
-      amount: sum(matched.map((record) => record.amount)),
+      amount: sum(groups.map((group) => group.amount)),
       cancelledLessons: matched.filter((record) => record.isCancelled).length,
       cancelledDuration: sum(matched.filter((record) => record.isCancelled).map((record) => record.duration)),
       cancelledAmount: sum(matched.filter((record) => record.isCancelled).map((record) => record.amount)),
@@ -358,12 +460,25 @@ export function aggregateRecords(records, view, month, entity) {
 }
 
 export function buildReportData(records, sourceName = "") {
+  // 时间交集只用来发现可能漏排的记录，不能据此扣工资或推算出勤。
+  const evening = records.filter((row) => row.evening && row.reportable);
+  if (evening.length) {
+    records = records.map((row) => {
+      if (!row.evening || !row.reportable || row.eveningTeachers.length || evening.some((other) =>
+        row.date === other.date && (row.teacher ? other.studentList.length : other.teachers.length || other.eveningTeachers.length) &&
+        row.startTime < other.endTime && row.endTime > other.startTime
+      )) return row;
+      const issues = [...row.issues];
+      addIssue(issues, "evening_unmatched", row.rawRow, `该时段没有对应的${row.teacher ? "学生出勤" : "老师值班"}记录，请核对。已按本行独立计费。`);
+      return { ...row, issues };
+    });
+  }
   const months = [...new Set(records.map((record) => record.month).filter(Boolean))].sort();
   const currentMonth = new Date();
   const currentMonthKey = monthKey(currentMonth);
   const defaultMonth = months.includes(currentMonthKey) ? currentMonthKey : months.at(-1) || "";
   const students = [...new Set(records.flatMap((record) => record.studentList))].sort((a, b) => a.localeCompare(b, "zh-CN"));
-  const teachers = [...new Set(records.flatMap((record) => record.teachers))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+  const teachers = [...new Set(records.flatMap((record) => record.eveningTeachers?.length ? record.eveningTeachers : record.teachers))].sort((a, b) => a.localeCompare(b, "zh-CN"));
   const views = { student: {}, teacher: {} };
   const entityOptions = { student: {}, teacher: {} };
 
@@ -375,9 +490,11 @@ export function buildReportData(records, sourceName = "") {
         const result = aggregateRecords(records, view, month, entity);
         if (result.totals.lessons === 0) continue;
         views[view][month][entity] = result;
+        const monthly = view === "student" && result.groups.find((group) => group.evening);
         options.push({
           name: entity,
           amount: result.totals.amount,
+          ...(monthly ? { eveningFee: monthly.amount } : {}),
           duration: result.totals.duration,
           lessons: result.totals.lessons,
           cancelledLessons: result.totals.cancelledLessons,

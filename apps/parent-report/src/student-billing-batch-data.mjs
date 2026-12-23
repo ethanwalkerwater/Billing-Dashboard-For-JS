@@ -1,4 +1,4 @@
-import { DISCOUNT_EFFECTIVE_DATE, ISSUE_LABELS, NORMAL_STATUS, cleanText, normalizeRow, parseCancellationRate, parseCsv, parseDiscountRate, parseNumber, splitTeachers } from "@jingshi/billing-core";
+import { DISCOUNT_EFFECTIVE_DATE, ISSUE_LABELS, NORMAL_STATUS, checkEveningOverlap, cleanText, eveningMonthlyFee, normalizeRow, parseCancellationRate, parseCsv, parseDiscountRate, parseNumber, splitTeachers } from "@jingshi/billing-core";
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const DISCOUNT_EFFECTIVE_MONTH = DISCOUNT_EFFECTIVE_DATE.slice(0, 7);
@@ -42,6 +42,14 @@ export function parseCompleteBillingCsv(csvText, sourceName = "") {
     const unitPrice = parseNumber(row["课程单价（¥）"]);
     const grossAmount = parseNumber(row["总金额（¥）"]);
     const payableAmount = parseNumber(row["实际金额（¥）"]);
+    const eveningDays = parseNumber(row["晚托出席天数"]);
+    const courseType = cleanText(row["课程类型"]);
+    if (courseType === "晚托班" || cleanText(row["晚托出席天数"])) {
+      if (courseType !== "晚托班" || !studentName || cleanText(row["老师"])
+          || !Number.isInteger(eveningDays) || eveningDays < 1 || payableAmount == null || payableAmount < 0) {
+        throw new Error(`${sourceName} 第 ${index + 2} 行晚托班数据不完整，请从课时账单重新导出学生月费。`);
+      }
+    }
     // 生效前有金额的历史赠课和模考仍按原账款显示。
     const month = cleanText(row["月份"]);
     let promoLabel = cleanText(row["价格优惠"]);
@@ -55,7 +63,8 @@ export function parseCompleteBillingCsv(csvText, sourceName = "") {
       displayStudentName: cleanStudentName(studentName),
       month,
       teacher: cleanText(row["老师"]),
-      courseType: cleanText(row["课程类型"]),
+      courseType,
+      eveningDays,
       // 课时账单导出用「未填写授课类型」占位，家长报告里按空值显示
       teachingType: cleanText(row["授课类型"]).replace(/^未填写授课类型$/u, ""),
       status: cleanText(row["取消/上课状态"]) || "正常上课",
@@ -274,7 +283,8 @@ function buildCourseLine(row, records) {
     duration: row.duration,
     cancelledDuration: row.cancelledDuration,
     unitPrice: row.unitPrice,
-    unitPriceLabel: row.unitPrice == null
+    eveningDays: row.eveningDays,
+    unitPriceLabel: row.eveningDays ? `包月 · ${row.eveningDays}天` : row.unitPrice == null
       ? "缺失"
       : formatIntegerAmount(row.unitPrice),
     discountRate: row.discountRate,
@@ -371,12 +381,34 @@ export function reportBlockers(report) {
       ));
     }
   }
+  // 晚托出勤每行金额为 0，按同一学生在该月的全部有效出席日核对月费。
+  const attendance = lessons.filter((lesson) => lesson.courseType === "晚托班");
+  const fees = (report.courseLines || []).filter((line) => line.courseType === "晚托班");
+  const months = new Set([...attendance.map((lesson) => lesson.date.slice(0, 7)), ...fees.map((line) => line.month)]);
+  for (const month of months) {
+    const monthly = fees.filter((line) => line.month === month);
+    const slots = new Map();
+    try {
+      for (const lesson of attendance.filter((item) => item.date.startsWith(`${month}-`))) {
+        checkEveningOverlap(slots, lesson.date, lesson.startTime, lesson.endTime, `第 ${lesson.rawRow} 行`);
+      }
+      if (monthly.length !== 1) throw new Error(`月费${monthly.length ? "重复" : "缺失"}`);
+      const [line] = monthly;
+      if (line.eveningDays !== slots.size || !slots.size || line.exportedAmount !== eveningMonthlyFee(slots.size)) {
+        throw new Error("出席天数或月费原价与课表不符");
+      }
+    } catch (error) {
+      const message = `${month} 晚托班${error.message}，请核对后重新导出。`;
+      add(message, [], () => message);
+    }
+  }
   // 收费 CSV 里的标签也查一遍（课表里没有这几节时也拦）；日期取这一行「原始行」对应的课
   for (const line of report.courseLines || []) {
     const rawRows = new Set(line.rawRows || []);
     const matched = lessons.filter((lesson) => rawRows.has(lesson.rawRow));
     const whens = matched.map(lessonWhen);
     checkLabels(line.status, line.promoLabel, whens);
+    if (line.courseType === "晚托班") continue;
     if (line.legacyPromoIssue) {
       const message = `「${line.courseType}」的收费明细无法区分优惠课时，请用这份课程表重新导出带「价格优惠」列的收费明细`;
       add(message, whens, () => message);

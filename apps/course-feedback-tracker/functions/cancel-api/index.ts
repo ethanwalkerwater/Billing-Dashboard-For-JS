@@ -141,8 +141,8 @@ async function handleLessons(token: string) {
       endMs: lesson.endMs,
       status,
       cancellation: lesson.cancellation,
-      previewTier: preview.tier,
-      previewText: tierLabel(preview.tier),
+      previewTier: preview?.tier ?? null,
+      previewText: preview ? tierLabel(preview.tier) : "",
     })),
   });
 }

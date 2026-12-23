@@ -69,7 +69,7 @@ function changedFields(line) {
 function recalculateLine(line, { keepPayable = false } = {}) {
   // 单价读不出来（合并行「600 / 800」、写成「800元」、缺列）就算不出金额：原价沿用导出值，应付不动，
   // 不然改一下课时或取消比例就把应付静默算成 0，还能出 PDF
-  const canCompute = line.unitPrice != null && Number.isFinite(Number(line.unitPrice));
+  const canCompute = !line.eveningDays && line.unitPrice != null && Number.isFinite(Number(line.unitPrice));
   const grossAmount = canCompute
     ? round(Number(line.unitPrice) * Number(line.duration || 0))
     : round(line.grossAmount);
@@ -99,7 +99,7 @@ function recalculateLine(line, { keepPayable = false } = {}) {
       line.promoUnknown ? null : line.promoRate ?? 1,
       line.cancellationPercent === 0 && isLeave ? null : manualRate,
     ),
-    unitPriceLabel: line.unitPrice == null ? "—" : formatIntegerAmount(line.unitPrice),
+    unitPriceLabel: line.eveningDays ? line.unitPriceLabel : line.unitPrice == null ? "—" : formatIntegerAmount(line.unitPrice),
   };
   next._changedFields = changedFields(next);
   return next;
@@ -225,7 +225,7 @@ export function updateCourseLine(report, index, field, value) {
   }
 
   // 金额和规则对不上的拦截挂在课表那几节上，校对页改时长、单价都解除不了，只能改课程表重新导出
-  line.manualPayable = field === "payableAmount";
+  line.manualPayable = field === "payableAmount" || Boolean(line.eveningDays && line.manualPayable);
   next.courseLines[index] = recalculateLine(line, { keepPayable: line.manualPayable });
   return recomputeReportTotals(next);
 }
@@ -283,7 +283,7 @@ export function validateReport(report) {
   report.courseLines.forEach((line, index) => {
     const row = index + 1;
     // 手动新增的行允许老师、课程、课时等留空
-    if (!line._added && !String(line.teacher || "").trim()) issues.push({ level: "error", row, message: "授课老师不能为空" });
+    if (!line._added && !line.eveningDays && !String(line.teacher || "").trim()) issues.push({ level: "error", row, message: "授课老师不能为空" });
     if (!line._added && !String(line.courseType || "").trim()) issues.push({ level: "error", row, message: "课程名称不能为空" });
     if (!isOptionalNonNegative(line.duration)) issues.push({ level: "error", row, message: "课时必须是非负数字" });
     if (!isOptionalNonNegative(line.unitPrice)) issues.push({ level: "error", row, message: "课程单价必须是非负数字" });

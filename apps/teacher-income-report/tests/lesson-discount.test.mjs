@@ -204,3 +204,10 @@ test("可考虑 6 逐行路径：手填折扣不是数字时提示「折扣填�
   assert.equal(lessonRowRateNote(exportEntry({ "价格优惠": "老带新-90%" })), "含未知优惠/取消标记，按原比例重算");
   assert.equal(lessonRowRateNote(exportEntry({})), "");
 });
+
+test("晚托按值班计费，月度汇总与原始课表都不接受手改单价", () => {
+  const shift = { evening: true, amount: 800, duration: 1 };
+  assert.equal(adjustedGroupAmount(shift, [], 1000, "师甲"), 800);
+  assert.equal(adjustedLessonRowAmount(shift, 1000), 800);
+  assert.equal(defaultLessonRowUnitPrice(shift), "800");
+});

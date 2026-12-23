@@ -87,7 +87,7 @@
     <p class="sub" id="subtitle">正在读取你的课表…</p>
 
     <details class="rules">
-      <summary>取消收费规则（以提交问卷的时间为准）</summary>
+      <summary>普通课取消收费规则（以提交问卷的时间为准）</summary>
       <table>
         <tr><td>开课前 6 小时以上</td><td>不收费</td></tr>
         <tr><td>开课前 2–6 小时</td><td>收取 30%</td></tr>
@@ -171,12 +171,12 @@
           top.appendChild(
             available
               ? el("span", "tag " + (info.free ? "free" : "charge"), info.tag)
-              : el("span", "tag muted", lesson.status === "cancelled" ? "已取消" : "多人课程"),
+              : el("span", "tag muted", lesson.status === "cancelled" ? "已取消" : lesson.status === "evening" ? "包月" : "多人课程"),
           );
           item.appendChild(top);
           item.appendChild(el("div", "lesson-course", lesson.courseName || "未命名课程"));
           var hint = available ? " · " + leadText(lesson) : lesson.status === "group" ? " · 多人同上的课请联系教务取消" : "";
-          item.appendChild(el("div", "lesson-teacher", (lesson.teacherName || "") + hint));
+          item.appendChild(el("div", "lesson-teacher", lesson.status === "evening" ? "晚托班请假请联系教务" : (lesson.teacherName || "") + hint));
           list.appendChild(item);
         });
       }

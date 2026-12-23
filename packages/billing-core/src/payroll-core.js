@@ -1,4 +1,4 @@
-import { cleanText, isDepartedTeacher, parseCsv, parseNumber } from "./report-core.js";
+import { cleanText, eveningPay, isDepartedTeacher, splitTeachers, parseCsv, parseNumber } from "./report-core.js";
 
 export const DEFAULT_PAYROLL_PARAMETERS = {
   fullTimeFeedbackBaseRate: 0.47,
@@ -405,12 +405,22 @@ export function buildFeedbackRates(baseRows, scoreRows, params, aliases = {}) {
   return rates;
 }
 
+export function validateEveningPayrollRow({ month, teacher, student, duration, amount }) {
+  const minutes = Math.round(duration * 60);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || splitTeachers(teacher).length !== 1 || student ||
+      !(minutes > 0) || Math.abs(minutes / 60 - duration) > 0.000001 || amount !== eveningPay(minutes)) {
+    throw new Error("晚托班需要每位老师的月度值班时长和对应课时费，请上传完整原始课表或老师视图导出的未打折 CSV。");
+  }
+}
+
 function buildStudentFees(reportData, month) {
   const fees = new Map();
   const students = reportData.entityOptions?.student?.[month] || [];
   for (const student of students) {
     const key = cleanStudentName(student.name).replace(/\s+/g, "").toLowerCase();
-    fees.set(key, { student: cleanStudentName(student.name), amount: round(student.amount) });
+    const amount = round(student.amount - (student.eveningFee ?? 0));
+    if (student.eveningFee && !amount) continue;
+    fees.set(key, { student: cleanStudentName(student.name), amount });
   }
   return fees;
 }
