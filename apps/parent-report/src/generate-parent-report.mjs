@@ -131,7 +131,7 @@ function renderCourseCards(report) {
       <div class="course-header">
         <div>
           <strong class="course-name">${escapeHtml(line.courseType)}</strong>
-          <div class="course-meta">${escapeHtml(line.teacher)} · ${escapeHtml(line.teachingType)}${line.status === "正常上课" ? "" : ` · ${escapeHtml(line.status)}`}</div>
+          <div class="course-meta">${[line.teacher, line.teachingType, line.status === "正常上课" ? "" : line.status].filter(Boolean).map(escapeHtml).join(" · ")}</div>
         </div>
       </div>
       <div class="course-body">
@@ -171,7 +171,7 @@ function renderScheduleList(report) {
                 <div class="lesson-time">${escapeHtml(lesson.startTime)}–${escapeHtml(lesson.endTime)}</div>
                 <div class="lesson-info">
                   <b>${escapeHtml(lesson.courseType.replace("Alevel", "AL"))}</b>
-                  <span>${escapeHtml(lesson.teacher)} · ${formatNumber(lesson.duration)}h</span>
+                  <span>${lesson.teacher ? `${escapeHtml(lesson.teacher)} · ` : ""}${formatNumber(lesson.duration)}h</span>
                 </div>
                 ${lesson.isLeave ? `<mark>${escapeHtml(lesson.leaveLabel)}</mark>` : ""}
               </div>

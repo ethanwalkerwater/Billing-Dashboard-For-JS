@@ -98,7 +98,7 @@ function renderCourseCards(report) {
       <div class="bill-card-head">
         <div>
           <h3>${escapeHtml(line.courseType)}</h3>
-          <p>${escapeHtml(line.teacher)} · ${escapeHtml(line.teachingType)}</p>
+          <p>${[line.teacher, line.teachingType].filter(Boolean).map(escapeHtml).join(" · ")}</p>
         </div>
         <strong>${formatMoney(line.payableAmount)}</strong>
       </div>
@@ -109,7 +109,7 @@ function renderCourseCards(report) {
       </div>
       <div class="bill-note">
         <span>计费说明</span>
-        <p>${escapeHtml(line.billingNote)}${line.isLeave ? `，取消课程费 ${formatMoney(line.cancellationChargeAmount)}，未收 ${formatMoney(line.waivedAmount)}` : "，按实际完成课时计费。"}</p>
+        <p>${escapeHtml(line.billingNote)}${line.isLeave ? `，取消课程费 ${formatMoney(line.cancellationChargeAmount)}，未收 ${formatMoney(line.waivedAmount)}` : line.eveningDays ? "。" : "，按实际完成课时计费。"}</p>
       </div>
     </article>
   `).join("");
@@ -137,7 +137,7 @@ function renderTimeline(report) {
             <div class="timeline-time">${escapeHtml(lesson.startTime)} - ${escapeHtml(lesson.endTime)}</div>
             <div class="timeline-body">
               <h3>${escapeHtml(lesson.courseType)}</h3>
-              <p>${escapeHtml(lesson.teacher)} · ${escapeHtml(lesson.teachingType)} · ${formatNumber(lesson.duration)}h</p>
+              <p>${[lesson.teacher, lesson.teachingType, `${formatNumber(lesson.duration)}h`].filter(Boolean).map(escapeHtml).join(" · ")}</p>
               ${lesson.isLeave ? `<em>${escapeHtml(lesson.leaveLabel)} · ${escapeHtml(lesson.billingNote)}</em>` : ""}
             </div>
           </article>

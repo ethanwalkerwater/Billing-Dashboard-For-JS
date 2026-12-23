@@ -14,6 +14,7 @@ const state = {
 const els = {
   sourceBadge: document.getElementById("sourceBadge"),
   uploadPanel: document.getElementById("uploadPanel"),
+  uploadError: document.getElementById("uploadError"),
   reportPanel: document.getElementById("reportPanel"),
   workspaceLayout: document.querySelector(".workspace-layout"),
   sidebarToggle: document.getElementById("sidebarToggle"),
@@ -150,8 +151,15 @@ function actualAmount(amount, discountPercent) {
 async function handleFile(file) {
   if (!file) return;
   els.sourceBadge.textContent = `解析中：${file.name}`;
-  const text = await file.text();
-  state.data = buildReportFromCsv(text, file.name);
+  els.uploadError.textContent = "";
+  try {
+    state.data = buildReportFromCsv(await file.text(), file.name);
+  } catch (error) {
+    els.sourceBadge.textContent = "未生成账单";
+    els.uploadError.textContent = `${error.message} 请核对后重新上传。`;
+    els.csvInput.value = "";
+    return;
+  }
   state.view = "student";
   state.selectedMonths = state.data.metadata.defaultMonth ? [state.data.metadata.defaultMonth] : [];
   state.selectedEntities = [];
@@ -339,7 +347,11 @@ function renderGroups(results) {
   els.groupTitle.textContent = results.length === 1
     ? `${results[0].subjectLabel}：${results[0].entity}`
     : `${entityName}：${selectedEntities.length} 个`;
-  els.groupSubtitle.textContent = `${selectedMonths().join("、") || "未选择月份"} · 金额来自原表“课程总价格”，规则金额用于校验`;
+  const hasEvening = results.some((result) => result.groups.some((group) => group.evening));
+  const note = hasEvening
+    ? (state.view === "student" ? "晚托班按自然月出席天数收费，同一天只计一次" : "晚托班每位老师每天默认计 1 小时。当天另有独立值班记录时，只按值班记录计薪。")
+    : "金额来自原表“课程总价格”，规则金额用于校验";
+  els.groupSubtitle.textContent = `${selectedMonths().join("、") || "未选择月份"} · ${note}`;
   els.currentIssueBadge.textContent = `${number(totals.issueCount)} 个数据提醒`;
   els.currentIssueBadge.className = `badge ${totals.issueCount ? "warn" : ""}`;
 
@@ -353,7 +365,7 @@ function renderGroups(results) {
       <div class="result-section-head">
         <div>
           <div class="result-section-title">${escapeHtml(result.subjectLabel)}：${escapeHtml(result.entity)}</div>
-          <div class="result-section-meta">${escapeHtml(result.month)} · ${number(result.totals.lessons)} 课 · ${money(result.totals.amount)}</div>
+          <div class="result-section-meta">${escapeHtml(result.month)} · ${number(result.totals.lessons)} 次 · ${money(result.totals.amount)}</div>
         </div>
         ${result.totals.issueCount ? `<span class="badge warn">${number(result.totals.issueCount)} 个数据提醒</span>` : ""}
       </div>
@@ -394,10 +406,10 @@ function renderGroups(results) {
               const adjustment = getAdjustment(groupAdjustmentKey(result, group));
               return `
                 <tr>
-                  <td><strong>${escapeHtml(group.counterparty)}</strong></td>
+                  <td><strong>${escapeHtml(group.counterparty || "—")}</strong></td>
                   <td>${escapeHtml(group.courseType)}</td>
                   <td>${escapeHtml(group.teachingType)}</td>
-                  <td>${statusBadge(group)}</td>
+                  <td>${group.eveningDays ? "按月收费" : group.evening ? "按小时计薪" : statusBadge(group)}</td>
                   <td class="numeric">${number(group.duration)}</td>
                   <td class="numeric">${number(group.cancelledDuration)}</td>
                   <td class="numeric">${escapeHtml(group.unitPriceLabel)}</td>
@@ -426,7 +438,7 @@ function renderGroups(results) {
     button.addEventListener("click", () => {
       const result = results[Number(button.dataset.detailResultIndex)];
       const group = result.groups[Number(button.dataset.detailGroupIndex)];
-      openDrawer(group.rawRows, `${result.entity} · ${group.counterparty} · ${group.courseType}`, `${result.month} · ${group.teachingType} · ${group.statusLabel}`);
+      openDrawer(group.rawRows, [result.entity, group.counterparty, group.courseType].filter(Boolean).join(" · "), `${result.month} · ${group.teachingType} · ${group.statusLabel}`);
     });
   });
   els.groupSections.querySelectorAll("[data-discount-input]").forEach((input) => {
@@ -487,21 +499,23 @@ function renderIssues(results) {
 function openDrawer(rawRows, title, subtitle) {
   const rows = rawRows.map((row) => state.data.recordsByRow[String(row)]).filter(Boolean);
   els.drawerTitle.textContent = title;
-  els.drawerSubtitle.textContent = `${subtitle} · ${rows.length} 行`;
+  const mixed = rows.some((record) => record.eveningTeachers?.length);
+  const note = mixed ? " · 师生同填行显示学生时段。同一老师同日合计 1 小时，另有独立值班记录时只按独立记录计薪。" : "";
+  els.drawerSubtitle.textContent = `${subtitle} · ${rows.length} 行${note}`;
   els.drawerRows.innerHTML = rows.map((record) => `
     <tr>
       <td>#${record.rawRow}</td>
       <td>${escapeHtml(record.date)} ${escapeHtml(record.weekday)}</td>
       <td>${escapeHtml(record.startTime)}-${escapeHtml(record.endTime)}</td>
       <td>${escapeHtml(record.student)}</td>
-      <td>${escapeHtml(record.teacher)}</td>
+      <td>${escapeHtml(record.eveningTeachers?.join("、") || record.teacher)}</td>
       <td>${escapeHtml(record.courseType)}</td>
       <td>${escapeHtml(record.teachingType)}</td>
       <td>${statusBadge(record)}</td>
-      <td class="numeric">${record.unitPrice == null ? "缺失" : moneyValue(record.unitPrice)}</td>
+      <td class="numeric">${record.evening && !record.teacher ? (state.view === "student" ? "包月" : "—") : record.unitPrice == null ? "缺失" : moneyValue(record.unitPrice)}</td>
       <td class="numeric">${number(record.duration)}</td>
-      <td class="numeric">${moneyValue(record.sourceAmount)}</td>
-      <td class="numeric">${record.expectedAmount == null ? "未配置" : moneyValue(record.expectedAmount)}</td>
+      <td class="numeric">${record.sourceAmount == null ? "—" : moneyValue(record.sourceAmount)}</td>
+      <td class="numeric">${record.evening && !record.teacher ? (state.view === "student" ? "计入月费" : "按日合并") : record.expectedAmount == null ? "未配置" : moneyValue(record.expectedAmount)}</td>
       <td>${escapeHtml(record.location)}</td>
       <td>${record.issues.map((issue) => `<span class="badge warn">${escapeHtml(issue.label)}</span>`).join(" ")}</td>
     </tr>
@@ -520,7 +534,7 @@ function closeDrawer() {
 function exportCurrentCsv() {
   const results = currentResults();
   if (!results.length) return;
-  const rows = [[`${results[0].subjectLabel}名`, "月份", results[0]?.counterpartyLabel || "", "课程类型", "授课类型", "取消/上课状态", "价格优惠", "总时长（h）", "取消时长（h）", "课程单价（¥）", "折扣（%）", "折扣原因", "总金额（¥）", "实际金额（¥）", "原始行"]];
+  const rows = [[`${results[0].subjectLabel}名`, "月份", results[0]?.counterpartyLabel || "", "课程类型", "授课类型", "取消/上课状态", "价格优惠", "总时长（h）", "取消时长（h）", "课程单价（¥）", "折扣（%）", "折扣原因", "总金额（¥）", "实际金额（¥）", "原始行", "晚托出席天数"]];
   results.forEach((result) => {
     result.groups.forEach((group) => {
       const adjustment = getAdjustment(groupAdjustmentKey(result, group));
@@ -540,6 +554,7 @@ function exportCurrentCsv() {
         group.amount,
         actualAmount(group.amount, adjustment.discountPercent),
         group.rawRows.join(" "),
+        group.eveningDays || "",
       ]);
     });
   });

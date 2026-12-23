@@ -76,10 +76,13 @@ function lessonSort(a, b) {
 function buildCourseLines(result, data) {
   return result.groups.map((group) => {
     const records = group.rawRows.map((rawRow) => data.recordsByRow[String(rawRow)]).filter(Boolean);
-    const grossAmount = records.reduce((sum, record) => sum + Number(record.unitPrice || 0) * Number(record.duration || 0), 0);
-    const payableAmount = records.reduce((sum, record) => sum + Number(record.amount || 0), 0);
+    const grossAmount = group.eveningDays ? group.amount
+      : records.reduce((sum, record) => sum + Number(record.unitPrice || 0) * Number(record.duration || 0), 0);
+    const payableAmount = group.eveningDays ? group.amount
+      : records.reduce((sum, record) => sum + Number(record.amount || 0), 0);
     const discountAmount = grossAmount - payableAmount;
     const billing = billingFields(group.cancellationStatus, grossAmount, payableAmount);
+    if (group.eveningDays) billing.billingNote = "按当月出席天数包月计费";
     const discountText = discountAmount > 0
       ? `${Math.round((discountAmount / grossAmount) * 100)}% 减免`
       : "无";
@@ -90,6 +93,7 @@ function buildCourseLines(result, data) {
       teachingType: group.teachingType,
       status: group.cancellationStatus,
       lessonCount: group.lessons,
+      eveningDays: group.eveningDays,
       duration: group.duration,
       unitPriceLabel: group.unitPriceLabel,
       grossAmount: money(grossAmount),

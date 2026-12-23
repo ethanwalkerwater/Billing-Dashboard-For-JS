@@ -1,4 +1,8 @@
-import { isDepartedTeacher } from "@jingshi/billing-core";
+import {
+  EVENING_DEFAULT_MINUTES, EVENING_HOURLY_RATE, checkEveningOverlap, createEveningDutyResolver,
+  eveningPay, isDepartedTeacher, validateEveningRow,
+} from "@jingshi/billing-core";
+import type { FeishuRecord } from "../server/feishu/types";
 
 /**
  * 教师薪资预警的全部计算。纯函数，前后端共用，云函数里跑 aggregateSchedule，浏览器里跑 evaluateTeacher。
@@ -6,8 +10,9 @@ import { isDepartedTeacher } from "@jingshi/billing-core";
 
 /** 飞书课表一条记录里本系统关心的字段（已按 v1 records 接口的真实形状读取）。 */
 export interface ScheduleRow {
-  /** 课表「老师」是多选：一节课可以有几位老师，课时费平分 */
+  /** 普通合课分摊总价，晚托每位老师独立计时。 */
   teachers: string[];
+  evening?: { minutes: number; day: string; endsAt: number; source: string; hasStudents: boolean; cancelled: boolean };
   studentName: string;
   /** 学员信息记录 ID → 主列原样（「张三 Rex-3777」），排课黑名单按 ID 对上学生 */
   students?: Array<{ id: string; label: string }>;
@@ -117,7 +122,10 @@ function readNumber(value: unknown): number | null {
 }
 
 /** 同步只需要这几列；全表 30 多列（会议信息、日历 ID…）每页都拖慢接口。 */
-export const SCHEDULE_FIELDS = ["老师", "学生", "上课时间", "课程单价", "课程时长", "课程总价格", "价格优惠"];
+export const SCHEDULE_FIELDS = [
+  "老师", "学生", "上课时间", "课程单价", "课程时长", "课程总价格", "价格优惠",
+  "课程类型", "授课类型", "下课时间", "临时取消",
+];
 
 /**
  * 「查询记录」接口按上课时间过滤当月。飞书的 ExactDate 只精确到天（实测 isGreater 9/1 会带出 8/31 的课），
@@ -156,12 +164,8 @@ function readStudents(value: unknown, studentNames?: ReadonlyMap<string, string>
   return Array.isArray(ids) ? ids.map((id) => ({ id: String(id), label: studentNames?.get(String(id)) ?? "" })) : [];
 }
 
-/**
- * 除明确标记的赠课外，没有课程单价的记录是老师日历里的会议、自习、备课之类的占位（实测 9 月 1392 行里 400 多行，
- * 有的长达 23 小时），不算课时、不算学生。另有个别记录下课时间早于上课时间，时长为负，一并丢掉。
- */
-/** 「老师」多选返回 ["张劭景", …]，兼容旧的单选字符串和 {text}/{name} 对象；去空、去重，保留课表顺序 */
-export function readTeachers(value: unknown): string[] {
+/** 飞书多选兼容旧的单选字符串和 {text}/{name} 对象，去空、去重，保留课表顺序。 */
+function readSelections(value: unknown): string[] {
   const items = Array.isArray(value) ? value : [value];
   const names = items.map((item) =>
     typeof item === "string" ? item.trim()
@@ -171,6 +175,8 @@ export function readTeachers(value: unknown): string[] {
   return [...new Set(names.filter(Boolean))];
 }
 
+export { readSelections as readTeachers };
+
 /** 按分平分，分不尽的零头依次给排在前面的老师，合计等于原金额：1000 分给三人 → 333.34、333.33、333.33 */
 export function splitAmount(amount: number, n: number): number[] {
   const cents = Math.round(amount * 100);
@@ -178,9 +184,37 @@ export function splitAmount(amount: number, n: number): number[] {
   return Array.from({ length: n }, (_, i) => (base + (i < cents - base * n ? 1 : 0)) / 100);
 }
 
-export function parseScheduleRow(fields: Record<string, unknown>, studentNames?: ReadonlyMap<string, string>): ScheduleRow | null {
-  const teachers = readTeachers(fields["老师"]);
+function shanghaiDay(ms: number): string {
+  const date = new Date(ms + 8 * 3600_000);
+  return ms % 60_000 === 0 && Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : "";
+}
+
+export function parseScheduleRow(fields: Record<string, unknown>, studentNames?: ReadonlyMap<string, string>, recordId = ""): ScheduleRow | null {
+  const teachers = readSelections(fields["老师"]);
   const startsAt = fields["上课时间"];
+  const courses = readSelections(fields["课程类型"]);
+  if (courses.includes("晚托班") || readSelections(fields["授课类型"]).includes("晚托班")) {
+    const source = recordId ? `飞书记录 ${recordId}` : `（${teachers.join("、")} ${startsAt}）`;
+    if (courses.length !== 1 || courses[0] !== "晚托班") throw new Error(`晚托班${source}请单独选择课程类型「晚托班」`);
+    const students = readStudents(fields["学生"], studentNames);
+    const start = typeof startsAt === "number" ? startsAt : NaN;
+    const end = typeof fields["下课时间"] === "number" ? fields["下课时间"] : NaN;
+    const minutes = (end - start) / 60_000;
+    const day = shanghaiDay(start);
+    validateEveningRow({
+      studentCount: students.length, teacherCount: teachers.length, source,
+      startDate: day, endDate: shanghaiDay(end), minutes,
+    });
+    const cancelled = readSelections(fields["临时取消"]).length > 0;
+    const hasStudents = students.length > 0;
+    const duty = hasStudents && teachers.length ? EVENING_DEFAULT_MINUTES : minutes;
+    return {
+      teachers, startsAt: start, hours: duty / 60, evening: { minutes: duty, day, endsAt: end, source, hasStudents, cancelled },
+      unitPrice: teachers.length ? EVENING_HOURLY_RATE : null, amount: teachers.length && !cancelled ? eveningPay(duty) : 0,
+      studentName: students.map((s) => cleanStudentName(s.label)).filter(Boolean).join("、"),
+      students: students.filter((s) => s.id),
+    };
+  }
   const unitPrice = readNumber(fields["课程单价"]);
   const hours = readNumber(fields["课程时长"]) ?? 0;
   const isGift = fields["价格优惠"] === "赠课-免费";
@@ -201,36 +235,90 @@ export function parseScheduleRow(fields: Record<string, unknown>, studentNames?:
 
 /** 课表里有带单价的课，却一行都没解析出来：多半是字段改了形状（12-12「老师」改多选时就这样清空过整月），不能拿空结果覆盖旧数据 */
 export function scheduleUnreadable(fieldsList: Array<Record<string, unknown>>, rows: Array<ScheduleRow | null>): boolean {
-  return rows.every((row) => row === null) && fieldsList.some((fields) => typeof fields["上课时间"] === "number" && (readNumber(fields["课程单价"]) ?? 0) > 0);
+  return rows.every((row) => !row || row.evening) && fieldsList.some((fields) =>
+    typeof fields["上课时间"] === "number" && (readNumber(fields["课程单价"]) ?? 0) > 0 && !readSelections(fields["课程类型"]).includes("晚托班"));
+}
+
+/** 飞书查询窗口比自然月宽，先去掉相邻月的课，避免相邻月录入错误阻断本月同步。 */
+export function readScheduleMonth(records: FeishuRecord[], month: string, studentNames: ReadonlyMap<string, string>): TeacherMonth[] {
+  const [start, end] = monthRangeMs(month);
+  const selected = records.filter(({ fields }) => {
+    const ms = fields["上课时间"];
+    return typeof ms !== "number" || !Number.isFinite(ms) || (ms >= start && ms < end);
+  });
+  const rows = selected.map(({ fields, record_id }) => parseScheduleRow(fields, studentNames, record_id));
+  if (scheduleUnreadable(selected.map(({ fields }) => fields), rows)) throw new Error(`课表 ${selected.length} 行一节课都没读出来，可能是字段改了；旧数据没动`);
+  return aggregateSchedule(rows, month);
 }
 
 /**
- * 把整张课表按月份切出来，按老师汇总。几位老师合上的课：课时费平分，课次、小时、学生每位老师都记全
+ * 把整张课表按月份切出来，按老师汇总。普通合课的课时费平分，课次、小时、学生每位老师都记全
  * （2026-12-12 定：2 小时 1000 元两人合上 → 各 1 节、2 小时、500 元）。
  */
 export function aggregateSchedule(rows: Array<ScheduleRow | null>, month: string): TeacherMonth[] {
   const [start, end] = monthRangeMs(month);
   const byTeacher = new Map<string, TeacherMonth>();
+  const slots = new Map();
+  const eveningMinutes = new Map<string, number>();
+  const attendance = new Map<string, ScheduleRow[]>();
+  const counted = new Set<string>();
+  const duties = createEveningDutyResolver();
   for (const row of rows) {
-    if (!row || row.startsAt < start || row.startsAt >= end) continue;
-    const shares = splitAmount(row.amount, row.teachers.length);
+    if (!row?.evening) continue;
+    const { day, hasStudents, cancelled } = row.evening;
+    if (!hasStudents) {
+      // 即使独立值班已取消，也不能回退到师生同行的默认一小时。
+      for (const teacher of row.teachers) duties.register(teacher, day);
+      continue;
+    }
+    if (cancelled) continue;
+    if (!attendance.has(day)) attendance.set(day, []);
+    attendance.get(day)!.push(row);
+  }
+  for (const row of rows) {
+    if (!row || row.evening?.cancelled || !row.teachers.length || row.startsAt < start || row.startsAt >= end) continue;
+    const { evening } = row;
+    const shares = evening ? [] : splitAmount(row.amount, row.teachers.length);
     for (const [i, teacher] of row.teachers.entries()) {
       if (isDepartedTeacher(teacher)) continue;
+      if (evening?.hasStudents && !duties.claim(teacher, evening.day)) continue;
       const entry =
         byTeacher.get(teacher) ?? { teacher, lessonFee: 0, lessons: 0, hours: 0, students: [] as string[], studentLessons: {}, unitPriceAuto: null };
-      entry.lessonFee += shares[i];
+      let studentRows = [row];
+      if (evening) {
+        const { minutes, endsAt, source } = evening;
+        const today = attendance.get(evening.day) ?? [];
+        if (evening.hasStudents) {
+          studentRows = today.filter((a) => a.teachers.includes(teacher));
+        } else {
+          checkEveningOverlap(slots, teacher, row.startsAt, endsAt, source);
+          studentRows = today.filter((a) => a.startsAt < endsAt && a.evening!.endsAt > row.startsAt);
+        }
+        eveningMinutes.set(teacher, (eveningMinutes.get(teacher) ?? 0) + minutes);
+      } else {
+        entry.lessonFee += shares[i];
+      }
       entry.lessons += 1;
       entry.hours += row.hours;
       // 一节课可能挂多个学生（刷题班），拆开各记一个
-      for (const name of row.studentName.split("、")) if (name && !entry.students.includes(name)) entry.students.push(name);
-      for (const { id, label } of row.students ?? []) {
-        const seen = entry.studentLessons[id];
-        if (seen) seen.lessons += 1;
-        else entry.studentLessons[id] = { name: cleanStudentName(label), code: /-(\d*)$/.exec(label)?.[1] ?? "", lessons: 1 };
+      for (const studentRow of studentRows) {
+        for (const name of studentRow.studentName.split("、")) if (name && !entry.students.includes(name)) entry.students.push(name);
+        for (const { id, label } of studentRow.students ?? []) {
+          if (evening) {
+            const key = JSON.stringify([teacher, evening.day, id]);
+            if (counted.has(key)) continue;
+            counted.add(key);
+          }
+          const seen = entry.studentLessons[id];
+          if (seen) seen.lessons += 1;
+          else entry.studentLessons[id] = { name: cleanStudentName(label), code: /-(\d*)$/.exec(label)?.[1] ?? "", lessons: 1 };
+        }
       }
       byTeacher.set(teacher, entry);
     }
   }
+  // 按老师整月计一次分，避免不足整小时的值班逐段舍入。
+  for (const [teacher, minutes] of eveningMinutes) byTeacher.get(teacher)!.lessonFee += eveningPay(minutes);
   return [...byTeacher.values()]
     .map((entry) => ({
       ...entry,

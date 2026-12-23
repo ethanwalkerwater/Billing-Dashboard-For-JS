@@ -61,13 +61,14 @@ export function cancellationTier(
   return { tier: "提前取消-0%", rate: 0, leadMs };
 }
 
-export type RejectionCode = "NOT_OWN_LESSON" | "ALREADY_CANCELLED" | "LESSON_ENDED" | "GROUP_LESSON";
+export type RejectionCode = "NOT_OWN_LESSON" | "ALREADY_CANCELLED" | "LESSON_ENDED" | "GROUP_LESSON" | "EVENING";
 
 export const REJECTION_MESSAGES: Record<RejectionCode, string> = {
   NOT_OWN_LESSON: "这节课不属于该学生",
   ALREADY_CANCELLED: "这节课已经取消过",
   LESSON_ENDED: "这节课已经下课，不能再取消",
   GROUP_LESSON: "多人同上的课程不能自助取消，请联系教务",
+  EVENING: "晚托班按月计费，请联系教务请假",
 };
 
 export type ValidationResult = { ok: true } | { ok: false; code: RejectionCode; message: string };
@@ -80,6 +81,7 @@ export function validateCancellation(input: {
   const { lesson } = input;
   const reject = (code: RejectionCode): ValidationResult => ({ ok: false, code, message: REJECTION_MESSAGES[code] });
   if (!lesson.studentRecordIds.includes(input.studentRecordId)) return reject("NOT_OWN_LESSON");
+  if (lesson.courseName === "晚托班") return reject("EVENING");
   // 多人共用一条课表记录，写「临时取消」会把其他同学也一起取消计费
   if (lesson.studentRecordIds.length > 1) return reject("GROUP_LESSON");
   if (lesson.cancellation.trim()) return reject("ALREADY_CANCELLED");
@@ -87,13 +89,13 @@ export function validateCancellation(input: {
   return { ok: true };
 }
 
-export type ListingStatus = "available" | "cancelled" | "group";
+export type ListingStatus = "available" | "cancelled" | "group" | "evening";
 
 export interface ListedLesson {
   lesson: CancellableLesson;
   status: ListingStatus;
   /** 按「现在」提交时的收费档位，选课页提示用；以实际提交时间为准 */
-  preview: TierResult;
+  preview: TierResult | null;
 }
 
 export function listCancellableLessons(
@@ -105,9 +107,14 @@ export function listCancellableLessons(
     .filter((lesson) => lesson.studentRecordIds.includes(studentRecordId))
     .filter((lesson) => lesson.endMs > nowMs && lesson.startMs <= nowMs + LISTING_WINDOW_MS)
     .sort((a, b) => a.startMs - b.startMs || a.recordId.localeCompare(b.recordId))
-    .map((lesson) => ({
-      lesson,
-      status: lesson.cancellation.trim() ? "cancelled" : lesson.studentRecordIds.length > 1 ? "group" : "available",
-      preview: cancellationTier(lesson, nowMs, "personal"),
-    }));
+    .map((lesson) => {
+      if (lesson.courseName === "晚托班") {
+        return { lesson, status: lesson.cancellation.trim() ? "cancelled" : "evening", preview: null };
+      }
+      return {
+        lesson,
+        status: lesson.cancellation.trim() ? "cancelled" : lesson.studentRecordIds.length > 1 ? "group" : "available",
+        preview: cancellationTier(lesson, nowMs, "personal"),
+      };
+    });
 }

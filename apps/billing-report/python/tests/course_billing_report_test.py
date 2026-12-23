@@ -3,6 +3,7 @@ import csv
 import json
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from course_billing_report import (
     aggregate_records,
@@ -14,6 +15,7 @@ from course_billing_report import (
     teacher_share,
     parse_cancellation_rate,
     render_html,
+    write_report,
 )
 
 # 和 packages/billing-core/tests/multi-teacher.test.mjs 共用同一份夹具和期望值，两边结果必须一致
@@ -45,6 +47,40 @@ def make_row(**overrides):
 
 
 class CourseBillingReportTest(unittest.TestCase):
+    def test_evening_csv_includes_daily_pay_and_preserves_last_report_on_error(self):
+        header = "学生,老师,课程类型,上课时间,下课时间,课程单价,课程时长,课程总价格,临时取消,授课类型\n"
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "课表.csv"
+            output = Path(directory) / "账单.html"
+            source.write_text(
+                header +
+                "学甲,师甲、师乙、师丙,晚托班,2026/03/01 17:00,2026/03/01 20:00,,,,,晚托班\n"
+                "学乙,师甲,晚托班,2026/03/01 17:00,2026/03/01 20:00,,,,,晚托班\n"
+                ",师乙,晚托班,2026/03/01 18:00,2026/03/01 19:30,,,,,晚托班\n"
+                ",师丙,晚托班,2026/03/01 18:00,2026/03/01 19:00,,,,提前取消-0%,晚托班\n"
+                "学甲,师甲、师乙,数学,2026/03/02 10:00,2026/03/02 11:00,500,1,500,,1v1\n",
+                encoding="utf-8-sig",
+            )
+            views = write_report(source, output)["views"]
+            student = views["student"]["2026-03"]["学甲"]
+            self.assertEqual(student["totals"]["amount"], 16300)
+            self.assertEqual(student["totals"]["duration"], 4)
+            teachers = views["teacher"]["2026-03"]
+            self.assertEqual(teachers["师甲"]["totals"]["amount"], 1050)
+            self.assertEqual(teachers["师乙"]["totals"]["amount"], 1450)
+            self.assertNotIn("师丙", teachers)
+            html = output.read_text(encoding="utf-8")
+            self.assertIn("晚托出席天数", html)
+            self.assertIn("包月 · 1天", html)
+            self.assertIn("师生同填行显示学生时段", html)
+            source.write_text(header + "学甲,,晚托班,2026/03/01 17:00,2026/03/01 16:00,,,,,晚托班\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "晚托班.*2"):
+                write_report(source, output)
+            source.write_text(header + "学甲,师甲,数学,2026/03/01 17:00,2026/03/01 20:00,,,,,晚托班\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "课程类型"):
+                write_report(source, output)
+            self.assertEqual(output.read_text(encoding="utf-8"), html)
+
     def test_parse_cancellation_rate_from_label(self):
         self.assertEqual(parse_cancellation_rate("0h-70%"), 0.7)
         self.assertEqual(parse_cancellation_rate("2h-50%"), 0.5)

@@ -33,7 +33,8 @@ privateTest("buildParentReportData exposes the leave/cancellation lesson in the 
     month: "2026-03",
   });
 
-  const cancelled = report.lessons.find((lesson) => lesson.rawRow === 5726);
+  const cancelled = report.calendar.weeks.flat()
+    .find((cell) => cell.date === "2026-03-22")?.lessons.find((lesson) => lesson.status === "0h-70%");
   assert.ok(cancelled);
   assert.equal(cancelled.leaveLabel, "请假 · 临时取消");
   assert.equal(cancelled.payableAmount, 910);

@@ -416,7 +416,7 @@ export function Workbench({ onSignOut }: { onSignOut: () => void | Promise<void>
               <Head className="border-l text-right" tip="每月固定薪水，点击修改；和老师收入详情的基础薪水表一致">底薪<Pencil className={PEN} /></Head>
               <Head className="text-right" tip="课时以外的固定收入（如管理费），点击修改。从预警线里扣掉，课时费要覆盖的就少这么多">额外收入<Pencil className={PEN} /></Head>
               <Head className="text-right" tip={`底薪 × ${rates.baseMultiplier} − 额外收入。所有差额都和它比`}>预警线</Head>
-              <Head className="border-l text-right" tip="赠课按课程单价 × 时长计入预警，单价缺失或为零时只计课时。其余课程按课表总价（含请假折扣）计入。">课时费</Head>
+              <Head className="border-l text-right" tip="赠课按课程单价 × 时长计入预警，单价缺失或为零时只计课时。晚托班每人每小时 800 元，师生同填按每天一小时，有独立值班行以其为准。其余课程按课表总价（含请假折扣）计入。">课时费</Head>
               <Head className="text-right" tip="每小时课时费，点击修改。灰字是当月均价 = 课时费 ÷ 小时数，手填后覆盖">单价<Pencil className={PEN} /></Head>
               <Head className="border-l text-right" tip={`课时费 × ${rates.max} − 预警线；小字是预测薪资`}>差额</Head>
               <Head className="text-right" tip={`差额 ÷ (单价 × ${rates.max})，向上取 0.1 小时`}>还需</Head>

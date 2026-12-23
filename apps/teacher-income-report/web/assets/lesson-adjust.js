@@ -1,5 +1,5 @@
 // 老师收入页「改课程单价后重算金额」：比例全部来自 billing-core 的 chargeRate / parse*Rate，这里不另写比例表。
-import { NORMAL_STATUS, cleanText, parseCancellationRate, parseDiscountRate, parseNumber, splitAmount, teacherShare } from "./report-core.js";
+import { EVENING_HOURLY_RATE, NORMAL_STATUS, cleanText, parseCancellationRate, parseDiscountRate, parseNumber, splitAmount, teacherShare } from "./report-core.js";
 import { lessonAmountFromUnitPrice } from "./income-calculations.js";
 
 const round = (value) => lessonAmountFromUnitPrice(value, 1);
@@ -45,6 +45,7 @@ export function defaultGroupUnitPrice(group, records) {
 // 单价没改（等于默认单价）→ 保留原金额，不重算：原金额以飞书为准，可能和规则算出来的不一样
 // 合上的课：新单价先算整节，再只取 teacher 这位老师的份额（规则同 billing-core），别的老师不受影响
 export function adjustedGroupAmount(group, records, unitPrice, teacher) {
+  if (group.evening) return group.amount;
   const numericUnitPrice = parseNumber(unitPrice);
   if (numericUnitPrice == null || numericUnitPrice === parseNumber(defaultGroupUnitPrice(group, records))) return round(group.amount || 0);
   // 找不到逐节记录（正常走不到）：看不出几位老师，按这位老师原来那份占「原单价 × 时长」的比例重算，合课就还是平分后的那份
@@ -105,6 +106,7 @@ export function lessonRowEntries(row, teachers) {
 export function rowsHaveSharedLessons(rows) {
   const teacherOf = new Map();
   for (const row of rows) {
+    if (cleanText(row["课程类型"]) === "晚托班") continue;
     const teacher = cleanText(row["老师名"]);
     if (!teacher) continue;
     for (const raw of cleanText(row["原始行"]).split(/\s+/).filter(Boolean)) {
@@ -116,6 +118,7 @@ export function rowsHaveSharedLessons(rows) {
 }
 
 export function defaultLessonRowUnitPrice(entry) {
+  if (entry.evening) return String(EVENING_HOURLY_RATE);
   const sourcePrice = sourceUnitPrice(entry);
   if (sourcePrice != null) return String(sourcePrice);
   const rate = lessonRowChargeRate(entry);
@@ -124,6 +127,7 @@ export function defaultLessonRowUnitPrice(entry) {
 }
 
 export function adjustedLessonRowAmount(entry, unitPrice) {
+  if (entry.evening) return entry.amount;
   const numericUnitPrice = parseNumber(unitPrice);
   if (numericUnitPrice == null || numericUnitPrice === parseNumber(defaultLessonRowUnitPrice(entry))) return round(entry.amount || 0);
   const rowAmount = amountAtUnitPrice(numericUnitPrice, entry.duration, lessonRowChargeRate(entry), sourceUnitPrice(entry), entry.rowAmount ?? entry.amount);

@@ -10,6 +10,7 @@ import {
   parseStudentOwnershipCsv,
   parseTaxSocialCsv,
   parseTeacherScoresCsv,
+  validateEveningPayrollRow,
 } from "./payroll-core.js";
 import {
   adjustedLessonAmounts,
@@ -327,7 +328,7 @@ function buildDownstreamReport(csvText, sourceName) {
   const rows = parseCsv(csvText);
   if (!rows.length) return { report: null, lessonRows: [] };
 
-  if (Object.prototype.hasOwnProperty.call(rows[0], "上课时间") && Object.prototype.hasOwnProperty.call(rows[0], "课程总价格")) {
+  if ("上课时间" in rows[0] && ("课程总价格" in rows[0] || rows.every((row) => cleanText(row["课程类型"]) === "晚托班"))) {
     return { report: buildReportFromCsv(csvText, sourceName), lessonRows: rows };
   }
 
@@ -346,6 +347,7 @@ function buildDownstreamReport(csvText, sourceName) {
     map.set(key, current);
   };
 
+  const eveningTeachers = new Set();
   let sourceIndex = 0;
   for (const row of rows) {
     const month = cleanText(row["月份"]);
@@ -353,11 +355,19 @@ function buildDownstreamReport(csvText, sourceName) {
     const student = cleanText(row["学生"] || row["学生名"]);
     const amount = csvAmount(row);
     const duration = parseNumber(row["总时长（h）"] || row["课程时长"] || row["时长"]) ?? 0;
+    const evening = cleanText(row["课程类型"]) === "晚托班";
+    if (evening) {
+      const teacher = cleanText(row["老师名"]);
+      validateEveningPayrollRow({ month, teacher, student, duration, amount });
+      const key = JSON.stringify([month, teacher]);
+      if (eveningTeachers.has(key)) throw new Error(`${teacher} ${month} 晚托班月度值班汇总重复，请重新导出。`);
+      eveningTeachers.add(key);
+    }
     if (!month || !teachers.length) continue;
     months.add(month);
     // 学生侧这一行只算一次；老师侧每位老师一条
     if (student) add(studentMap, month, student, amount, duration);
-    for (const entry of lessonRowEntries({ month, student, amount, duration, source: row, sourceIndex }, teachers)) {
+    for (const entry of lessonRowEntries({ month, student, amount, duration, evening, source: row, sourceIndex }, teachers)) {
       add(teacherMap, month, entry.teacher, entry.amount, duration);
       lessonRows.push(entry);
     }
@@ -1235,7 +1245,7 @@ function renderLessonDetails(row) {
                     <td><span class="badge">${escapeHtml(group.statusLabel ?? group.cancellationStatus)}</span>${groupHasUnknownRate(groupRecords(group)) ? ` <span class="badge warn">${UNKNOWN_RATE_NOTE}</span>` : ""}${groupHasAmountMismatch(groupRecords(group)) ? ` <span class="badge warn">${AMOUNT_MISMATCH_NOTE}</span>` : ""}</td>
                     <td class="numeric">${number(group.duration)}</td>
                     <td class="numeric">${number(group.cancelledDuration)}</td>
-                    <td class="numeric"><input class="table-input number-input" type="number" min="0" step="0.01" value="${escapeHtml(adjustment.unitPrice)}" placeholder="${escapeHtml(group.unitPriceLabel)}" data-lesson-unit-price="${index}" /></td>
+                    <td class="numeric"><input class="table-input number-input" type="number" min="0" step="0.01" value="${escapeHtml(adjustment.unitPrice)}" placeholder="${escapeHtml(group.unitPriceLabel)}" data-lesson-unit-price="${index}" ${group.evening ? 'readonly title="晚托班按个人值班时长计费，请在课表修正"' : ""} /></td>
                     <td class="numeric"><input class="table-input number-input" type="number" min="0" step="0.01" value="${escapeHtml(multiplier.value)}" title="默认自动读取当月课时系数；输入数值可覆盖，清空后恢复自动" data-lesson-multiplier="${index}" /></td>
                     <td><input class="table-input reason-input" type="text" value="${escapeHtml(multiplier.reason)}" ${multiplier.automatic ? "readonly" : ""} data-lesson-multiplier-reason="${index}" /></td>
                     <td class="numeric"><strong>${number(adjustedAmount)}</strong></td>
@@ -1286,9 +1296,9 @@ function renderLessonDetails(row) {
               );
               return `
                 <tr>
-                  <td><strong>${escapeHtml(entry.student || "未填写学生")}</strong></td>
+                  <td><strong>${escapeHtml(entry.evening ? "—" : entry.student || "未填写学生")}</strong></td>
                   <td class="numeric">${number(entry.duration)}</td>
-                  <td class="numeric"><input class="table-input number-input" type="number" min="0" step="0.01" value="${escapeHtml(adjustment.unitPrice)}" data-row-unit-price="${index}" /></td>
+                  <td class="numeric"><input class="table-input number-input" type="number" min="0" step="0.01" value="${escapeHtml(adjustment.unitPrice)}" data-row-unit-price="${index}" ${entry.evening ? "readonly" : ""} /></td>
                   <td class="numeric"><input class="table-input number-input" type="number" min="0" step="0.01" value="${escapeHtml(multiplier.value)}" title="默认自动读取当月课时系数；输入数值可覆盖，清空后恢复自动" data-row-multiplier="${index}" /></td>
                   <td><input class="table-input reason-input" type="text" value="${escapeHtml(multiplier.reason)}" ${multiplier.automatic ? "readonly" : ""} data-row-multiplier-reason="${index}" /></td>
                   <td class="numeric"><strong>${number(adjustedAmount)}</strong></td>
@@ -1767,13 +1777,24 @@ function render() {
 els.lessonFeeInput.addEventListener("change", async (event) => {
   const file = event.target.files[0];
   if (!file) return;
-  const text = await file.text();
-  const { report, lessonRows, sharedLessons } = buildDownstreamReport(text, file.name);
+  let imported;
+  try {
+    imported = buildDownstreamReport(await file.text(), file.name);
+  } catch (error) {
+    event.target.value = "";
+    window.alert(`课时费未导入，原数据未变。\n${error.message}`);
+    return;
+  }
+  const { report, lessonRows, sharedLessons } = imported;
   state.lessonReport = report;
   state.lessonRows = lessonRows;
   state.month = report?.metadata?.defaultMonth || report?.months?.at(-1) || "";
   state.sources.lessonFee = file.name;
   els.lessonFeeStatus.innerHTML = `${escapeHtml(file.name)} · ${number(lessonRows.length)} 行${sharedLessons ? ' <span class="badge warn">有合课的月份请上传完整课表 CSV，否则学生提成按份额算会偏少</span>' : ""}`;
+  const unmatched = report?.qualityIssues.filter((issue) => issue.code === "evening_unmatched");
+  if (unmatched?.length) {
+    els.lessonFeeStatus.append(` · ${unmatched.length} 行晚托出勤与值班未配对，请核对原表第 ${unmatched.slice(0, 6).map((issue) => issue.rawRow).join("、")} 行${unmatched.length > 6 ? "等" : ""}`);
+  }
   state.selectedTeacher = "";
   // 课时明细里改的单价 / 乘数跟着 CSV 行走，换文件要清掉；三类手填调整按「月份 + 老师」存，保留
   state.adjustments = {};

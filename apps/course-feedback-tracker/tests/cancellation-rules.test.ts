@@ -52,7 +52,18 @@ test("only this student's unfinished, uncancelled single-student lessons in the 
     ["group", "group"],
     ["rec1", "available"],
   ]);
-  assert.equal(listed[3].preview.tier, "6h-30%");
+  assert.equal(listed[3].preview?.tier, "6h-30%");
+});
+
+test("晚托班单人和多人都由教务登记请假，不提示普通课费率", () => {
+  for (const studentRecordIds of [["stuA"], ["stuA", "stuB"]]) {
+    const evening = { ...lesson, studentRecordIds, courseName: "晚托班", teachers: [] };
+    const [entry] = listCancellableLessons([evening], "stuA", start - HOUR);
+    assert.equal(entry.status, "evening");
+    assert.equal(entry.preview, null);
+    const result = validateCancellation({ lesson: evening, studentRecordId: "stuA", submittedMs: start - HOUR });
+    assert.ok(!result.ok && result.code === "EVENING");
+  }
 });
 
 test("submission is rejected when the lesson no longer belongs to, or can be cancelled by, the student", () => {

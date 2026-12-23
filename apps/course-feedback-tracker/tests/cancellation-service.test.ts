@@ -87,7 +87,7 @@ test("happy path: link → intent → form submission writes the tier and notifi
   const h = harness({ now: START - 2.2 * HOUR });
   const listed = await listLessonsForLink(h.deps, "tokA");
   assert.equal(listed.studentName, "Lulu");
-  assert.equal(listed.lessons[0].preview.tier, "6h-30%");
+  assert.equal(listed.lessons[0].preview?.tier, "6h-30%");
 
   const { intentId, formUrl } = await createIntent(h.deps, "tokA", "recLesson");
   assert.match(formUrl, /prefill_%E5%8F%96%E6%B6%88%E7%BC%96%E5%8F%B7=intent1/);

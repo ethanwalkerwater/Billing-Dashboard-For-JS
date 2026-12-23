@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import math
 import os
 import re
+import subprocess
 from collections import defaultdict
 from datetime import datetime, timezone
 from html import escape
@@ -371,12 +373,6 @@ def aggregate_records(records: list[dict[str, Any]], view: str, month: str, enti
         "totals": totals,
         "qualityIssues": quality_issues,
     }
-
-
-def read_csv_records(input_path: Path) -> list[dict[str, Any]]:
-    with input_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        return [normalize_row(row, index + 2) for index, row in enumerate(reader)]
 
 
 def _all_quality_issues(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1335,7 +1331,7 @@ def render_html(report_data: dict[str, Any]) -> str:
         group.counterparty,
         group.courseType,
         group.teachingType,
-        group.cancellationStatus,
+        group.statusLabel || group.cancellationStatus,
       ]);
     }}
 
@@ -1457,7 +1453,7 @@ def render_html(report_data: dict[str, Any]) -> str:
       const totals = combinedTotals(results);
       const cards = [
         ["总金额", money(totals.amount), `${{number(totals.duration)}} 小时`],
-        ["课程数", number(totals.lessons), "进入计费汇总的原始课程"],
+        ["课程数", number(totals.lessons), "进入计费汇总的次数"],
         ["临时取消金额", money(totals.cancelledAmount), `${{number(totals.cancelledDuration)}} 取消小时`],
         ["临时取消课程", number(totals.cancelledLessons), "按取消比例收费"],
         ["数据提醒", number(totals.issueCount), "当前筛选范围"],
@@ -1484,7 +1480,11 @@ def render_html(report_data: dict[str, Any]) -> str:
       els.groupTitle.textContent = results.length === 1
         ? `${{results[0].subjectLabel}}：${{results[0].entity}}`
         : `${{entityName}}：${{selectedEntities.length}} 个`;
-      els.groupSubtitle.textContent = `${{selectedMonths().join("、") || "未选择月份"}} · 金额来自原表“课程总价格”，规则金额用于校验`;
+      const hasEvening = results.some((result) => result.groups.some((group) => group.evening));
+      const note = hasEvening
+        ? (state.view === "student" ? "晚托班按自然月出席天数收费，同一天只计一次" : "晚托班每位老师每天默认计 1 小时。当天另有独立值班记录时，只按值班记录计薪。")
+        : "金额来自原表“课程总价格”，规则金额用于校验";
+      els.groupSubtitle.textContent = `${{selectedMonths().join("、") || "未选择月份"}} · ${{note}}`;
       els.currentIssueBadge.textContent = `${{number(totals.issueCount)}} 个数据提醒`;
       els.currentIssueBadge.className = `badge ${{totals.issueCount ? "warn" : ""}}`;
 
@@ -1498,7 +1498,7 @@ def render_html(report_data: dict[str, Any]) -> str:
           <div class="result-section-head">
             <div>
               <div class="result-section-title">${{escapeHtml(result.subjectLabel)}}：${{escapeHtml(result.entity)}}</div>
-              <div class="result-section-meta">${{escapeHtml(result.month)}} · ${{number(result.totals.lessons)}} 课 · ${{money(result.totals.amount)}}</div>
+              <div class="result-section-meta">${{escapeHtml(result.month)}} · ${{number(result.totals.lessons)}} 次 · ${{money(result.totals.amount)}}</div>
             </div>
             ${{result.totals.issueCount ? `<span class="badge warn">${{number(result.totals.issueCount)}} 个数据提醒</span>` : ""}}
           </div>
@@ -1541,10 +1541,10 @@ def render_html(report_data: dict[str, Any]) -> str:
                   const adjustment = getAdjustment(groupAdjustmentKey(result, group));
                   return `
                     <tr>
-                      <td><strong>${{escapeHtml(group.counterparty)}}</strong></td>
+                      <td><strong>${{escapeHtml(group.counterparty || "—")}}</strong></td>
                       <td>${{escapeHtml(group.courseType)}}</td>
                       <td>${{escapeHtml(group.teachingType)}}</td>
-                      <td>${{statusBadge(group.cancellationStatus)}}</td>
+                      <td>${{group.eveningDays ? "按月收费" : group.evening ? "按小时计薪" : statusBadge(group.statusLabel || group.cancellationStatus)}}</td>
                       <td class="numeric">${{number(group.lessons)}}</td>
                       <td class="numeric">${{number(group.duration)}}</td>
                       <td class="numeric">${{number(group.cancelledDuration)}}</td>
@@ -1574,7 +1574,7 @@ def render_html(report_data: dict[str, Any]) -> str:
         button.addEventListener("click", () => {{
           const result = results[Number(button.dataset.detailResultIndex)];
           const group = result.groups[Number(button.dataset.detailGroupIndex)];
-          openDrawer(group.rawRows, `${{result.entity}} · ${{group.counterparty}} · ${{group.courseType}}`, `${{result.month}} · ${{group.teachingType}} · ${{group.cancellationStatus}}`);
+          openDrawer(group.rawRows, [result.entity, group.counterparty, group.courseType].filter(Boolean).join(" · "), `${{result.month}} · ${{group.teachingType}} · ${{group.statusLabel || group.cancellationStatus}}`);
         }});
       }});
       els.groupSections.querySelectorAll("[data-discount-input]").forEach((input) => {{
@@ -1638,21 +1638,23 @@ def render_html(report_data: dict[str, Any]) -> str:
     function openDrawer(rawRows, title, subtitle) {{
       const rows = rawRows.map((row) => REPORT_DATA.recordsByRow[String(row)]).filter(Boolean);
       els.drawerTitle.textContent = title;
-      els.drawerSubtitle.textContent = `${{subtitle}} · ${{rows.length}} 行`;
+      const mixed = rows.some((record) => record.eveningTeachers?.length);
+      const note = mixed ? " · 师生同填行显示学生时段。同一老师同日合计 1 小时，另有独立值班记录时只按独立记录计薪。" : "";
+      els.drawerSubtitle.textContent = `${{subtitle}} · ${{rows.length}} 行${{note}}`;
       els.drawerRows.innerHTML = rows.map((record) => `
         <tr>
           <td>#${{record.rawRow}}</td>
           <td>${{escapeHtml(record.date)}} ${{escapeHtml(record.weekday)}}</td>
           <td>${{escapeHtml(record.startTime)}}-${{escapeHtml(record.endTime)}}</td>
           <td>${{escapeHtml(record.student)}}</td>
-          <td>${{escapeHtml(record.teacher)}}</td>
+          <td>${{escapeHtml(record.eveningTeachers?.join("、") || record.teacher)}}</td>
           <td>${{escapeHtml(record.courseType)}}</td>
           <td>${{escapeHtml(record.teachingType)}}</td>
-          <td>${{statusBadge(record.cancellationStatus)}}</td>
-          <td class="numeric">${{record.unitPrice == null ? "缺失" : moneyValue(record.unitPrice)}}</td>
+          <td>${{statusBadge(record.statusLabel || record.cancellationStatus)}}</td>
+          <td class="numeric">${{record.evening && !record.teacher ? (state.view === "student" ? "包月" : "—") : record.unitPrice == null ? "缺失" : moneyValue(record.unitPrice)}}</td>
           <td class="numeric">${{number(record.duration)}}</td>
-          <td class="numeric">${{moneyValue(record.sourceAmount)}}</td>
-          <td class="numeric">${{record.expectedAmount == null ? "未配置" : moneyValue(record.expectedAmount)}}</td>
+          <td class="numeric">${{record.sourceAmount == null ? "—" : moneyValue(record.sourceAmount)}}</td>
+          <td class="numeric">${{record.evening && !record.teacher ? (state.view === "student" ? "计入月费" : "按日合并") : record.expectedAmount == null ? "未配置" : moneyValue(record.expectedAmount)}}</td>
           <td>${{escapeHtml(record.location)}}</td>
           <td>${{record.issues.map((issue) => `<span class="badge warn">${{escapeHtml(issue.label)}}</span>`).join(" ")}}</td>
         </tr>
@@ -1671,7 +1673,7 @@ def render_html(report_data: dict[str, Any]) -> str:
     function exportCurrentCsv() {{
       const results = currentResults();
       if (!results.length) return;
-      const rows = [[`${{results[0].subjectLabel}}名`, "月份", results[0]?.counterpartyLabel || "", "课程类型", "授课类型", "取消/上课状态", "课程数", "总时长（h）", "取消时长（h）", "课程单价（¥）", "折扣（%）", "折扣原因", "总金额（¥）", "实际金额（¥）", "原始行"]];
+      const rows = [[`${{results[0].subjectLabel}}名`, "月份", results[0]?.counterpartyLabel || "", "课程类型", "授课类型", "取消/上课状态", "价格优惠", "课程数", "总时长（h）", "取消时长（h）", "课程单价（¥）", "折扣（%）", "折扣原因", "总金额（¥）", "实际金额（¥）", "原始行", "晚托出席天数"]];
       results.forEach((result) => {{
         result.groups.forEach((group) => {{
           const adjustment = getAdjustment(groupAdjustmentKey(result, group));
@@ -1682,6 +1684,7 @@ def render_html(report_data: dict[str, Any]) -> str:
             group.courseType,
             group.teachingType,
             group.cancellationStatus,
+            group.discountStatus || "",
             group.lessons,
             group.duration,
             group.cancelledDuration,
@@ -1691,6 +1694,7 @@ def render_html(report_data: dict[str, Any]) -> str:
             group.amount,
             actualAmount(group.amount, adjustment.discountPercent),
             group.rawRows.join(" "),
+            group.eveningDays || "",
           ]);
         }});
       }});
@@ -1760,8 +1764,22 @@ def render_html(report_data: dict[str, Any]) -> str:
 
 
 def write_report(input_path: Path, output_path: Path) -> dict[str, Any]:
-    records = read_csv_records(input_path)
-    report_data = build_report_data(records, input_path)
+    source = input_path.read_text(encoding="utf-8-sig")
+    if "晚托班" in source:
+        script = Path(__file__).resolve().parents[1] / "scripts/report-data.mjs"
+        try:
+            result = subprocess.run(
+                ["node", str(script), str(input_path)], input=source, capture_output=True, encoding="utf-8"
+            )
+        except FileNotFoundError as error:
+            raise ValueError("含晚托班的课表需要 Node.js，请安装后重试") from error
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or "计费内核运行失败")
+        report_data = json.loads(result.stdout)
+    else:
+        rows = csv.DictReader(io.StringIO(source))
+        records = [normalize_row(row, index) for index, row in enumerate(rows, 2)]
+        report_data = build_report_data(records, input_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(render_html(report_data), encoding="utf-8")
     return report_data
@@ -1772,7 +1790,10 @@ def main() -> None:
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Source schedule CSV.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Output HTML path.")
     args = parser.parse_args()
-    report_data = write_report(args.input, args.output)
+    try:
+        report_data = write_report(args.input, args.output)
+    except ValueError as error:
+        parser.error(str(error))
     print(f"Wrote {args.output}")
     print(
         json.dumps(
