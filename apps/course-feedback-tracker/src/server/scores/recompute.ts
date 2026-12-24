@@ -17,7 +17,8 @@ export const LIVE_SCORES_FROM = "2026-09";
 // 6：评分标准高改看超过 3 个历史课程月份的原始分，允许不连续、持续触发
 // 7：覆盖率 / 加权课时不含「不统计的学生」
 // 8：课表「老师」改多选，合上的课每位老师各记全部课时（评分脚本按「、」拆老师；定稿按记录ID+老师）
-export const SCORE_ENGINE_VERSION = "8";
+// 9：学生 / 家长分项只给两方都没评的学生补均分（总分不变）
+export const SCORE_ENGINE_VERSION = "9";
 
 export interface PriorDetailRow {
   student: string;

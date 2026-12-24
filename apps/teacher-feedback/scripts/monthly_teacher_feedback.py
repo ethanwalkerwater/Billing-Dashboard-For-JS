@@ -1305,6 +1305,7 @@ def build_teacher_summary(
         }
 
         for metric in METRIC_VIEWS:
+            total_score_ids = next(v["score_ids"] for v in metric["variants"] if v["id"] == "total")
             for variant in metric["variants"]:
                 metric_prefix = f"metric_{metric['id']}_{variant['id']}"
                 raw_num = 0.0
@@ -1318,12 +1319,15 @@ def build_teacher_summary(
                     if rec_teacher != teacher or student_hours <= 0 or total_hours <= 0:
                         continue
 
-                    score = metric_value_from_records(
-                        [rec for rec in records_by_teacher_student.get((teacher, student), []) if rec.matched],
-                        variant["score_ids"],
-                    )
+                    student_records = [
+                        rec for rec in records_by_teacher_student.get((teacher, student), []) if rec.matched
+                    ]
+                    score = metric_value_from_records(student_records, variant["score_ids"])
                     if score is not None:
                         value_count += 1
+                    elif metric_value_from_records(student_records, total_score_ids) is not None:
+                        # 学生、家长有一方评过就不算缺评：另一方的分项跳过这个学生，不补均分。
+                        continue
                     else:
                         score = metric_fill_value
 
