@@ -906,6 +906,40 @@ class MonthlyTeacherFeedbackTests(unittest.TestCase):
             places=5,
         )
 
+    def test_breakdown_only_fills_students_nobody_rated(self):
+        # 学生1 本人评 5、学生2 家长评 5、学生3 没人评；老师B 把当月学生 / 家长均分拉低
+        template = {field["id"]: None for field in MODULE.NUMERIC_SCORE_FIELDS}
+
+        def record(teacher, student, **scores):
+            return MODULE.FeedbackRecord(
+                teacher=teacher, student=student, student_raw_name=student, identity="合并",
+                source_identities="", submitted_at="2026-05-09 00:00:00", scores={**template, **scores},
+            )
+
+        def summarize(hours):
+            totals = {}
+            for (teacher, _), value in hours.items():
+                totals[teacher] = totals.get(teacher, 0.0) + value
+            records = [
+                record("老师A", "学生1", responsibility_student=5.0),
+                record("老师A", "学生2", responsibility_parent=5.0),
+                record("老师B", "学生4", responsibility_student=3.0, responsibility_parent=3.0),
+            ]
+            MODULE.apply_weights(records, totals, hours, {})
+            rows = MODULE.build_teacher_summary(records, totals, hours, [])
+            row = next(item for item in rows if item["teacher"] == "老师A")
+            return [float(row[f"metric_responsibility_{v}_normalized_avg"]) for v in ("total", "student", "parent")]
+
+        covered = {("老师A", "学生1"): 2.0, ("老师A", "学生2"): 2.0, ("老师B", "学生4"): 4.0}
+        self.assertEqual([5.0, 5.0, 5.0], summarize(covered))
+
+        # 学生3 两方都没评：总、学生、家长三列都补当月均分
+        total, student, parent = summarize({**covered, ("老师A", "学生3"): 4.0})
+        self.assertAlmostEqual(5 * 0.5 + (5 * 0.5 + 3) / 1.5 * 0.5, total, places=5)
+        fill = (5 * 0.25 + 3) / 1.25
+        self.assertAlmostEqual((5 * 0.25 + fill * 0.5) / 0.75, student, places=5)
+        self.assertAlmostEqual(student, parent, places=5)
+
     def test_teacher_summary_does_not_assign_month_average_without_any_score(self):
         score_template = {field["id"]: None for field in MODULE.NUMERIC_SCORE_FIELDS}
         scored_record = MODULE.FeedbackRecord(

@@ -104,7 +104,7 @@ function StatusBadge({ report }: { report: MonthReport }) {
     <>
       <Badge variant="success">已定稿</Badge>
       <span className="text-muted-foreground text-xs">
-        {publishedOn ? `${publishedOn}由 ${report.publishedBy ?? "管理员"} 提前发布` : "收集月份已结束"}，分数不再变化。同一学生对同一老师重复提交只算第一份；没评到的学生按当月平均分补齐。
+        {publishedOn ? `${publishedOn}由 ${report.publishedBy ?? "管理员"} 提前发布` : "收集月份已结束"}，分数不再变化。同一学生对同一老师重复提交只算第一份；学生和家长都没评的按当月平均分补齐。
         <AdjustNote report={report} />
       </span>
     </>

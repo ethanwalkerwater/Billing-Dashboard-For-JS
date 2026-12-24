@@ -141,7 +141,7 @@ export function TeacherSheet({
                 </TableBody>
               </Table>
               {score.variants ? (
-                <p className="text-muted-foreground -mt-3 text-xs">括号里是有效评分份数。没评到的学生按当月该项平均分补齐后再加权，所以份数少的老师分数不会虚高。</p>
+                <p className="text-muted-foreground -mt-3 text-xs">括号里是有效评分份数。学生和家长都没评的，按当月该项平均分补齐后再加权；有一方评过就不补。</p>
               ) : null}
             </>
           ) : null}
