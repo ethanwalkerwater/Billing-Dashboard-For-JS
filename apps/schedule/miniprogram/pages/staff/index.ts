@@ -97,7 +97,7 @@ Page({
     const t = now(), all = held<Entry>(), old = new Map((this.data.todo ?? []).map((x: any) => [x.id, x]));
     this.setData({ todo: (this.asks as Asked[]).slice().sort((a, b) => (a.entry?.startsAt ?? 0) - (b.entry?.startsAt ?? 0)).map((r) => {
       const e = r.entry, was: any = old.get(r.id), tiered = r.kind === "leave" && r.role === "student" && e?.kind !== "evening", tier = was?.tier ?? (r.tier || (tiered ? "提前取消-0%" : ""));
-      return { id: r.id, who: r.who, act: `${r.role === "teacher" ? "老师" : ""}${r.kind === "move" ? "想换时间" : r.reason === "sick" ? "请病假" : "请假"}`, ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : "这节课已经不在课表里", note: r.note,
+      return { id: r.id, who: r.who, direct: this.data.phase >= 3 && !!e, act: `${r.role === "teacher" ? "老师" : ""}${r.kind === "move" ? "想换时间" : r.reason === "sick" ? "请病假" : "请假"}`, ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : "这节课已经不在课表里", note: r.note,
         move: r.kind === "move" && !!e, slots: r.kind === "move" && e ? moveSlots(e, all, t, r.note).map((s) => ({ ...s, t: `${dayLabel(s.startsAt)} ${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}` })) : [], pick: was?.pick ?? 0, own: was?.own ?? "", at: [0, 28],
         tiered, tier, tierAt: Math.max(0, (CANCEL_TIERS as readonly string[]).indexOf(tier)), reply: was?.reply ?? "", bad: was?.bad ?? "", stop: false, gone: false, warned: false };
     }) });
@@ -114,12 +114,12 @@ Page({
   async resolve(ev: any) {
     const { r: id, s: status } = ev.currentTarget.dataset, x = this.data.todo.find((y: any) => y.id === id), r = (this.asks as Asked[]).find((y) => y.id === id)!, e = r.entry;
     if (status === "rejected" && !x.reply.trim()) { this.patch(id, { bad: "不同意要写一句为什么，对方会看到" }); tap("medium"); return; }
-    const next = e && status === "done" ? (x.move ? { ...e, startsAt: x.pick, endsAt: x.pick + e.endsAt - e.startsAt } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: x.tier || "提前取消-0%" } : s)) }) : null;
+    const next = x.direct && e && status === "done" ? (x.move ? { ...e, startsAt: x.pick, endsAt: x.pick + e.endsAt - e.startsAt } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: x.tier || "提前取消-0%" } : s)) }) : null;
     this.setData({ busy: true });
     try {
       await call("POST", "/requests/resolve", { id, status, reply: x.reply, requestId: requestId(), allowWarn: x.warned, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
       tap("medium"); this.patch(id, { gone: true });
-      this.say(status === "rejected" ? "已回复，课表没动" : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课");
+      this.say(status === "rejected" ? "已回复，课表没动" : !x.direct ? "已告诉对方" : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课");
       setTimeout(() => void this.load(), 320);
     } catch (err: any) { if (err.confirm) this.patch(id, { warned: true, bad: err.conflicts?.[0] ? conflictText(err.conflicts[0], (y) => this.name(y)) : err.message }); else this.say(err.message, true); if (err.stale) void this.load(); }
     this.setData({ busy: false });

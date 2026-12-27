@@ -26,6 +26,7 @@
 | 留学 CRM | `apps/abroad-crm` | CloudBase | /abroad-crm/ |
 | 老师分享 | `apps/teacher-share` | CloudBase + 官网 | /share/、jsjy.asia/s/编号 |
 | 学生倒计时（电视） | `apps/student-countdown` | CloudBase 静态 | /sc/ |
+| 菁仕课表（未上线） | `apps/schedule` | CloudBase + 微信小程序 | /schedule/ |
 | 计费内核 | `packages/billing-core` | 不独立部署 | — |
 
 CloudBase 模块都在 app.jsjy.asia 下。每个模块的架构、口径、坑、怎么测、怎么部署写在它自己的 `README.md` 和 `docs/`。

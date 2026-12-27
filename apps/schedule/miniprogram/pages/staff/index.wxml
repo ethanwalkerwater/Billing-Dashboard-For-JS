@@ -39,7 +39,7 @@
         <picker wx:elif="{{item.tiered}}" range="{{tiers}}" value="{{item.tierAt}}" data-r="{{item.id}}" bindchange="tier"><view class="tier"><text class="quiet">收费</text>{{item.tier}}<view class="i s i-chevron-down"></view></view></picker>
         <view wx:if="{{item.bad}}" class="why">{{item.bad}}</view>
         <input class="reply" value="{{item.reply}}" data-r="{{item.id}}" bindinput="reply" placeholder="给对方回一句" placeholder-class="ph" cursor-spacing="90" />
-        <view class="two"><button class="btn sm" hover-class="down" data-r="{{item.id}}" data-s="rejected" bindtap="resolve">不同意</button><button class="btn sm primary" hover-class="down" data-r="{{item.id}}" data-s="done" disabled="{{busy || phase < 3 || (item.move && !item.pick) || item.stop}}" bindtap="resolve">{{item.warned ? '知道了，仍然改' : item.move ? '改时间' : '取消这节课'}}</button></view>
+        <view class="two"><button class="btn sm" hover-class="down" data-r="{{item.id}}" data-s="rejected" bindtap="resolve">不同意</button><button class="btn sm primary" hover-class="down" data-r="{{item.id}}" data-s="done" disabled="{{busy || (item.direct && ((item.move && !item.pick) || item.stop))}}" bindtap="resolve">{{!item.direct ? (item.entry ? '已在飞书改好' : '知道了') : item.warned ? '知道了，仍然改' : item.move ? '改时间' : '取消这节课'}}</button></view>
       </view>
     </view>
   </scroll-view>
