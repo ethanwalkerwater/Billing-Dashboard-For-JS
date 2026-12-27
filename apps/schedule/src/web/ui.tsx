@@ -88,8 +88,14 @@ export function Select<T extends string>({ value, options, onChange, label, clas
   return <>
     <button type="button" ref={ref} className={`popup ${className}`} disabled={disabled} role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => (open ? setOpen(false) : show())}
       onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0; if (d) { e.preventDefault(); if (!open) show(); else setI((i + d + options.length) % options.length); } else if (open && e.key === "Enter") { e.preventDefault(); pick(options[i].id); } }}><span>{text ?? cur?.label ?? "选择"}</span><ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden /></button>
-    {open && <Pop at={ref} list onClose={() => setOpen(false)} className="list"><ul role="listbox" aria-label={label} ref={list}>{options.map((o, k) => <li key={o.id} role="option" aria-selected={o.id === value} data-on={k === i} onMouseEnter={() => setI(k)} onClick={() => pick(o.id)}><i>{o.id === value && <Check size={14} strokeWidth={2.6} />}</i><b>{o.label}</b>{o.note && <span>{o.note}</span>}</li>)}</ul></Pop>}
+    {open && <Pop at={ref} list onClose={() => setOpen(false)} className="list"><ul tabIndex={-1} role="listbox" aria-label={label} ref={list}>{options.map((o, k) => <li key={o.id} role="option" aria-selected={o.id === value} data-on={k === i} onMouseEnter={() => setI(k)} onClick={() => pick(o.id)}><i>{o.id === value && <Check size={14} strokeWidth={2.6} />}</i><b>{o.label}</b>{o.note && <span>{o.note}</span>}</li>)}</ul></Pop>}
   </>;
+}
+
+/** 选好一格就跳到下一个还空着的格子，一路填下去不用摸鼠标 */
+function hop(from: HTMLElement | null) {
+  const all = [...(from?.closest(".rows")?.querySelectorAll<HTMLInputElement>("input[role=combobox]") ?? [])], next = all.slice(all.indexOf(from as HTMLInputElement) + 1).find((x) => !x.value);
+  if (next) setTimeout(() => { next.focus(); next.click(); }, 0);
 }
 
 /** 能打字也能选的一格：科目、名称。没有的名字要点一下「用新名称」才算数，免得打错字多出一个科目 */
@@ -102,7 +108,7 @@ export function Combo({ value, groups, onChange, label, placeholder, free = "新
   const flat = shown.flatMap((g) => g.items).slice(0, 80), extra = k && !flat.some((x) => x.toLowerCase() === k) ? q!.trim() : "", rows = [...flat, ...(extra ? [extra] : [])];
   const open = q !== null;
   useEffect(() => { if (open) list.current?.querySelector("[data-on=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);
-  const pick = (v: string) => { onChange(v); setQ(null); };
+  const pick = (v: string) => { onChange(v); setQ(null); hop(input.current); };
   let n = -1;
   return (
     <div className="combo" ref={box}>
@@ -110,7 +116,7 @@ export function Combo({ value, groups, onChange, label, placeholder, free = "新
         onChange={(e) => { setQ(e.target.value); setI(0); }} onBlur={() => setQ(null)}
         onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); if (!open) setQ(""); else setI(Math.max(0, Math.min(i + (e.key === "ArrowDown" ? 1 : -1), rows.length - 1))); } else if (e.key === "Enter" && open) { e.preventDefault(); if (rows[i]) pick(rows[i]); } }} />
       {value && !open ? <button type="button" className="clear" aria-label={`清掉${label}`} onClick={() => { onChange(""); input.current?.focus(); setQ(""); }}><X size={13} strokeWidth={2.6} /></button> : <ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden />}
-      {open && rows.length > 0 && <Pop at={box} list onClose={() => setQ(null)} className="list"><ul role="listbox" id={id} aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>
+      {open && rows.length > 0 && <Pop at={box} list onClose={() => setQ(null)} className="list"><ul tabIndex={-1} role="listbox" id={id} aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>
         {shown.map((g) => <li key={g.name} role="presentation" className="gr">{g.name && <h4>{g.name}</h4>}<ul role="presentation">{g.items.map((x) => { const at = ++n; return <li key={x} role="option" aria-selected={x === value} data-on={at === i} onMouseEnter={() => setI(at)} onClick={() => pick(x)}><i>{x === value && <Check size={14} strokeWidth={2.6} />}</i><b>{x}</b></li>; })}</ul></li>)}
         {extra && <li role="option" aria-selected={false} className="new" data-on={i === rows.length - 1} onMouseEnter={() => setI(rows.length - 1)} onClick={() => pick(extra)}><i><Plus size={14} strokeWidth={2.6} /></i><b>{extra}</b><span>{free}</span></li>}
       </ul></Pop>}
@@ -165,13 +171,13 @@ export function TimePick({ value, onChange, label, from }: { value: number; onCh
   const done = () => { if (off.current) { off.current = false; return; } const n = q ? readTime(q) : null; if (n !== null && n !== value) onChange(n); else if (q && n === null) toast({ text: `「${q}」不是时间，还是 ${fromMinutes(value)}`, bad: true }); setQ(null); };
   return <><input ref={box} className="popup time" inputMode="numeric" aria-label={label} value={q ?? fromMinutes(value)} onFocus={(e) => e.target.select()} onClick={() => { if (!open) setQ(fromMinutes(value)); }} onChange={(e) => setQ(e.target.value)} onBlur={done}
     onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(); } if (e.key === "Escape" && open) setQ(null); const d = e.key === "ArrowDown" ? 15 : e.key === "ArrowUp" ? -15 : 0; if (d) { e.preventDefault(); const n = Math.max(0, Math.min(23 * 60 + 45, (q !== null ? readTime(q) ?? value : value) + d)); setQ(q === null ? null : fromMinutes(n)); onChange(n); } }} />
-    {open && steps.length > 0 && <Pop at={box} onClose={(esc) => (esc ? setQ(null) : done())} className="list times"><ul role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>{steps.map((m) => <li key={m} role="option" aria-selected={m === value} data-on={m === value} onClick={() => { onChange(m); setQ(null); }}><b>{fromMinutes(m)}</b>{from !== undefined && <span>{len(m)}</span>}</li>)}</ul></Pop>}</>;
+    {open && steps.length > 0 && <Pop at={box} onClose={(esc) => (esc ? setQ(null) : done())} className="list times"><ul tabIndex={-1} role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>{steps.map((m) => <li key={m} role="option" aria-selected={m === value} data-on={m === value} onClick={() => { onChange(m); setQ(null); }}><b>{fromMinutes(m)}</b>{from !== undefined && <span>{len(m)}</span>}</li>)}</ul></Pop>}</>;
 }
 export const Switch = ({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) => <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}><i /></button>;
 export const Stepper = ({ value, onChange, min = 1, max = 60, label }: { value: number; onChange: (v: number) => void; min?: number; max?: number; label: string }) => <span className="stepper" role="group" aria-label={label}><button type="button" aria-label="减一" disabled={value <= min} onClick={() => onChange(value - 1)}><Minus size={14} strokeWidth={2.4} /></button><b aria-live="polite">{value}</b><button type="button" aria-label="加一" disabled={value >= max} onClick={() => onChange(value + 1)}><Plus size={14} strokeWidth={2.4} /></button></span>;
 
 /** 浮在页面上的右侧面板。Esc 关、焦点圈在里面，关上后回到原来的位置 */
-export function Sheet({ title, onClose, children, footer, dirty, head }: { dirty?: boolean; title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; head?: ReactNode }) {
+export function Sheet({ title, onClose, children, footer, dirty, head, onSubmit }: { /** ⌘回车 */ onSubmit?: () => void; dirty?: boolean; title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; head?: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [leaving, setLeaving] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -182,8 +188,15 @@ export function Sheet({ title, onClose, children, footer, dirty, head }: { dirty
     const back = () => { const id = from?.dataset.flip?.split("@")[0]; (id ? document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(from!.dataset.flip!)}"]`) ?? document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(id)}"], [data-flip^="${CSS.escape(id)}@"]`) : from)?.focus({ preventScroll: true }); };
     // 改过时间的块会换地方重画，等它画好再找一次
     return () => { back(); setTimeout(() => { if (document.activeElement === document.body) back(); }, 500); }; }, []);
+  // 双击空白打开面板时，第二下落在背景上，不能当成「点外面关掉」
+  const born = useRef(Date.now());
+  // 手机上按住往下拉就关
+  const pull = useRef<{ y: number; d: number } | null>(null);
+  const grab = (e: React.TouchEvent) => { const t = e.target as Element; pull.current = matchMedia("(max-width: 900px)").matches && !t.closest("input, textarea, .pop") && (t.closest("header") || ref.current!.querySelector(".sheet-body")!.scrollTop <= 0) ? { y: e.touches[0].clientY, d: 0 } : null; };
+  const drag = (e: React.TouchEvent) => { const p = pull.current; if (!p) return; p.d = Math.max(0, e.touches[0].clientY - p.y); ref.current!.style.transition = "none"; ref.current!.style.transform = p.d > 6 ? `translateY(${p.d}px)` : ""; };
+  const drop = () => { const p = pull.current, el = ref.current!; pull.current = null; if (!p) return; el.style.transition = "transform .24s cubic-bezier(.2,.8,.2,1)"; if (p.d > 80 && !dirty) { el.style.transform = "translateY(100%)"; setTimeout(onClose, 200); } else { el.style.transform = ""; if (p.d > 80) leave(); } };
   return createPortal(
-    <dialog ref={ref} className={`sheet${leaving ? " leaving" : ""}`} onCancel={(e) => { e.preventDefault(); leave(); }} onMouseDown={(e) => { if (e.target === ref.current) leave(); }}>
+    <dialog ref={ref} onTouchStart={grab} onTouchMove={drag} onTouchEnd={drop} onKeyDown={(e) => { if (onSubmit && e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(); } }} className={`sheet${leaving ? " leaving" : ""}`} onCancel={(e) => { e.preventDefault(); leave(); }} onMouseDown={(e) => { if (e.target === ref.current && Date.now() - born.current > 500) leave(); }}>
       <div className="sheet-in" tabIndex={-1}>
         <header><h2>{title}</h2>{head}<button className="icon round" onClick={leave} aria-label="关闭"><X size={16} strokeWidth={2.4} /></button></header>
         <div className="sheet-body">{children}</div>
@@ -205,7 +218,7 @@ export function Toasts({ children }: { children: ReactNode }) {
   const steps = useRef<{ run: () => void }[]>([]), after = useRef(false);
   const undo = useCallback((x = steps.current.at(-1)) => { if (!x) return; steps.current = steps.current.filter((y) => y !== x); after.current = true; x.run(); }, []);
   const push = useCallback((t: Omit<ToastItem, "id">) => {
-    const id = ++n.current, back = !!t.action && /^(撤回|收回)$/.test(t.action.label);
+    const id = ++n.current, back = !!t.action && /^(撤回|收回)/.test(t.action.label);
     let item: ToastItem = { ...t, id };
     if (back) { const step = { run: t.action!.run }; steps.current = [...steps.current, step].slice(-20); item = { ...item, back, action: { label: t.action!.label, run: () => undo(step) } }; }
     else if (after.current && !t.bad && steps.current.length) item = { ...item, back: true, action: { label: "再撤一步", run: () => undo() } };
@@ -237,7 +250,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
   }, [q, people, value, multi, picked]);
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { if (open) list.current?.querySelector("[data-on=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);
-  const choose = (p: Person) => { onChange(multi ? [...value, p.id] : [p.id]); setQ(""); setI(0); if ((!multi && !keep) || (max && value.length + 1 >= max)) setOpen(false); };
+  const choose = (p: Person) => { onChange(multi ? [...value, p.id] : [p.id]); setQ(""); setI(0); if ((!multi && !keep) || (max && value.length + 1 >= max)) { setOpen(false); hop(input.current); } else if (q) setOpen(false); }; // 打字选的：名单先收起，不盖住下面几栏，接着打字又会出来
   const single = !multi && value[0] ? byId.get(value[0])?.name ?? value[0] : "", full = !!max && value.length >= max;
   return (
     <div className={`picker${compact ? " compact" : ""}`} ref={box}>
@@ -256,11 +269,11 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
           }} />}
         {compact && value.length > 0 ? <button type="button" className="clear" aria-label="看全部" onClick={(e) => { e.stopPropagation(); onChange([]); }}><X size={12} strokeWidth={2.6} /></button> : !compact && !full && <ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden />}
       </div>
-      {open && !full && <Pop at={box} list onClose={() => setOpen(false)} className="list"><ul id={id} role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>
+      {open && !full && <Pop at={box} list onClose={() => setOpen(false)} className="list"><ul tabIndex={-1} id={id} role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>
         {quick && !q && <li role="option" aria-selected={false} className="new" onClick={() => { quick.run(); setOpen(false); }}><i><Users size={14} /></i><b>{quick.label}</b></li>}
         {hits.map((p, k) => <li key={p.id} role="option" aria-selected={value.includes(p.id)} data-on={k === i} onMouseEnter={() => setI(k)} onClick={() => choose(p)}><b>{p.name}</b><span>{p.role === "teacher" ? p.subjects?.slice(0, 2).join("、") : p.code}</span></li>)}
         {!hits.length && <li className="none">没有找到「{q}」</li>}
-      </ul>{keep && !q && <button type="button" className="list-done" onPointerDown={(e) => e.preventDefault()} onClick={() => setOpen(false)}>选好了</button>}</Pop>}
+      </ul>{keep && !q && <button type="button" tabIndex={-1} className="list-done" onPointerDown={(e) => e.preventDefault()} onClick={() => setOpen(false)}>选好了</button>}</Pop>}
     </div>
   );
 }

@@ -1,7 +1,7 @@
-<swiper class="weeks" current="{{index}}" bindchange="turn" duration="260" easing-function="easeOutCubic">
+<swiper class="weeks {{pick ? 'pick' : ''}}" current="{{index}}" bindchange="turn" duration="260" easing-function="easeOutCubic">
   <swiper-item wx:for="{{weeks}}" wx:key="id">
     <view class="wk">
-      <view wx:for="{{item.days}}" wx:key="d" wx:for-item="x" class="d {{x.today ? 'now' : ''}} {{x.sel ? 'sel' : ''}} {{((!x.count && !x.wait) || x.gone) && !pick ? 'none' : ''}}" data-d="{{x.d}}" data-off="{{((!x.count && !x.wait) || x.gone) && !pick}}" bindtap="day" hover-class="{{((!x.count && !x.wait) || x.gone) && !pick ? 'none' : 'down'}}" aria-role="button" aria-label="周{{x.w}} {{x.n}} 日，{{x.wait ? '有课等你确认' : x.count + ' 个日程'}}"><text class="wn">{{x.w}}</text><view class="wg">{{x.n}}</view><view wx:if="{{x.wait}}" class="wd wait"><view></view></view><view wx:else class="wd"><view wx:for="{{x.dots}}" wx:key="*this" wx:for-item="z"></view></view></view>
+      <view wx:for="{{item.days}}" wx:key="d" wx:for-item="x" class="d {{x.today ? 'now' : ''}} {{x.sel ? 'sel' : ''}} {{((!x.count && !x.wait) || x.gone) && !pick ? 'none' : ''}}" data-d="{{x.d}}" data-off="{{((!x.count && !x.wait) || x.gone) && !pick}}" bindtap="day" hover-class="{{((!x.count && !x.wait) || x.gone) && !pick ? 'none' : 'down'}}" aria-role="button" aria-label="周{{x.w}} {{x.n}} 日，{{x.wait ? '有课等你确认' : x.count + ' 个日程'}}"><text class="wn">{{x.w}}</text><view class="wg">{{x.n}}<view wx:if="{{x.bad}}" class="bang">!</view></view><view wx:if="{{pick}}" class="wc">{{x.count ? x.count + ' 节' : ''}}</view><view wx:elif="{{x.wait}}" class="wd wait"><view></view></view><view wx:else class="wd"><view wx:for="{{x.dots}}" wx:key="*this" wx:for-item="z"></view></view></view>
     </view>
   </swiper-item>
 </swiper>

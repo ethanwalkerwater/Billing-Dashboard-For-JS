@@ -57,7 +57,7 @@ function nameKeys(people: Person[]) {
 
 /** 时间词。没说上午下午的 1–7 点按下午算，机构没有凌晨的课 */
 function readClock(s: string): number | null {
-  const m = new RegExp(`(上午|早上|中午|下午|晚上|晚)?\\s*${N}(?:[:：](\\d{2})|点(半|一刻|三刻|${N}分?)?)`).exec(s);
+  const m = new RegExp(`(上午|早上|中午|下午|晚上|晚)?\\s*${N}(?:[:：](\\d{2})|点(半|一刻|三刻|${N}分?)?)`).exec(s.replace(/(周|星期|礼拜)[一二三四五六日天]/g, "$1 "));
   if (!m) return null;
   let h = digit(m[2]);
   if (/下午|晚/.test(m[1] ?? "") && h < 12) h += 12;
@@ -85,15 +85,24 @@ function readDay(s: string, now: number): number | null {
   return null;
 }
 
-function readRange(s: string, now: number): [number, number] | null {
+/** 只说了几月：已经过去的月份算明年 */
+const readMonth = (n: number, now: number) => `${Number(monthKey(now).slice(0, 4)) + (n < Number(monthKey(now).slice(5)) ? 1 : 0)}-${String(n).padStart(2, "0")}`;
+
+/** weekly = 说的是每周固定几天：周几不是日期，只看从哪天起、到哪天止，没说起点就留空 */
+function readRange(s: string, now: number, weekly = false): [number | null, number] | null {
+  if (weekly) {
+    const cut = /(.*?)(?:到|至|直到)\s*((?:这个?|本|下个?|\d{1,2})?月?底|.*[号日].*|.*(?:周|星期)[一二三四五六日天].*)$/.exec(s);
+    if (cut && !/下个?月/.test(cut[1])) {
+      const from = readDay(cut[1], now), end = cut[2], base = from ?? now;
+      const month = /底/.test(end) ? (/下/.test(end) ? addMonths(monthKey(now), 1) : /\d/.test(end) ? monthKey(monthRange(readMonth(Number(/\d+/.exec(end)![0]), now))[0]) : monthKey(base)) : null, to = month ? monthRange(month)[1] : ((d) => (d === null ? null : d + DAY))(readDay(end, base));
+      if (to !== null && to > base) return [from, to];
+    }
+  }
   const month = /下个?月/.test(s) ? addMonths(monthKey(now), 1) : /(这|本)个?月/.test(s) ? monthKey(now) : null;
   if (month) return monthRange(month);
   const m = new RegExp(`${N}月(?!${N}[号日])`).exec(s);
   const n = m ? digit(m[1]) : 0;
-  if (n >= 1 && n <= 12) {
-    const y = Number(monthKey(now).slice(0, 4)) + (n < Number(monthKey(now).slice(5)) ? 1 : 0);
-    return monthRange(`${y}-${String(n).padStart(2, "0")}`);
-  }
+  if (n >= 1 && n <= 12) return monthRange(readMonth(n, now));
   const two = /(.+?)(?:到|至|~|—|-)(.+)/.exec(s);
   if (two) {
     const a = readDay(two[1], now);
@@ -105,7 +114,7 @@ function readRange(s: string, now: number): [number, number] | null {
   if (/下(?:个)?(周|星期)(?![一二三四五六日天])/.test(s)) return [weekStart(now) + 7 * DAY, weekStart(now) + 14 * DAY];
   if (/(这|本)(?:个)?(周|星期)(?![一二三四五六日天])/.test(s)) return [weekStart(now), weekStart(now) + 7 * DAY];
   const d = readDay(s, now);
-  return d === null ? null : [d, d + DAY];
+  return d === null ? null : weekly ? [d, d + 28 * DAY] : [d, d + DAY];
 }
 
 /** 常见说法直接读，不花钱、不等网络；读不全的返回 unknown，再交给大模型 */
@@ -118,8 +127,8 @@ export function readCommand(text: string, people: Person[], now: number, subject
   out.subject = [...subjects].sort((a, b) => b.length - a.length).find((x) => x && s.toLowerCase().includes(x.toLowerCase())) ?? "";
   const per = new RegExp(`(?:每周|一周|每星期)[^，。]{0,3}?${N}(?:次|节)`).exec(s);
   if (per) out.perWeek = digit(per[1]);
-  const days = /(?:每)?(?:周|星期)([一二三四五六日天](?:[、,和\s]?(?:周|星期)?[一二三四五六日天])*)/.exec(s);
-  if (days && /每|、|和/.test(days[0])) out.weekdays = [...new Set([...days[1].matchAll(/[一二三四五六日天]/g)].map((x) => CN[x[0]] - 1))];
+  const days = /(每)?(?:个)?(?:周|星期)([一二三四五六日天](?:[、,和\s]?(?:周|星期)?[一二三四五六日天](?![点节个次十]))*)/.exec(s);
+  if (days && (/每|、|和/.test(days[0]) || days[2].length > 1)) out.weekdays = [...new Set([...days[2].matchAll(/[一二三四五六日天]/g)].map((x) => CN[x[0]] - 1))];
   if (/周末/.test(s)) out.weekdays = [5, 6];
   if (/工作日|平时/.test(s)) out.weekdays = [0, 1, 2, 3, 4];
   if (out.weekdays.length && !out.perWeek) out.perWeek = /周末|工作日|平时/.test(s) ? null : out.weekdays.length;
@@ -127,7 +136,9 @@ export function readCommand(text: string, people: Person[], now: number, subject
   if (len) out.minutes = len[4] ? Number(len[4]) : len[1] ? digit(len[1]) * 60 + (len[3] || /个半小时/.test(len[0]) ? 30 : 0) : 30;
   const part = (t: string): [number, number] | null => (/晚上/.test(t) ? [1080, 1290] : /下午/.test(t) ? [720, 1080] : /上午|早上/.test(t) ? [540, 720] : null);
   out.window = part(s);
-  const range = readRange(s, now);
+  // 「下周二、四」是那一周的两天；「每周二、四」不是日期，读起止时先拿掉
+  const listed = out.weekdays.length > 0 && !!days, plain = listed ? s.replace(days![0], /(下|这|本)个?$/.test(s.slice(0, days!.index)) ? "周" : "，") : s;
+  const range = readRange(plain, now, out.weekdays.length > 0 && !/(下|这|本)周/.test(plain));
   if (range) [out.from, out.to] = range;
 
   if (/(哪些|哪位|哪个|哪几位|有没有)老师|谁/.test(s) && /有空|空闲|能上|能代|没课/.test(s)) {
@@ -152,8 +163,10 @@ export function readCommand(text: string, people: Person[], now: number, subject
   else if (/草稿|下个?月.*(课表|排课)|按(这|本)个?月/.test(s) && !out.perWeek) out.type = "plan";
   else if (/排|安排|加|找.*时间|约/.test(s) && out.students.length) {
     out.type = "arrange";
-    // 「排周三下午 3 点」是一节，不是每周
-    if (!out.perWeek && range && range[1] - range[0] <= DAY) out.toStart = readClock(s);
+    out.toStart = readClock(s);
+    // 「3 点到 6 点」：没说一次多久就是整段；说了就在这段里找
+    const till = new RegExp(`${N}(?:[:：]\\d{2}|点半?)\\s*(?:到|至|~|—|-)\\s*(.+)`).exec(s), end = till ? readClock((/上午|下午|晚/.exec(s)?.[0] ?? "") + till[2]) : null;
+    if (out.toStart !== null && end !== null && end > out.toStart) { if (!out.minutes) out.minutes = end - out.toStart; else if (end - out.toStart > out.minutes) { out.window = [out.toStart, end]; out.toStart = null; } }
   }
   return out;
 }

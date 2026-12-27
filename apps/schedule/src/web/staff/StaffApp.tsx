@@ -50,7 +50,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
       open: (e, at) => { if ((e as Block).layer !== "ghost") setPeek({ e, at: at ?? (document.activeElement as HTMLElement) }); },
       edit: (e) => { setPeek(null); if (me.phase >= 3) setEdit({ entry: e }); },
       create: (seed, like) => { setPeek(null); if (me.phase >= 3) setEdit({ seed, like }); else toast({ text: "现在以飞书为准，新日程请先在飞书里加" }); },
-      async apply({ changes, via = "manual", done }) {
+      async apply({ changes, via = "manual", done, undo }) {
         const id = requestId();
         try {
           // 提醒类的问题在编辑面板、拖动提示和 AI 方案里都已经摆出来了，走到这里就是看过
@@ -59,7 +59,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
           invalidate("/entries"); invalidate("/logs");
           const ids = r.logs ?? [], requests = r.closed ?? [];
           if (requests.length) invalidate("/requests");
-          toast({ text: requests.length ? `${done}，对应的申请也办结了` : done, action: ids.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids, requests }).then(() => { invalidate("/entries"); invalidate("/logs"); invalidate("/requests"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
+          toast({ text: requests.length ? `${done}，对应的申请也办结了` : done, action: ids.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids, requests }).then(() => undo?.()).then(() => { invalidate("/entries"); invalidate("/logs"); invalidate("/requests"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
           return true;
         } catch (e) {
           if (e instanceof ApiError && e.extra.stale) invalidate("/entries");

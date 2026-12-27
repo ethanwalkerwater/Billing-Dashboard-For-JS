@@ -1,17 +1,17 @@
 import { matches } from "../src/domain/pinyin";
 import { feeHint } from "../src/domain/agenda";
-import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, moveOwn, gapFor, lastPrice, leaveWays, missingIn, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
 import { clashSpots, conflictMap, findConflicts } from "../src/domain/conflict";
-import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, stillAsked } from "../src/domain/plan";
+import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, spreadPlan, stillAsked } from "../src/domain/plan";
 import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
 import { DAY, HOUR, at, clock, dateKey, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
-import type { Change, Entry, EntryInput, Kind, Person, Plan } from "../src/domain/types";
+import type { Change, Entry, EntryInput, Kind, Person, Plan, PlanItem } from "../src/domain/types";
 
 let n = 0;
 const row = (o: Partial<Row> & { on: string; from: string; to: string }): Row => {
@@ -321,4 +321,35 @@ test("请假费用每种情况都说一句：早请假明说不收费", () => {
   assert.match(feeHint(l, now, "personal"), /不收费/);
   assert.match(feeHint({ ...l, startsAt: at("2026-12-23", "11:00") }, now, "personal"), /可能要收/);
   assert.equal(feeHint({ ...l, kind: "evening" }, now, "personal"), "");
+});
+
+test("「每周二、四到月底」读成每周两天、有截止日，不会只当成一天", () => {
+  const now = at("2026-12-23", "14:20"), who: Person[] = [{ id: "s1", role: "student", name: "林知夏", active: true }];
+  const read = (t: string) => { const i = readCommand(t, who, now, ["雅思写作"]); return [i.from && dateKey(i.from), i.to && dateKey(i.to - 1), i.weekdays.join(), i.minutes, i.toStart]; };
+  assert.deepEqual(read("给林知夏每周二、四下午排两小时雅思写作，到月底"), [null, "2026-12-31", "1,3", 120, null]);
+  assert.deepEqual(read("给林知夏排雅思写作，每周二四下午五点上，到1月底"), [null, "2027-01-31", "1,3", null, 1020]);
+  assert.deepEqual(read("从1月5号开始给林知夏每周三排雅思写作到1月20号"), ["2027-01-05", "2027-01-20", "2", null, null]);
+  assert.deepEqual(read("给林知夏下周二、四排雅思写作"), ["2026-12-28", "2027-01-03", "1,3", null, null]);
+  assert.deepEqual(read("给林知夏周六三点排雅思写作"), ["2026-12-26", "2026-12-26", "", null, 900]);
+});
+
+test("新建时缺什么一次说全", () => {
+  assert.equal(missingIn(blankForm("one", at("2026-12-29", "10:00"))), "还没选老师、科目、学生");
+});
+
+test("下月排课：改了一节，后面几周同一条安排照着改；动过的、挪出这个月的不改", () => {
+  const item = (id: string, on: string, o: Partial<PlanItem> = {}): PlanItem => ({ id, kind: "one", title: "IG数学", startsAt: at(on, "18:00"), endsAt: at(on, "20:00"), place: "文定", teachers: ["陈老师"], types: ["IG数学"], method: "1v1", price: "", reply: null, entryId: null, ...o });
+  const saved = [item("a", "2027-01-05"), item("b", "2027-01-12"), item("c", "2027-01-19"), item("d", "2027-01-26"), item("e", "2027-01-13")];
+  const x = { ...saved[0], startsAt: at("2027-01-10", "10:00"), endsAt: at("2027-01-10", "12:00") }, now = [x, saved[1], { ...saved[2], place: "滨江" }, saved[3], saved[4]];
+  assert.deepEqual(spreadPlan(now, saved, x).map((i) => [i.id, dateKey(i.startsAt), clock(i.startsAt)]), [["b", "2027-01-17", "10:00"], ["d", "2027-01-31", "10:00"]]);
+  assert.deepEqual(spreadPlan(saved, saved, saved[0]), []);
+});
+
+test("晚托一行：每段几个人，哪段没人值班", () => {
+  const kid = (id: string, a: string, b: string): Entry => ({ id, rev: 1, kind: "evening", title: "晚托班", place: "文定", startsAt: at("2026-12-23", a), endsAt: at("2026-12-23", b), seats: [{ teachers: [], students: [id], types: ["晚托班"], method: "", price: "", cancel: "", promo: "", info: "", tz: "", calendar: "", rid: null }] }) as unknown as Entry;
+  const duty = { ...kid("t", "16:30", "19:30"), seats: [{ ...kid("t", "16:30", "19:30").seats[0], students: [], teachers: ["Grace"] }] };
+  const r = nightOf([kid("a", "16:30", "20:30"), kid("b", "17:00", "21:00")], [duty]);
+  assert.deepEqual(r.counts.map((c) => `${clock(c.from)}-${clock(c.to)} ${c.n}`), ["16:30-17:00 1", "17:00-20:30 2", "20:30-21:00 1"]);
+  assert.deepEqual(r.gaps.map(([a, b]) => `${clock(a)}-${clock(b)}`), ["19:30-21:00"]);
+  assert.equal(r.total, 2);
 });

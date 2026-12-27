@@ -6,7 +6,7 @@ import type { Conflict } from "@/domain/conflict";
 import { itemsOf } from "@/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel } from "@/domain/repeat";
 import type { Every, Repeat } from "@/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, timeOf, uncovered } from "@/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, timeOf, uncovered, unusual } from "@/domain/staff";
 import type { EntryForm } from "@/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, weekday } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "@/domain/types";
@@ -71,7 +71,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const gaps = missing ? [] : uncovered(f);
   // 撞课必须改，其余的看一眼就行，分开说
   const say = (l: Conflict[]) => [...new Set(l.map((c) => conflictText(c, name)))], hard = say(clash.filter((c) => c.level === "stop"));
-  const soft = say(clash.filter((c) => c.level !== "stop")).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
+  const soft = say(clash.filter((c) => c.level !== "stop")).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && base[0] && base[0].op !== "remove" ? f.teachers.map((t) => unusual((base[0] as { entry: EntryInput }).entry, t, people)).filter(Boolean) : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
   // 只排一次又撞了：当天还有哪几个时间不撞，直接给出来
   const other = useMemo(() => { const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, near.entries ?? [], now, mine) : []; }, [stop, dates.length, changes, near.entries, now, mine, was]);
   const month = monthKey(now), toDraft = !entry && draft && draftable(f.kind) ? dates.filter((d) => monthKey(d) > month) : [], months = [...new Set(dates.filter((d) => monthKey(d) > month).map(monthKey))];
@@ -79,6 +79,9 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const dirty = JSON.stringify(f) !== JSON.stringify(entry ? first : switchKind(first, f.kind)) || rep.every !== "none";
   const many = all ? 99 : dates.length > 1 ? 1 : 3, tooMany = changes.length > MAX_TIMES;
 
+  const can = !busy && !missing && !stop && !tooMany && !(entry && !dirty && !follow);
+  // 新建：面板停稳后光标就在第一个空格里
+  useEffect(() => { if (entry || matchMedia("(max-width: 900px)").matches) return; const t = setTimeout(() => { const x = [...document.querySelectorAll<HTMLInputElement>(".sheet .rows input[role=combobox]")].find((i) => !i.value); if (document.activeElement?.matches(".sheet-in")) { x?.focus(); } }, document.documentElement.dataset.motion === "on" ? 470 : 0); return () => clearTimeout(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
     if (!changes.length) { onClose(); return; }
     setBusy(true);
@@ -117,14 +120,14 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
       <button type="button" className="icon" aria-label={`去掉${name(id)}`} onClick={() => drop(id)}><X size={14} strokeWidth={2.4} /></button></li>); };
 
   return (
-    <Sheet title={entry ? "修改日程" : "新建日程"} onClose={onClose} dirty={dirty} footer={<>
+    <Sheet title={entry ? "修改日程" : "新建日程"} onClose={onClose} dirty={dirty} onSubmit={() => { if (can) void save(); }} footer={<>
       {hard.length > 0 && <div className="clashes stop" role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div><b>{changes.length ? "撞课，不能保存" : "这节课现在撞着"}</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && hard.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {hard.length - many} 处撞课</button>}
         {other.length > 0 && <div className="chips"><span>当天不撞的时间</span>{other.map((t) => <button type="button" key={t} onClick={() => shift(minuteOfDay(t))}>{clock(t)}</button>)}</div>}{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
       {soft.length > 0 && <div className="clashes note" role="status"><Info size={15} strokeWidth={2.4} /><div><ul>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</div></div>}
       {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{follow ? `删除这 ${later.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
       {(missing || tooMany) && <span className="quiet">{missing || `一次最多 ${MAX_TIMES} 处，请分两次排`}</span>}
-      <button className="btn primary" disabled={busy || !!missing || stop || tooMany || (!!entry && !dirty && !follow)} onClick={save}>{busy ? "正在写入" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存"}</button></>}>
+      <button className="btn primary" title="⌘回车" disabled={!can} onClick={save}>{busy ? "正在写入" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存"}</button></>}>
       <Segmented wide label="大类" value={family} onChange={(x) => setF(switchKind(f, FIRST[x]))} options={[{ id: "lesson", label: "课程" }, { id: "meeting", label: "会议" }, { id: "block", label: "占用" }]} />
       {family !== "block" && <div className="kinds" role="radiogroup" aria-label="类型" onKeyDown={(e) => arrow(e, kindsIn(family), f.kind, (k) => setF(switchKind(f, k)))}>{kindsIn(family).map((k) => <button type="button" key={k} role="radio" aria-checked={k === f.kind} tabIndex={k === f.kind ? 0 : -1} onClick={() => setF(switchKind(f, k))}><Glyph kind={k} size={18} />{KINDS[k].label}</button>)}</div>}
 
@@ -175,10 +178,13 @@ function RepeatRows({ rep, setRep, day, now, bad }: { rep: Repeat; setRep: (r: R
 /** 晚托这一晚谁在：上面是学生人数的起伏，下面是老师各自的班，空着的地方就是没人值 */
 function Cover({ f, name }: { f: EntryForm; name: (id: string) => string }) {
   const kids = f.students.filter((s) => !f.cancels[s]).map((s) => timeOf(f, s)), all = [...kids, ...f.teachers.map((t) => timeOf(f, t))];
+  // 加了一位值班老师就把时间轴带进视野，矮屏也看得见
+  const el = useRef<HTMLDivElement>(null), n = useRef(f.teachers.length);
+  useEffect(() => { if (f.teachers.length > n.current) el.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); n.current = f.teachers.length; }, [f.teachers.length]);
   if (!kids.length) return null;
   const a = Math.floor(Math.min(...all.map((x) => x[0])) / 60) * 60, b = Math.ceil(Math.max(...all.map((x) => x[1])) / 60) * 60, at = (m: number) => `${((m - a) / (b - a)) * 100}%`;
   const cuts = [...new Set(kids.flat())].sort((x, y) => x - y), max = kids.length;
-  return <div className="cover" aria-hidden>
+  return <div className="cover" aria-hidden ref={el}>
     <div className="cover-h">{Array.from({ length: (b - a) / 60 + 1 }, (_, i) => <span key={i} style={{ left: at(a + i * 60) }}>{fromMinutes(a + i * 60)}</span>)}</div>
     <div className="cover-k">{cuts.slice(0, -1).map((x, i) => { const n = kids.filter((k) => k[0] <= x && k[1] > x).length; return n > 0 && <i key={x} style={{ left: at(x), width: `calc(${at(cuts[i + 1])} - ${at(x)} - 2px)`, height: 14 + (n / max) * 14 }}>{n} 人</i>; })}</div>
     {uncovered(f).length > 0 && <div className="cover-t">{uncovered(f).map(([x, y]) => <em key={x} style={{ left: at(x), width: `calc(${at(y)} - ${at(x)} - 2px)` }}>没人值班</em>)}</div>}

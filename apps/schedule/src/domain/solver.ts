@@ -22,7 +22,8 @@ export interface Ask {
   /** 当天可排的时间（分钟） */
   window: [number, number];
 }
-export interface Option { teacher: string; slots: EntryInput[]; missed: number; warnings: Conflict[]; pattern: { weekday: number; start: number }[] }
+export interface Option { teacher: string; slots: EntryInput[]; /** 固定的那天排不进去的日子 */
+  missed: number[]; warnings: Conflict[]; pattern: { weekday: number; start: number }[] }
 
 /** 机构里大家习惯的开课时间，真实课表里 13、15、10、18 点最多 */
 const USUAL = new Set([600, 780, 900, 1080, 1020]);
@@ -77,7 +78,7 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
     if (!pattern.length) return null;
     const slots: EntryInput[] = [];
     const warnings: Conflict[] = [];
-    let missed = 0;
+    const missed: number[] = [];
     for (const dates of weeks.values()) {
       for (const p of pattern) {
         const d = dates.find((x) => weekday(x) === p.weekday);
@@ -90,7 +91,7 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
           const c = test(d + s * MINUTE);
           return c && !c.some((x) => x.level === "stop" || x.reason === "block") && !slots.some((o) => overlaps(o, make(teacher, d + s * MINUTE)));
         });
-        if (hit === undefined) { missed++; continue; }
+        if (hit === undefined) { missed.push(d); continue; }
         slots.push(make(teacher, d + hit * MINUTE));
         warnings.push(...(test(d + hit * MINUTE) ?? []));
       }
@@ -102,7 +103,7 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
     const o = build(t, new Set());
     if (o) options.push(o);
   }
-  options.sort((a, b) => a.missed - b.missed || a.warnings.length - b.warnings.length || ask.teachers.indexOf(a.teacher) - ask.teachers.indexOf(b.teacher));
+  options.sort((a, b) => a.missed.length - b.missed.length || a.warnings.length - b.warnings.length || ask.teachers.indexOf(a.teacher) - ask.teachers.indexOf(b.teacher));
   // 只有一位老师时，换掉已给出的时段，再给一两种不同的排法
   const banned = new Set<string>();
   while (options.length && options.length < limit && ask.teachers.length < limit) {

@@ -1,5 +1,5 @@
 import { ArrowLeft, CalendarPlus, Check, ChevronLeft, ChevronRight, CircleDashed, MapPin, Video } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
 import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, untilText } from "@/domain/agenda";
 import type { Lesson, PlanLesson } from "@/domain/agenda";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
@@ -51,7 +51,21 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
   const list = useRef<HTMLDivElement>(null);
   const [sel, setSel] = useState(0);
   const jump = (d: number) => { setSel(d); list.current?.querySelector(`[data-day="${d}"]`)?.scrollIntoView({ behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto", block: "start" }); };
-  const touch = useRef(0);
+  const touch = useRef<[number, number]>([0, 0]);
+  const swipe = { onTouchStart: (e: React.TouchEvent) => { touch.current = [e.touches[0].clientX, e.touches[0].clientY]; }, onTouchEnd: (e: React.TouchEvent) => { const dx = e.changedTouches[0].clientX - touch.current[0], dy = e.changedTouches[0].clientY - touch.current[1]; if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 2) flip(dx < 0 ? 1 : -1); } };
+  // 周和月互换：选中的那一周原地不动，其余几周从它上下展开
+  const cal = useRef<HTMLDivElement>(null), tallness = useRef({ view, h: 0 });
+  useLayoutEffect(() => {
+    const el = cal.current!, h = el.offsetHeight, was = tallness.current;
+    tallness.current = { view, h };
+    if (was.view === view || !was.h || document.documentElement.dataset.motion !== "on") return;
+    const o = { duration: 280, easing: "cubic-bezier(.2,.8,.2,1)" };
+    el.animate([{ height: `${was.h}px`, overflow: "hidden" }, { height: `${h}px`, overflow: "hidden" }], o);
+    const grid = el.querySelector<HTMLElement>(".mc-d"), row = grid?.querySelector<HTMLElement>(`[data-d="${day}"]`);
+    if (view === "month" && grid && row) grid.animate([{ transform: `translateY(${-row.offsetTop + grid.offsetTop}px)` }, { transform: "none" }], o);
+  });
+  // 这天没课：直接说下一节是什么时候
+  const after = view === "month" && !days.length ? mine.filter((l) => !l.cancelled && l.startsAt >= Math.max(day, now)).sort((x, y) => x.startsAt - y.startsAt)[0] : undefined;
 
   return (
     <div className="me">
@@ -65,12 +79,12 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
       <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : `${dayLabel(week)}至${dayLabel(week + 6 * DAY)}`}{view === "month" && a.data && <span>{inMonth.length ? `${inMonth.length} 节` : waiting ? `${waiting.items.length} 节${plan!.status === "sent" ? "等你确认" : "等教务排进课表"}` : "没有课"}</span>}</h2>
         {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}
         <button className="icon" aria-label={view === "month" ? "上个月" : "上一周"} onClick={() => flip(-1)}><ChevronLeft size={20} /></button><button className="icon" aria-label={view === "month" ? "下个月" : "下一周"} onClick={() => flip(1)}><ChevronRight size={20} /></button></div>
-      <div className={`me-cal ${turn}`} key={view === "month" ? month : week} onTouchStart={(e) => { touch.current = e.touches[0].clientX; }} onTouchEnd={(e) => { const d = e.changedTouches[0].clientX - touch.current; if (Math.abs(d) > 60) flip(d < 0 ? 1 : -1); }}>
+      <div className={`me-cal ${turn}`} key={view === "month" ? month : week} ref={cal} {...swipe}>
         {view === "month" ? <MonthCal big plain month={month} now={now} value={day} marks={(d) => ({ dots: monthKey(d) === month ? perDay.get(d) ?? soft.get(d) ?? 0 : 0, soft: !perDay.get(d), label: perDay.get(d) ? `${perDay.get(d)} 个日程` : soft.get(d) ? "还没进课表的课" : "没有课" })} onPick={(d) => { if (monthKey(d) !== month) { if (far(monthKey(d))) return; setTurn(d > day ? "next" : "prev"); setMonth(monthKey(d)); } setDay(d); }} />
           : <div className="mc big week">{WEEKDAYS.map((w, i) => { const d = week + i * DAY, n = perDay.get(d) ?? soft.get(d) ?? 0, ask = !perDay.get(d) && !!n; return <button key={w} disabled={!n || d < from} className={`${d === dayStart(now) ? "today " : ""}${d === sel ? "sel" : ""}`} aria-current={d === sel ? "date" : undefined} onClick={() => jump(d)} aria-label={`${dayLabel(d)} ${n} 个${ask ? "还没进课表的课" : "日程"}`}><span>{w.slice(1)}</span><b>{Number(dateKey(d).slice(8))}</b><i className={ask ? "soft" : ""}>{Array.from({ length: Math.min(3, n) }, (_, k) => <u key={k} />)}</i></button>; })}</div>}
       </div>
-      <div className="agenda" key={`${view === "month" ? day : week}|${child}`} ref={list}>
-        {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{view === "month" ? `${dayLabel(day)}没有课` : week === weekStart(now) ? "这周剩下的几天没有课" : "这一周没有课"}</p>{view === "week" && week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => (
+      <div className="agenda" {...swipe} key={`${view === "month" ? day : week}|${child}`} ref={list}>
+        {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{view === "month" ? `${dayLabel(day)}没有课` : week === weekStart(now) ? "这周剩下的几天没有课" : "这一周没有课"}</p>{after && <button className="btn" onClick={() => setDay(dayStart(after.startsAt))}>下一节：{dayLabel(after.startsAt)} {WEEKDAYS[weekday(after.startsAt)]} {clock(after.startsAt)}</button>}{view === "week" && week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => (
           <section key={day} data-day={day}><h2>{dayWord(day, now) || WEEKDAYS[weekday(day)]}<span>{dayLabel(day)}{dayWord(day, now) && ` ${WEEKDAYS[weekday(day)]}`}</span></h2>
             {ls.map((l) => { if (l.ask) return <button key={l.id} className="ls ask-card" onClick={() => setReview(true)}><time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time><div><b>{l.title}</b><p>{l.teachers.join("、")}</p></div><em>{l.ask === "已确认" ? <Check size={13} strokeWidth={2.6} /> : <CircleDashed size={13} strokeWidth={2.4} />}{l.ask}</em></button>; const asked = reqs.data?.requests.find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); const isNext = l === next; return (
               <button key={l.id} className={`ls k-${l.kind}${isNext ? " next" : ""}${l.cancelled ? " off" : ""}${l.endsAt <= now ? " over" : ""}`} onClick={() => setOpen(l)}>

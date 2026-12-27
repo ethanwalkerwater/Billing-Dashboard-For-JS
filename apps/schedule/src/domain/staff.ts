@@ -149,10 +149,12 @@ export function gapFor(f: EntryForm): [number, number] {
 export function missingIn(f: EntryForm): string {
   const r = RULES[f.kind], bad = [...f.teachers, ...f.students].some((x) => f.times[x] && f.times[x][1] <= f.times[x][0]);
   if (f.endsAt <= f.startsAt || bad) return "结束要晚于开始";
-  if (r.picks === "subject" && !f.title.trim()) return "还没选科目";
+  const none: string[] = [];
   if (f.kind === "duo" && f.teachers.length !== 2) return "要选两位老师";
-  if (r.teachers !== "maybe" && !f.teachers.length) return "还没选老师";
-  if ((r.students === "many" || r.students === "one") && f.kind !== "evening" && !f.students.length) return "还没选学生";
+  if (r.teachers !== "maybe" && !f.teachers.length) none.push("老师");
+  if (r.picks === "subject" && !f.title.trim()) none.push("科目");
+  if ((r.students === "many" || r.students === "one") && f.kind !== "evening" && !f.students.length) none.push("学生");
+  if (none.length) return `还没选${none.join("、")}`;
   return f.teachers.length || f.students.length ? "" : f.kind === "evening" ? "还没选学生或值班老师" : "还没选人";
 }
 /** 单价没填的补上：学生看他上次同一科，值班看最近一次值班 */
@@ -253,4 +255,20 @@ export function moveSlots(e: Entry, all: Entry[], now: number, note: string, pic
   const own = picked.filter((t) => t > now && !findConflicts({ ...e, startsAt: t, endsAt: t + e.endsAt - e.startsAt }, rest).some((c) => c.level === "stop")).map((startsAt) => ({ startsAt, endsAt: startsAt + e.endsAt - e.startsAt }));
   const seen = new Set<number>(own.map((x) => dayStart(x.startsAt)));
   return own.concat(found.flatMap((o) => o.slots).filter((x) => { const d = dayStart(x.startsAt); return !seen.has(d) && !!seen.add(d); }).sort((a, b) => a.startsAt - b.startsAt).slice(0, 5).map(({ startsAt, endsAt }) => ({ startsAt, endsAt }))).slice(0, 6);
+}
+
+/** 名单里写了这位老师教什么，而这节课的科目不在里面 */
+export function unusual(e: EntryInput, teacher: string, people: Person[]): string {
+  const his = people.find((p) => p.id === teacher)?.subjects ?? [], want = familyOf(e.kind) === "lesson" && e.kind !== "evening" ? e.seats.flatMap((s) => s.types) : [];
+  return his.length && want.length && !want.some((t) => his.some((h) => t.includes(h) || h.includes(t))) ? `${teacher} 平时教${his.slice(0, 2).join("、")}，不教${want[0]}` : "";
+}
+
+/** 一个校区一晚的晚托：每段时间几个学生、哪段没有老师值班 */
+export function nightOf(kids: Entry[], duty: Entry[]): { counts: { from: number; to: number; n: number }[]; gaps: [number, number][]; total: number } {
+  const here = kids.filter((e) => !isCancelled(e)), size = (e: Entry) => e.seats.filter((s) => !s.cancel).flatMap((s) => s.students).length, cuts = [...new Set(here.flatMap((e) => [e.startsAt, e.endsAt]))].sort((a, b) => a - b);
+  const counts = cuts.slice(0, -1).map((from, i) => ({ from, to: cuts[i + 1], n: here.filter((e) => e.startsAt <= from && e.endsAt > from).reduce((n, e) => n + size(e), 0) })).filter((c) => c.n > 0);
+  const gaps: [number, number][] = [];
+  for (const c of counts) { let at = c.from; for (const t of [...duty].sort((a, b) => a.startsAt - b.startsAt)) { if (t.endsAt <= at || t.startsAt >= c.to) continue; if (t.startsAt > at) gaps.push([at, t.startsAt]); at = Math.max(at, t.endsAt); } if (at < c.to) gaps.push([at, c.to]); }
+  // 相邻的接成一段
+  return { counts, total: here.reduce((n, e) => n + size(e), 0), gaps: gaps.reduce<[number, number][]>((l, g) => { const p = l.at(-1); if (p && p[1] === g[0]) p[1] = g[1]; else l.push([...g]); return l; }, []) };
 }

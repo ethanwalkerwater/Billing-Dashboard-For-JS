@@ -7,6 +7,7 @@ import { cancellationTier } from "../../../course-feedback-tracker/src/cancellat
 import { patternsOf } from "../domain/plan";
 import { lastPrice, leaveWays, withCalendar } from "../domain/staff";
 import { freeTeachers, propose } from "../domain/solver";
+import type { Ask } from "../domain/solver";
 import { familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
 import type { Change, Entry, Person } from "../domain/types";
 
@@ -59,7 +60,8 @@ export async function assist(text: string, ctx: Ctx): Promise<Proposal> {
       const students = intent.students.length ? intent.students : people.filter((p) => p.role === "student" && p.active && patternsOf(p.id, recent, now).length).map((p) => p.id);
       return { ...base, heard: `按最近四周的规律，给${intent.students.length ? students.map(name).join("、") : `${students.length} 位学生`}起草 ${Number(month.slice(5))} 月课表`, draft: { students, month } };
     }
-    default: return { ...base, heard: "", ask: "没听懂要做什么。可以说清楚学生或老师、日期和时间，例如「给某某下个月每周二、四晚上排两小时数学」。" };
+    default: if (intent.teachers.length && /排|安排|加|约/.test(text)) return { ...base, heard: "", ask: `${gap(intent.teachers.map(name).join("、"))}的课排给哪位学生？例如「给某某排${name(intent.teachers[0])}的课」。` };
+      return { ...base, heard: "", ask: "没听懂要做什么。可以说清楚学生或老师、日期和时间，例如「给某某下个月每周二、四晚上排两小时数学」。" };
   }
 }
 
@@ -70,6 +72,12 @@ function strangerIn(text: string, people: Person[]): string {
 }
 /** 英文名和后面的汉字之间空一格 */
 const gap = (s: string) => (/\w$/.test(s) ? `${s} ` : s);
+/** 「12月24、29、31日，1月5日」；和固定时间不一样的那次把几点写出来 */
+function datesText(list: number[], usual: (d: number) => boolean = () => true): string {
+  const by = new Map<string, string[]>();
+  for (const t of list) { const m = `${Number(monthKey(t).slice(5))}月`; by.set(m, [...(by.get(m) ?? []), `${Number(dayLabel(t).replace(/^\d+月|日$/g, ""))}${usual(t) ? "" : `（${clock(t)}）`}`]); }
+  return [...by].map(([m, ds]) => `${m}${ds.join("、")}日`).join("，");
+}
 type Part = Omit<Proposal, "by">;
 const days = (ds: number[]) => ds.map((d) => WEEKDAYS[d]).join("、");
 
@@ -94,7 +102,14 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   const perWeek = single ? 1 : i.perWeek ?? Math.max(1, past.filter((p) => p.types.includes(subject)).length);
   const drafts = (await ctx.drafts?.(from - DAY, to + DAY)) ?? [], entries = [...(await ctx.load(from - DAY, to + DAY)), ...drafts];
   const waiting = drafts.filter((e) => e.startsAt >= from && e.startsAt < to && studentsOf(e).includes(student)).length;
-  const options = propose({ students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window }, entries, ctx.now);
+  const base: Ask = { students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window };
+  let options = propose(base, entries, ctx.now), near = "";
+  // 按说的排不开：先换一位教这科的老师，再放宽当天的时间，给最接近的
+  if (!options.length && !i.teachers.length) { options = propose({ ...base, teachers: [...load].sort((a, b) => b[1] - a[1]).map(([t]) => t).filter((t) => !teachers.includes(t) && ctx.people.some((p) => p.id === t && p.active)) }, entries, ctx.now); near = "换一位老师排得开"; }
+  if (!options.length) { options = propose({ ...base, window: [540, 1290] }, entries, ctx.now); near = "当天换个时间排得开"; }
+  // 说了周几：哪几天没排上要点名，不能只说「有几次」
+  const wanted: number[] = [];
+  if (!single && i.weekdays.length && perWeek === i.weekdays.length) for (let d = dayStart(from); d < to; d += DAY) if (i.weekdays.includes(weekday(d))) wanted.push(d);
   // 已经固定在上的先说出来，免得加完才发现一周三节
   const had = new Map<string, number>();
   if (!single) for (const e of [...entries].sort((x, y) => weekday(x.startsAt) - weekday(y.startsAt) || minuteOfDay(x.startsAt) - minuteOfDay(y.startsAt))) if (e.startsAt >= from && e.startsAt < to && familyOf(e.kind) === "lesson" && !isCancelled(e) && studentsOf(e).includes(student)) { const k = `${WEEKDAYS[weekday(e.startsAt)]} ${clock(e.startsAt)} ${e.title}`; had.set(k, (had.get(k) ?? 0) + 1); }
@@ -103,11 +118,11 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
   const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
   return {
-    heard, ...(months.size === 1 && month > monthKey(ctx.now) ? { plan: { students: i.students, month } } : {}),
+    heard, ...(near ? { ask: `按说的时间和老师排不开，${near}：` } : {}), ...(months.size === 1 && month > monthKey(ctx.now) ? { plan: { students: i.students, month } } : {}),
     groups: [{
       title: "", options: options.map((o) => ({
         title: `${name(o.teacher)}，${o.pattern.map((p) => `${single ? dayLabel(o.slots[0].startsAt) : WEEKDAYS[p.weekday]} ${fromMinutes(p.start)}`).join("、")}`,
-        detail: `${o.slots.length} 节${o.missed ? `，有 ${o.missed} 次没排上` : ""}`,
+        detail: ((lost) => `${o.slots.length} 节：${datesText(o.slots.map((s) => s.startsAt), (t) => o.pattern.some((p) => p.weekday === weekday(t) && p.start === minuteOfDay(t)))}${lost.length ? `\n${datesText(lost)}排不进去` : ""}`)(wanted.length ? wanted.filter((d) => d >= dayStart(ctx.now) && !o.slots.some((s) => dayStart(s.startsAt) === d)) : o.missed),
         changes: o.slots.map((entry) => ({ op: "create", entry: withCalendar({ ...entry, seats: entry.seats.map((s) => ({ ...s, price: lastPrice(recent, s.students[0], subject, ctx.now) })) }, ctx.people) })), warnings: o.warnings,
       })),
     }],

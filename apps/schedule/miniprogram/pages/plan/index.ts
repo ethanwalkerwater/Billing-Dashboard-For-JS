@@ -1,5 +1,5 @@
 import { groupPlan } from "../../../src/domain/agenda";
-import { changedFrom, checkPlan, inTable, stillAsked } from "../../../src/domain/plan";
+import { changedFrom, checkPlan, inTable, spreadPlan, stillAsked } from "../../../src/domain/plan";
 import type { Conflict } from "../../../src/domain/conflict";
 import { conflictText } from "../../../src/domain/staff";
 import { DAY, WEEKDAYS, at, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, weekday } from "../../../src/domain/time";
@@ -37,7 +37,7 @@ Page({
     });
     if (this.data.cur) this.show(this.data.cur.id);
   },
-  show(id: string) { const x = (this.items as PlanItem[]).find((i) => i.id === id); this.setData({ cur: x ? { id, title: x.title, teachers: x.teachers.map((t) => this.nameOf(t)).join("、"), place: x.place, placeAt: Math.max(0, (PLACES as readonly string[]).indexOf(x.place)), note: x.reply && !x.reply.ok ? x.reply.note : "", day: dateKey(x.startsAt), dayText: `${dayLabel(x.startsAt)} ${WEEKDAYS[weekday(x.startsAt)]}`, a: clock(x.startsAt), b: clock(x.endsAt), bad: (this.hits.get(id) ?? []).slice(0, 2).map((c: Conflict) => conflictText(c, (y: string) => this.nameOf(y))) } : null }); },
+  show(id: string) { const x = (this.items as PlanItem[]).find((i) => i.id === id); this.setData({ cur: x ? { id, more: spreadPlan(this.items, this.plan.items, x).length, title: x.title, teachers: x.teachers.map((t) => this.nameOf(t)).join("、"), place: x.place, placeAt: Math.max(0, (PLACES as readonly string[]).indexOf(x.place)), note: x.reply && !x.reply.ok ? x.reply.note : "", day: dateKey(x.startsAt), dayText: `${dayLabel(x.startsAt)} ${WEEKDAYS[weekday(x.startsAt)]}`, a: clock(x.startsAt), b: clock(x.endsAt), bad: (this.hits.get(id) ?? []).slice(0, 2).map((c: Conflict) => conflictText(c, (y: string) => this.nameOf(y))) } : null }); },
   edit(e: any) { if (this.plan.status === "published") return; tap(); this.show(e.currentTarget.dataset.id); },
   shut() { this.setData({ cur: null }); },
   move(p: (x: PlanItem) => Partial<PlanItem>) { const id = this.data.cur.id; this.items = (this.items as PlanItem[]).map((x) => (x.id === id ? { ...x, ...p(x) } : x)).sort((a, b) => a.startsAt - b.startsAt); this.draw(); },
@@ -53,6 +53,8 @@ Page({
     tap(); this.items = [...(this.items as PlanItem[]), { ...base, id, startsAt: s, endsAt: s + base.endsAt - base.startsAt, reply: null, entryId: null }].sort((a, b) => a.startsAt - b.startsAt);
     this.draw(); this.show(id);
   },
+  /** 同一条安排后面几周照着改 */
+  spread() { const x = (this.items as PlanItem[]).find((i) => i.id === this.data.cur.id)!, next = new Map(spreadPlan(this.items, this.plan.items, x).map((i) => [i.id, i])); tap("medium"); this.items = (this.items as PlanItem[]).map((i) => next.get(i.id) ?? i).sort((a, b) => a.startsAt - b.startsAt); this.setData({ cur: null }); this.draw(); this.say(`后面 ${next.size} 周也改好了`); },
   cut() { const id = this.data.cur.id; this.items = (this.items as PlanItem[]).filter((x) => x.id !== id); this.setData({ cur: null }); this.draw(); },
   note(e: any) { this.setData({ note: e.detail.value }); },
   async act(fn: () => Promise<{ plan?: Plan }>, text: string, away = false) {

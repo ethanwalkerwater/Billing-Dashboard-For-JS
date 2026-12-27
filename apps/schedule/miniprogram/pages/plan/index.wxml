@@ -4,8 +4,8 @@
     <view wx:if="{{message}}" class="said">{{message}}</view>
     <view wx:if="{{told}}" class="quiet">家长上次说：{{told}}</view>
     <view wx:for="{{groups}}" wx:key="key" class="gp"><view class="gh"><view class="b">{{item.when}}</view><view class="quiet">{{item.sub}}</view></view>
+      <view wx:for="{{item.notes}}" wx:key="*this" wx:for-item="t" class="nt">{{t}}</view>
       <view class="dates"><view wx:for="{{item.items}}" wx:key="id" wx:for-item="x" class="date {{x.cls}}" data-id="{{x.id}}" bindtap="edit" hover-class="down" aria-role="button"><view wx:if="{{x.stop}}" class="i s i-triangle-alert"></view>{{x.t}}{{x.fixed ? ' 已改' : ''}}</view><view wx:if="{{!published}}" class="date add" data-key="{{item.key}}" bindtap="more" hover-class="down" aria-role="button"><view class="i s i-plus"></view>加一节</view></view>
-      <view wx:for="{{item.notes}}" wx:key="*this" class="nt">{{item}}</view>
     </view>
     <view wx:if="{{already}}" class="gp"><view class="gh"><view class="b">{{already}}</view><view wx:for="{{alreadyOn}}" wx:key="*this" class="quiet">{{item}}</view></view></view>
     <view wx:if="{{why}}" class="why">{{why}}</view>
@@ -25,6 +25,7 @@
       <view class="row" bindtap="teacher" aria-role="button"><text class="lb">老师</text><text class="grow b">{{cur.teachers}}</text><view class="i s i-chevron-right"></view></view>
       <picker range="{{places}}" value="{{cur.placeAt}}" bindchange="place"><view class="row"><text class="lb">地点</text><text class="grow b">{{cur.place}}</text><view class="i s i-chevron-right"></view></view></picker>
       <view wx:for="{{cur.bad}}" wx:key="*this" class="why gap">{{item}}</view>
+      <button wx:if="{{cur.more}}" class="btn full more" hover-class="down" bindtap="spread">后面 {{cur.more}} 周也这样改</button>
       <view class="del" bindtap="cut" aria-role="button">去掉这节</view>
     </block>
     <view slot="foot"><button class="btn primary full" hover-class="down" bindtap="shut">好了</button></view>

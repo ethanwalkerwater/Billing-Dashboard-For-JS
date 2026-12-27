@@ -72,10 +72,10 @@
         <view wx:if="{{ans.heard}}" class="heard">{{ans.heard}}</view><view wx:if="{{ans.ask}}">{{ans.ask}}</view>
         <view wx:for="{{ans.groups}}" wx:key="i" wx:for-item="g" class="grp">
           <view wx:if="{{g.title}}" class="gt">{{g.title}}</view>
-          <view wx:if="{{g.done}}" class="okay"><view class="i i-check"></view>{{g.options[g.pick].title}}，已写进课表</view>
+          <view wx:if="{{g.done}}" class="okay"><view class="i i-check"></view>{{g.options[g.pick].title}}，已排好</view>
           <block wx:else><view wx:if="{{!g.options.length}}" class="quiet">没有合适的时间</view><view wx:for="{{g.options}}" wx:key="k" wx:for-item="o" class="opt {{g.pick === o.k ? 'on' : ''}}" hover-class="down" data-g="{{g.i}}" data-k="{{o.k}}" bindtap="choose" aria-role="radio" aria-checked="{{g.pick === o.k}}"><view class="b">{{o.title}}</view><view wx:if="{{o.detail}}" class="quiet">{{o.detail}}</view><view wx:if="{{o.warn}}" class="wn"><view class="i s i-triangle-alert"></view>{{o.warn}}</view></view></block>
         </view>
-        <button wx:if="{{ans.left}}" class="btn primary full" hover-class="down" disabled="{{busy || (phase < 3 && !ans.into)}}" bindtap="doit">{{busy ? '正在写入' : ans.into ? '放进 ' + ans.into + ' 月草稿' : phase < 3 ? '现在只能看方案' : ans.left > 1 ? '按选好的改这 ' + ans.left + ' 个' : '就这样排'}}</button>
+        <button wx:if="{{ans.left}}" class="btn primary full" hover-class="down" disabled="{{busy || (phase < 3 && !ans.into)}}" bindtap="doit">{{busy ? '正在写入' : ans.into ? '放进 ' + ans.into + ' 月草稿' : phase < 3 ? '现在只能看方案' : ans.ahead ? '排上，其中 ' + ans.ahead + ' 节放草稿' : ans.left > 1 ? '按选好的改这 ' + ans.left + ' 个' : '就这样排'}}</button>
         <button wx:if="{{ans.draft}}" class="btn primary full" hover-class="down" disabled="{{busy}}" bindtap="draftAi">{{busy ? '正在起草' : '开始起草'}}</button>
         <view wx:for="{{ans.rows}}" wx:key="a" class="fr"><view class="grow"><view class="b">{{item.a}}</view><view class="quiet">{{item.b}}</view></view><button wx:if="{{item.t}}" class="btn sm" hover-class="down" data-t="{{item.t}}" data-from="{{item.from}}" data-to="{{item.to}}" bindtap="book">排课</button></view>
       </view>

@@ -1,7 +1,7 @@
 import { ArrowUp, Check, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { fromMinutes, dayLabel, WEEKDAYS, weekday } from "@/domain/time";
-import { itemsOf } from "@/domain/plan";
+import { itemsOf, splitAhead } from "@/domain/plan";
 import type { Entry } from "@/domain/types";
 import type { Proposal, ProposalOption } from "@/server/assistant";
 import { call, invalidate } from "../client";
@@ -13,7 +13,7 @@ const ghostsOf = (o?: ProposalOption): Entry[] => (o?.changes ?? []).flatMap((c,
 
 /** 说一句话，AI 给方案；方案先以虚线落在课表上，点了才真的改 */
 export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 打开「下月草稿」这一层 */ onDrafts: () => void; onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: (month: string) => void; demo: boolean }) {
-  const { apply, name, me, create } = useStaff();
+  const { apply, name, me, create, now } = useStaff();
   const toast = useToast();
   const [text, setText] = useState("");
   const [said, setSaid] = useState("");
@@ -43,9 +43,21 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
   const go = async (which: number[]) => {
     const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
     setBusy(true);
-    // 以后月份的课先进草稿，家长确认了才进课表
-    if (p!.plan) { try { const { plans } = await call<{ plans: { id: string; rev: number }[] }>("POST", "/plans/add", { month: p!.plan.month, items: list.flatMap((c) => (c.op === "create" ? itemsOf(c.entry) : [])) }); invalidate("/plans"); toast({ text: `${list.length} 节放进了 ${Number(p!.plan.month.slice(5))} 月草稿`, action: { label: "撤回", run: () => void Promise.all(plans.map((x) => call("POST", "/plans/unadd", { id: x.id, rev: x.rev }))).then(() => { invalidate("/plans"); toast({ text: "已从草稿里拿掉" }); }, (e: Error) => { invalidate("/plans"); toast({ text: e.message, bad: true }); }) } }); goPlans(p!.plan.month); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
-    if (await apply({ changes: list, via: "ai", done: `已改 ${list.length} 个日程` })) { const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d); }
+    // 以后月份的课先进草稿，家长确认了才进课表；写课表没成功就把草稿也退掉，不留一半
+    const { soon, months, later } = p!.plan ? { soon: [], months: [{ month: p!.plan.month, items: list.flatMap((c) => (c.op === "create" ? itemsOf(c.entry) : [])) }], later: list.length } : splitAhead(list, now);
+    const added: { id: string; rev: number }[] = [];
+    const takeOut = async () => { for (const x of added) await call("POST", "/plans/unadd", { id: x.id, rev: x.rev }); invalidate("/plans"); };
+    try {
+      for (const x of months) added.push(...(await call<{ plans: typeof added }>("POST", "/plans/add", x)).plans);
+      if (later) invalidate("/plans");
+      if (!soon.length) {
+        toast({ text: months.length > 1 ? `${later} 节放进了草稿` : `${later} 节放进了 ${Number(months[0].month.slice(5))} 月草稿`, action: { label: "撤回", run: () => void takeOut().then(() => toast({ text: "已从草稿里拿掉" }), (e: Error) => { invalidate("/plans"); toast({ text: e.message, bad: true }); }) } });
+        goPlans(months[0].month);
+      } else if (await apply({ changes: soon, via: "ai", done: later ? `${soon.length} 节进了课表，${later} 节放进草稿` : `已改 ${list.length} 个日程`, undo: later ? takeOut : undefined })) {
+        if (later) onDrafts();
+        const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d);
+      } else await takeOut();
+    } catch (e) { setErr((e as Error).message); await takeOut().catch(() => undefined); }
     setBusy(false);
   };
   const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
@@ -64,9 +76,9 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
           {p.ask && <p>{p.ask}</p>}
           {p.groups.map((g, i) => <div className={`group${done.has(i) ? " done" : ""}`} key={i}>
             {g.title && <h3>{g.title}</h3>}
-            {done.has(i) ? <p className="ok"><Check size={16} />已写进课表</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
+            {done.has(i) ? <p className="ok"><Check size={16} />已排好</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
               <div role="radiogroup" aria-label={g.title || "方案"}>{g.options.map((o, k) => <button key={k} role="radio" aria-checked={pick[i] === k} className="option" onClick={() => choose(i, k)}><b>{o.title}</b>{o.detail && <span>{o.detail}</span>}{o.warnings.length > 0 && <span className="warnline"><ConflictMark label="请留意" />{conflictText(o.warnings[0], name)}{o.warnings.length > 1 && `，还有 ${o.warnings.length - 1} 处`}</span>}</button>)}</div>
-              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : "就这样排"}</button></>}
+              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : ((n) => (n ? `排上，其中 ${n} 节放草稿` : "就这样排"))(splitAhead(g.options[pick[i]]?.changes ?? [], now).later)}</button></>}
           </div>)}
           {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
           {p.draft && <button className="btn primary sm" disabled={busy} onClick={plan}>{busy ? "正在起草" : "开始起草"}</button>}

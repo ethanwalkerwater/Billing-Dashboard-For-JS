@@ -3,3 +3,4 @@
 .note { height: 46px; margin-top: 16px; padding: 0 14px; border-radius: 14px; background: var(--fill); } .list .why { margin-top: 14px; } .del { padding: 24px 0 4px; text-align: center; color: var(--act); font-size: 15px; } .foot { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; flex: none; padding: 12px 20px 0; border-top: 1px solid var(--line); }
 .row { display: flex; align-items: center; min-height: 52px; border-bottom: 1px solid var(--line); } .lb { width: 56px; color: var(--muted); } .tm { padding: 6px 14px; border-radius: 10px; background: var(--fill); font-weight: 500; } .to { margin: 0 10px; color: var(--muted); } .gap { margin-top: 12px; }
 .date.fixed { border: 1.5px solid var(--brand); background: var(--tint); }
+.nt { justify-self: start; display: inline-block; margin: 0 0 10px; padding: 8px 13px; border-radius: 5px 14px 14px; background: var(--sun); color: var(--sun-ink); font-size: 15px; } .btn.full.more { margin-top: 16px; }

@@ -2,7 +2,7 @@ import { ArrowLeft, Check, CircleAlert, CircleDashed, Clock, MoveRight, Plus, Se
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { matches } from "@/domain/pinyin";
-import { changedFrom, checkPlan, inTable, itemSlot, planEntries, skippedText, stillAsked } from "@/domain/plan";
+import { changedFrom, checkPlan, inTable, itemSlot, planEntries, skippedText, spreadPlan, stillAsked } from "@/domain/plan";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { PLACES, byPlan, planLabel, planState } from "@/domain/types";
 import type { PlanItem } from "@/domain/types";
@@ -231,9 +231,10 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { 
           <div className="row"><span className="lb">地点</span><div className="ct"><div className="tiles" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === x.place} onClick={() => patch(x.id, { place: p })}>{p}</button>)}</div></div></div>
           {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}
           {cs.some((c) => c.level === "stop") && ((free) => free.length > 0 && <div className="row"><span className="lb">当天能排</span><div className="ct chips">{free.map((t) => <button type="button" key={t} onClick={() => patch(x.id, { startsAt: t, endsAt: t + len })}>{clock(t)}</button>)}</div></div>)(freeStarts({ title: x.title, ...itemSlot(x, plan.studentId) }, [...(live.entries ?? []), ...planEntries({ ...plan, items: items.filter((i) => i.id !== x.id) })], now))}</div>;
+        const more = spreadPlan(items, plan.items, x), spread = more.length > 0 && <button className="btn sm" onClick={() => { const old = new Map(items.map((i) => [i.id, i])), next = new Map(more.map((i) => [i.id, i])); setItems(items.map((i) => next.get(i.id) ?? i).sort((p, q) => p.startsAt - q.startsAt)); shut(); undoable(`后面 ${more.length} 周也改好了`, (l) => l.map((i) => (next.has(i.id) ? old.get(i.id)! : i))); }}>后面 {more.length} 周也这样改</button>;
         const cut = <button className="btn sm" onClick={() => { setItems(items.filter((i) => i.id !== x.id)); shut(); undoable(`去掉了${dayLabel(x.startsAt)} ${x.title}`, (l) => [...l, x]); }}><Trash2 size={14} />去掉这节</button>;
-        return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} dirty={JSON.stringify(items) !== before.current.seen} onClose={() => { setItems(before.current.base); shut(); }} footer={<>{cut}<div className="grow" /><button className="btn primary" onClick={shut}>好了</button></>}>{fields}</Sheet>
-          : anchor && <Pop key={x.id} at={anchor} side="beside" className="peek wide" label="改这一节" onClose={shut}><header className={`k-${x.kind}`}><i className="tile"><Glyph kind={x.kind} size={17} /></i><div><h2>{x.title || "新的一节"}</h2><p>{dayLabel(x.startsAt)} {WEEKDAYS[weekday(x.startsAt)]} {span(x.startsAt, x.endsAt)}</p></div></header>{fields}<footer>{cut}<div className="grow" /><button className="btn sm primary" onClick={shut}>好了</button></footer></Pop>; })}
+        return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} dirty={JSON.stringify(items) !== before.current.seen} onClose={() => { setItems(before.current.base); shut(); }} footer={<>{cut}<div className="grow" />{spread}<button className="btn primary" onClick={shut}>好了</button></>}>{fields}</Sheet>
+          : anchor && <Pop key={x.id} at={anchor} side="beside" className="peek wide" label="改这一节" onClose={shut}><header className={`k-${x.kind}`}><i className="tile"><Glyph kind={x.kind} size={17} /></i><div><h2>{x.title || "新的一节"}</h2><p>{dayLabel(x.startsAt)} {WEEKDAYS[weekday(x.startsAt)]} {span(x.startsAt, x.endsAt)}</p></div></header>{fields}<footer>{cut}<div className="grow" />{spread}<button className="btn sm primary" onClick={shut}>好了</button></footer></Pop>; })}
     </div>
   );
 }

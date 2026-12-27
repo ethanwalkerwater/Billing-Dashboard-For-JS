@@ -3,3 +3,6 @@
 .wd { display: flex; gap: 3px; height: 5px; margin-top: 1px; } .wd view { width: 5px; height: 5px; border-radius: 50%; background: var(--brand); }
 .none .wg { color: #85858f; font-weight: 400; } .now .wg { color: var(--brand); font-weight: 700; } .sel .wg { background: var(--brand); color: #fff; font-weight: 600; }
 .wd.wait view { background: none; box-shadow: inset 0 0 0 1.5px var(--brand); }
+.wc { height: 13px; font-size: 10px; line-height: 12px; color: var(--muted); } .sel .wc { color: var(--brand); font-weight: 600; }
+.wg { position: relative; } .bang { position: absolute; top: -2px; right: -7px; width: 15px; height: 15px; border-radius: 50%; background: var(--act); color: #fff; font-size: 11px; font-weight: 700; line-height: 15px; text-align: center; box-shadow: 0 0 0 1.5px #fff; }
+.weeks.pick { height: 78px; }

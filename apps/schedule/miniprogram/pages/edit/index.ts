@@ -18,7 +18,7 @@ const lengthOf = (m: number) => (m < 60 ? `${m} 分钟` : m % 60 ? `${Math.floor
 
 /** 新建和修改共用；每一类出现哪些栏，规则和网页同一份（domain/staff 的 RULES） */
 Page({
-  data: { allNotes: false, soft: [], moreBad: 0, other: [], ends: [], bar: { safe: 0 }, still: "", isNew: true, locked: false, past: false, busy: false, sure: false, f: {}, rule: {}, fam: "lesson", famAt: 0, families: FAMS.map((id) => ({ id, t: FAMILIES[id] })), kinds: [], teachers: "", students: "", kids: [], staff: [], classes: [], gaps: "", day: "", dayText: "", a: "", b: "", len: "", whole: false, places: PLACES, tiers: TIERS.map((t) => TIER_TEXT[t]), comes: ["会来", "不来"], duty: ["值班", "不来"], bad: [], stop: false, clear: 0, missing: "", save: "保存",
+  data: { into: "", noDuty: false, allNotes: false, soft: [], moreBad: 0, other: [], ends: [], bar: { safe: 0 }, still: "", isNew: true, locked: false, past: false, busy: false, sure: false, f: {}, rule: {}, fam: "lesson", famAt: 0, families: FAMS.map((id) => ({ id, t: FAMILIES[id] })), kinds: [], teachers: "", students: "", kids: [], staff: [], classes: [], gaps: "", day: "", dayText: "", a: "", b: "", len: "", whole: false, places: PLACES, tiers: TIERS.map((t) => TIER_TEXT[t]), comes: ["会来", "不来"], duty: ["值班", "不来"], bad: [], stop: false, clear: 0, missing: "", save: "保存",
     naming: false, q: "", names: [], fresh: "", repeating: false, every: EVERY, rep: {}, repText: "不重复", repSum: "", days: WEEKDAYS.map((w, i) => ({ i, t: w.slice(1) })), byText: [], calHead: "", cal: [], calMonth: "", untilText: "", unit: "周", times: 1, draft: true, draftText: "", later: 0, laterText: "", follow: false },
   async onLoad() {
     const { entry, night, like, seed = {} } = app().hand ?? {}, t = now();
@@ -64,7 +64,7 @@ Page({
       kids: (rule.price || rule.students !== "one") ? f.students.map((s) => row(s, false)) : [], staff: f.kind === "evening" ? f.teachers.map((x) => row(x, true)) : [], gaps: gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，"),
       classes: f.kind === "group" && !this.entry && !f.students.length ? classesOf(pool, f.teachers, t).slice(0, 4).map((c) => ({ id: c.id, t: c.title, s: `${teachersOf(c).join("、")}，${studentsOf(c).length} 人` })) : [],
       day: dateKey(day), dayText: `${dayLabel(day)} ${WEEKDAYS[weekday(day)]}`, a: fromMinutes(a), b: fromMinutes(b), len: b > a && !whole ? lengthOf(b - a) : "", whole,
-      badHead: !hard.length ? "请留意" : this.badDays.length && dates.length > 1 ? `${this.badDays.slice(0, 3).map(dayLabel).join("、")}${this.badDays.length > 3 ? `等 ${this.badDays.length} 天` : ""}撞课` : "撞课，不能保存", bad: hard.length && dates.length > 1 && !this.data.allNotes ? [] : shown, notes: notes.length, soft: softShown, moreBad: notes.length - shown.length - softShown.length, other: other.map((x) => ({ m: minuteOfDay(x), t: clock(x) })), stop: this.badDays.length > 0, clear: this.badDays.length && this.badDays.length < dates.length ? this.badDays.length : 0,
+      badHead: !hard.length ? "请留意" : this.badDays.length && dates.length > 1 ? `${this.badDays.slice(0, 3).map(dayLabel).join("、")}${this.badDays.length > 3 ? `等 ${this.badDays.length} 天` : ""}撞课` : "撞课，不能保存", bad: hard.length && dates.length > 1 && !this.data.allNotes ? [] : shown, notes: notes.length, soft: softShown, moreBad: notes.length - shown.length - softShown.length, other: other.map((x) => ({ m: minuteOfDay(x), t: clock(x) })), noDuty: f.kind === "evening" && !hard.length && notes.some((x: string) => x.includes("没有老师值班")), stop: this.badDays.length > 0, clear: this.badDays.length && this.badDays.length < dates.length ? this.badDays.length : 0,
       missing: missing || (tooMany ? `一次最多 ${MAX_TIMES} 处，请分两次排` : ""), save: !this.entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存", times: dates.length,
       draftText: !this.entry && ahead.length && draftable(f.kind) && app().me.phase < 4 ? `${[...new Set(ahead.map((d) => Number(monthKey(d).slice(5))))].join("、")} 月的先放草稿` : "",
       later: later.length, laterText: later.length ? `${WEEKDAYS[weekday(this.entry.startsAt)]} ${span(this.entry.startsAt, this.entry.endsAt)}，到${dayLabel(later[later.length - 1].startsAt)}` : "",
@@ -112,6 +112,7 @@ Page({
     if (start) this.set({ startsAt: s, endsAt: Math.min(s + f.endsAt - f.startsAt, day + 1425 * MINUTE) }); else this.set({ endsAt: s });
   },
   free(e: any) { const f = this.f as EntryForm, s = dayStart(f.startsAt) + e.currentTarget.dataset.m * MINUTE; tap(); this.set({ startsAt: s, endsAt: s + f.endsAt - f.startsAt }); },
+  goDuty() { this.setData({ into: "" }); this.setData({ into: "duty" }); },
   allNotes() { this.setData({ allNotes: true }); this.draw(); },
   monthEnd(e: any) { tap(); this.turn({ until: e.currentTarget.dataset.d }); },
   allDay() { tap(); const day = dayStart(this.f.startsAt); this.set(this.data.whole ? { startsAt: day + 9 * HOUR, endsAt: day + 11 * HOUR } : { startsAt: day, endsAt: day + 23.5 * HOUR }); },

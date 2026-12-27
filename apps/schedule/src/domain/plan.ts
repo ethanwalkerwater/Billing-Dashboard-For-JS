@@ -1,4 +1,4 @@
-import { DAY, addMonths, dayStart, minuteOfDay, monthRange, weekday, MINUTE } from "./time";
+import { DAY, addMonths, dayStart, minuteOfDay, monthKey, monthRange, weekday, MINUTE } from "./time";
 import { findConflicts } from "./conflict";
 import type { Conflict } from "./conflict";
 import { makeSeats } from "./feishu";
@@ -27,6 +27,22 @@ export function patternsOf(studentId: string, entries: Entry[], before: number):
 export function inTable(plan: Pick<Plan, "studentId" | "items">, entries: Entry[]): Entry[] {
   const mine = new Set(plan.items.map((x) => x.entryId));
   return entries.filter((e) => !mine.has(e.id) && familyOf(e.kind) === "lesson" && e.seats.some((s) => !s.cancel && s.students.includes(plan.studentId))).sort((a, b) => a.startsAt - b.startsAt);
+}
+
+/** AI 排的课里，以后月份的几节先进草稿，这个月的直接进课表 */
+export function splitAhead(changes: Change[], now: number): { soon: Change[]; months: { month: string; items: PlanItem[] }[]; later: number } {
+  const later = changes.flatMap((c) => (c.op === "create" && monthKey(c.entry.startsAt) > monthKey(now) ? [c.entry] : []));
+  return { later: later.length, soon: changes.filter((c) => c.op !== "create" || !later.includes(c.entry)), months: [...new Set(later.map((e) => monthKey(e.startsAt)))].map((month) => ({ month, items: later.filter((e) => monthKey(e.startsAt) === month).flatMap(itemsOf) })) };
+}
+
+/** 改了一节之后，同一条固定安排里后面几周还没动过的，照着一起改；挪出这个月的不算 */
+export function spreadPlan(items: PlanItem[], saved: PlanItem[], x: PlanItem): PlanItem[] {
+  const was = saved.find((i) => i.id === x.id);
+  if (!was) return [];
+  const same = (i: PlanItem) => i.id !== x.id && i.startsAt > was.startsAt && weekday(i.startsAt) === weekday(was.startsAt) && minuteOfDay(i.startsAt) === minuteOfDay(was.startsAt) && i.endsAt - i.startsAt === was.endsAt - was.startsAt && i.title === was.title && i.place === was.place && i.teachers.join() === was.teachers.join();
+  const moved = x.startsAt - was.startsAt, length = x.endsAt - x.startsAt, [from, to] = monthRange(monthKey(was.startsAt));
+  if (!moved && length === was.endsAt - was.startsAt && x.title === was.title && x.place === was.place && x.teachers.join() === was.teachers.join()) return [];
+  return items.filter(same).map((i) => ({ ...i, startsAt: i.startsAt + moved, endsAt: i.startsAt + moved + length, title: x.title, types: x.types, place: x.place, teachers: x.teachers })).filter((i) => i.startsAt >= from && i.startsAt < to);
 }
 
 /** 起草完说清楚没起草的是哪一种：已经排好的不用再管，没规律的要手动加 */

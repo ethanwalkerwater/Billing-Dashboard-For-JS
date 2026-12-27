@@ -58,7 +58,7 @@ Page({
     const after = whole && days && !days.length ? mine.filter((l) => !l.cancelled && l.startsAt >= Math.max(day, t)).sort((a, b) => a.startsAt - b.startsAt)[0] : undefined;
     const n = mine.filter((l) => !l.cancelled && monthKey(l.startsAt) === month).length;
     this.setData({ days, ...(whole ? { mdays: monthStrip(t, mine, day, wait) } : { weeks: strip(t, mine, this.data.sel || null, this.wait = wait) }), now: whole ? mi === THIS_MONTH && day === dayStart(t) : index === THIS_WEEK, then: after ? { d: dayStart(after.startsAt), t: `下一节：${dayLabel(after.startsAt)} ${WEEKDAYS[weekday(after.startsAt)]} ${clock(after.startsAt)}` } : null, none: whole ? `${dayLabel(day)}没有课` : index === THIS_WEEK ? "这周剩下的几天没有课" : "这一周没有课",
-      head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) || Math.abs(mi - THIS_MONTH) < 2 ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : `${dayLabel(weekAt(index, t))}至${dayLabel(weekAt(index, t) + 6 * DAY)}`, sum: whole && app().cache[month] ? (n ? `${n} 节` : wait.length ? `${wait.length} 节${plan!.status === "sent" ? "待确认" : "等教务排进课表"}` : "没有课") : "", plan, listKey: `${whole ? day : index}|${child}|${days ? 1 : 0}` });
+      head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) || Math.abs(mi - THIS_MONTH) < 2 ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : ((a, b) => `${a}–${a.split("月")[0] === b.split("月")[0] ? b.split("月")[1] : b}`)(dayLabel(weekAt(index, t)), dayLabel(weekAt(index, t) + 6 * DAY)), sum: whole && app().cache[month] ? (n ? `${n} 节` : wait.length ? `${wait.length} 节${plan!.status === "sent" ? "待确认" : "等教务排进课表"}` : "没有课") : "", plan, listKey: `${whole ? day : index}|${child}|${days ? 1 : 0}` });
   },
   asked(l: Lesson): ChangeRequest | undefined { return (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); },
 
@@ -75,6 +75,7 @@ Page({
   },
   page(e: any) { const mi = e.detail, t = now(), m = monthAt(mi, t); this.setData({ mi, day: m === monthKey(t) ? dayStart(t) : monthRange(m)[0] }); this.draw(); void this.load(); },
   date(e: any) { const d = e.detail, t = now(), i = [0, 1, 2, 3, 4, 5, 6].findIndex((k) => monthAt(k, t) === monthKey(d)); if (i < 0) return; tap(); this.setData({ day: d, mi: i }); this.draw(); if (!app().cache[monthKey(d)]) void this.load(); },
+  flip(e: any) { const n = Number(e.currentTarget.dataset.n), whole = this.data.view === "month", at = (whole ? this.data.mi : this.data.index) + n; if (at < 0 || at > (whole ? 6 : 13)) return; tap(); if (whole) this.page({ detail: at }); else this.turn({ detail: at }); },
   goNext() { this.date({ detail: this.data.then.d }); },
   jump(e: any) { tap(); this.setData({ into: "", sel: e.detail, weeks: strip(now(), this.lessons, e.detail, this.wait) }); this.setData({ into: `d${e.detail}` }); },
   kid(e: any) { tap(); this.setData({ child: e.currentTarget.dataset.id, into: "" }); this.draw(); },
