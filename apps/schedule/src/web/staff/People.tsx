@@ -4,6 +4,7 @@ import type { Person } from "@/domain/types";
 import { call, invalidate, useGet } from "../client";
 import type { AccountRow, PeopleData } from "../client";
 import { Segmented, Sheet, Skeleton, SureButton, useToast } from "../ui";
+import { Bar } from "./Bar";
 import { useStaff } from "./model";
 
 /** 名单和谁能看：给家长、老师发邀请码 */
@@ -18,7 +19,7 @@ export function People({ show }: { show: (id: string) => void }) {
   const list = data.people.filter((p) => p.role === role && p.active && (!k || `${p.name}${p.code ?? ""}`.toLowerCase().includes(k)));
   return (
     <section className="people">
-      <div className="bar"><h1>人员</h1><Segmented label="身份" value={role} onChange={setRole} options={[{ id: "student", label: "学生" }, { id: "teacher", label: "老师" }]} /><div className="grow" /><label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="名字或学号尾号" aria-label="搜索" /></label></div>
+      <Bar title="人员"><Segmented label="身份" value={role} onChange={setRole} options={[{ id: "student", label: "学生" }, { id: "teacher", label: "老师" }]} /><div className="grow" /><label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="名字或学号尾号" aria-label="搜索" /></label></Bar>
       <table><thead><tr><th>姓名</th><th>{role === "student" ? "学号尾号" : "科目"}</th><th>{role === "student" ? "家长" : "手机端"}</th><th><span className="sr">操作</span></th></tr></thead>
         <tbody>{list.map((p) => { const acc = accountsOf(p); const bound = acc.reduce((n, a) => n + a.bound, 0); return (
           <tr key={p.id}><td><button className="link" onClick={() => show(p.id)}>{p.name}</button></td><td>{role === "student" ? p.code : p.subjects?.join("、")}</td><td>{bound ? `${bound} 个微信能看` : acc.some((a) => a.invited) ? "已发邀请，还没绑" : <span className="quiet">还没邀请</span>}</td><td className="r"><button className="btn sm" onClick={() => setWho(p)}>{bound ? "管理" : "邀请"}</button></td></tr>); })}</tbody></table>

@@ -5,7 +5,8 @@ import type { LogRow } from "@/domain/types";
 import type { RowDiff } from "@/domain/feishu";
 import type { Settings } from "@/server/ports";
 import { call, invalidate, useGet } from "../client";
-import { Failed, Segmented, Skeleton, useToast } from "../ui";
+import { Failed, Segmented, Skeleton, Switch, useToast } from "../ui";
+import { Bar } from "./Bar";
 import { useStaff } from "./model";
 
 interface SyncData { settings: Settings; consumers: { id: string; name: string; reads: string }[] }
@@ -31,7 +32,7 @@ export function Sync() {
   const move = (phase: number) => run("phase", async () => { await call("POST", "/settings", { phase }); setNext(0); invalidate("/me"); return `已切到「${STEPS[phase - 1][0]}」`; });
   return (
     <section className="sync">
-      <div className="bar"><h1>和飞书并行</h1></div>
+      <Bar title="飞书同步" />
       <ol className="steps">{STEPS.map(([t, d], i) => { const n = i + 1; return (
         <li key={t} className={n < s.phase ? "past" : n === s.phase ? "here" : ""} aria-current={n === s.phase ? "step" : undefined}><i>{n < s.phase ? <Check size={14} strokeWidth={3} /> : n}</i><b>{t}</b><p>{d}</p>
           {n === s.phase + 1 && (next === n ? <span className="sure"><button className="btn sm primary" disabled={!!busy} onClick={() => move(n)}>确定切过去</button><button className="btn sm" onClick={() => setNext(0)}>先不</button></span> : <button className="btn sm" onClick={() => setNext(n)}>切到这一步</button>)}
@@ -42,8 +43,8 @@ export function Sync() {
           <div className="btns"><button className="btn" disabled={!!busy || me.phase === 4} onClick={check}>{busy === "check" ? "正在逐行比" : `核对 ${label(Number(off))}`}</button><button className="btn" disabled={!!busy || me.phase === 4} onClick={pull}>{busy === "pull" ? "正在读飞书" : s.syncedAt[month] ? "从飞书重读" : `从飞书读入 ${label(Number(off))}`}</button></div>
           {diffs && diffs.length > 0 && <ul className="why">{diffs.slice(0, 8).map((d) => <li key={d.rid}>{dayLabel(d.startsAt)} {clock(d.startsAt)}：{d.kind === "missing" ? "新课表里没有" : d.kind === "extra" ? "飞书里没有" : d.fields.join("、")}</li>)}</ul>}
           <h2>还在读飞书的服务</h2>
-          <ul className="consumers">{consumers.map((c) => { const on = s.moved.includes(c.id); return <li key={c.id}><label><input type="checkbox" checked={on} disabled={!!busy} onChange={() => run("moved", async () => { await call("POST", "/settings", { moved: on ? s.moved.filter((x) => x !== c.id) : [...s.moved, c.id] }); })} /><b>{c.name}</b><span className="quiet">{on ? "已迁走" : c.reads}</span></label></li>; })}</ul>
-          <label className="switch"><input type="checkbox" checked={s.aiAuto} disabled={!!busy} onChange={() => run("auto", async () => { await call("POST", "/settings", { aiAuto: !s.aiAuto }); })} /><b>AI 方案只有一个又没有提醒时，直接执行</b></label>
+          <ul className="consumers">{consumers.map((c) => { const on = s.moved.includes(c.id); return <li key={c.id}><div><b>{c.name}</b><span className="quiet">{on ? "已迁走" : c.reads}</span></div><Switch label={`${c.name}已迁走`} on={on} disabled={!!busy} onChange={() => void run("moved", async () => { await call("POST", "/settings", { moved: on ? s.moved.filter((x) => x !== c.id) : [...s.moved, c.id] }); })} /></li>; })}</ul>
+          <div className="opt-row"><div><b>AI 方案没有提醒时直接执行</b><span>只有一个方案才会，改完能撤回</span></div><Switch label="AI 直接执行" on={s.aiAuto} disabled={!!busy} onChange={() => void run("auto", async () => { await call("POST", "/settings", { aiAuto: !s.aiAuto }); })} /></div>
         </div>
         <div><h2>谁改了什么</h2>
           {!logs.data ? <Skeleton /> : !logs.data.logs.length ? <p className="quiet">还没有改动</p> : <ul className="logs">{logs.data.logs.slice(0, 40).map((l) => <li key={l.id}><div><b>{l.summary}</b><span className="quiet">{l.via === "feishu" ? "" : `${l.actor}，`}{VIA[l.via] ?? l.via}，{dayLabel(l.at)} {WEEKDAYS[weekday(l.at)]} {clock(l.at)}</span></div>{me.phase === 3 && l.via !== "undo" && <button className="btn sm ghost" disabled={!!busy} onClick={() => run("undo", async () => { await call("POST", "/undo", { id: l.id }); invalidate("/entries"); return "已撤回"; })}><RotateCcw size={14} />撤回</button>}</li>)}</ul>}

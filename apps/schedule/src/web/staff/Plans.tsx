@@ -1,12 +1,13 @@
 import { ArrowLeft, Check, CircleAlert, CircleDashed, Clock, Plus, Send, Trash2 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { checkPlan } from "@/domain/plan";
-import { DAY, WEEKDAYS, addMonths, at, clock, dateKey, dayLabel, monthKey, monthRange, span, toMinutes, weekStart, weekday } from "@/domain/time";
-import { KINDS, PLACES, byPlan, planLabel, planState } from "@/domain/types";
+import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
+import { PLACES, byPlan, planLabel, planState } from "@/domain/types";
 import type { PlanItem } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import type { PlanRow } from "../client";
-import { ConflictMark, Failed, Glyph, PeoplePicker, Sheet, Skeleton, SureButton, useToast } from "../ui";
+import { Combo, ConflictMark, DatePick, Failed, Glyph, PeoplePicker, Pop, Select, Sheet, Skeleton, SureButton, TimePick, useToast } from "../ui";
+import { Bar } from "./Bar";
 import { useEntries } from "./Board";
 import { conflictText, useStaff } from "./model";
 
@@ -67,13 +68,12 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
 
   return (
     <section className="plans">
-      <div className="bar">
-        <h1>{m} 月排课</h1>
-        <select className="btn sm" aria-label="月份" value={month} onChange={(e) => { setMonth(e.target.value); setOpen(null); }}>{[...new Set([...[0, 1, 2, 3, 4, 5].map((i) => addMonths(monthKey(now), i)), month])].map((k) => <option key={k} value={k}>{Number(k.slice(5))} 月</option>)}</select>
+      <Bar title={`${m} 月排课`}>
+        <Select className="btn sm" label="月份" value={month} onChange={(v) => { setMonth(v); setOpen(null); }} options={[...new Set([...[0, 1, 2, 3, 4, 5].map((i) => addMonths(monthKey(now), i)), month])].map((k) => ({ id: k, label: `${Number(k.slice(5))} 月` }))} />
         <div className="grow" />
-        {without.length > 0 && data && <button className="btn" disabled={!!busy} onClick={draftAll}>{busy === "draft" ? "正在起草" : `给其余 ${without.length} 位起草`}</button>}
-        {ready.length > 0 && <button className="btn primary" disabled={!!busy || me.phase < 2} onClick={() => setAsking(true)}>{`发布已确认的 ${ready.length} 份`}</button>}
-      </div>
+        {without.length > 0 && data && <button className="btn sm" disabled={!!busy} onClick={draftAll}>{busy === "draft" ? "正在起草" : `给其余 ${without.length} 位起草`}</button>}
+        {ready.length > 0 && <button className="btn sm primary" disabled={!!busy || me.phase < 2} onClick={() => setAsking(true)}>{`发布已确认的 ${ready.length} 份`}</button>}
+      </Bar>
       {asking && <Sheet title={`发布 ${ready.length} 份到课表`} onClose={() => setAsking(false)} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !ready.length} onClick={publishAll}>{busy === "publish" ? "正在写入" : `发布 ${ready.reduce((n, p) => n + p.items.length, 0)} 节课`}</button></>}><ul className="to-publish">{ready.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}</ul></Sheet>}
       {!data ? error ? <Failed text={error} retry={reload} /> : <Skeleton /> : !plans.length ? <div className="empty"><p>{m} 月还没有排课草稿</p><button className="btn primary" disabled={!!busy} onClick={draftAll}>按最近四周的规律起草</button></div> : (
         <div className={`split${cur ? " has-cur" : ""}`}>
@@ -108,9 +108,9 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
   const conflicts = useMemo(() => (live.entries ? Object.fromEntries(checkPlan({ ...plan, items }, live.entries, all)) : plan.conflicts), [items, live.entries, plan, all]);
   const stop = Object.values(conflicts).flat().some((c) => c.level === "stop");
   const cal = useRef<HTMLDivElement>(null);
-  // 编辑条贴在底边，选中的那节要让到它上面
-  useEffect(() => { if (edit) requestAnimationFrame(() => { const el = cal.current?.querySelector("[aria-current=true]"), bar = document.querySelector(".slot-edit"); if (!el || !bar) return; const over = el.getBoundingClientRect().bottom + 16 - bar.getBoundingClientRect().top; if (over > 0) scrollBy({ top: over, behavior: "smooth" }); }); }, [edit]);
-  useEffect(() => { if (edit && !narrow()) document.querySelector<HTMLElement>(".slot-edit input")?.focus({ preventScroll: true }); }, [edit]);
+  // 小卡片贴着选中的那节；改了日期，那节换了格子，卡片跟过去
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => { setAnchor(edit ? cal.current?.querySelector<HTMLElement>(`[data-item="${edit}"]`) ?? null : null); }, [edit, items]);
   const shut = () => { const id = edit; setEdit(null); requestAnimationFrame(() => cal.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus({ preventScroll: true })); };
   const staff = people.filter((p) => p.role === "teacher");
   const patch = (id: string, p: Partial<PlanItem>) => setItems(items.map((i) => (i.id === id ? { ...i, ...p } : i)).sort((a, b) => a.startsAt - b.startsAt));
@@ -150,20 +150,18 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
         <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
         {weeks.map((w) => <div className="plan-week" key={w}>{WEEKDAYS.map((_, i) => { const d = w + i * DAY, out = d < from || d >= to; return (
           <div key={d} className={`plan-day${out ? " out" : ""}`}><b>{Number(dateKey(d).slice(8))}</b>{!out && items.filter((x) => dateKey(x.startsAt) === dateKey(d)).map((x) => { const cs = conflicts[x.id] ?? []; const no = x.reply && !x.reply.ok; return (
-            <button key={x.id} data-item={x.id} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => setEdit(edit === x.id ? null : x.id)}><span><Glyph kind={x.kind} /><time>{clock(x.startsAt)}</time></span><b>{x.title || "选科目"}</b>{no && <em>{x.reply!.note || "想换时间"}</em>}</button>); })}</div>); })}</div>)}
+            <button key={x.id} data-item={x.id} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => { if (edit === x.id) shut(); else show(x.id); }}><span><Glyph kind={x.kind} /><time>{clock(x.startsAt)}</time></span><b>{x.title || "选科目"}</b>{no && <em>{x.reply!.note || "想换时间"}</em>}</button>); })}</div>); })}</div>)}
       </div>}</div>
-      {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? []; const set = (day: string, a: string, len = x.endsAt - x.startsAt) => { const s = at(day, a); if (Number.isFinite(s)) patch(x.id, { startsAt: s, endsAt: s + len }); }; const fields = <>
-          <label className="field"><span>科目</span><input value={x.title} onChange={(e) => patch(x.id, { title: e.target.value, types: [e.target.value] })} /></label>
-          <div className="field"><span>老师</span><PeoplePicker people={staff} value={x.teachers} onChange={(v) => patch(x.id, { teachers: v })} label="老师" placeholder="老师" /></div>
-          <label className="field"><span>日期</span><input type="date" min={dateKey(from)} max={dateKey(to - DAY)} value={dateKey(x.startsAt)} onChange={(e) => e.target.value && set(e.target.value, clock(x.startsAt))} /></label>
-          <label className="field"><span>开始</span><input type="time" step={900} value={clock(x.startsAt)} onChange={(e) => e.target.value && set(dateKey(x.startsAt), e.target.value)} /></label>
-          <label className="field"><span>结束</span><input type="time" step={900} value={clock(x.endsAt)} onChange={(e) => { const len = (toMinutes(e.target.value) - toMinutes(clock(x.startsAt))) * 60000; if (len > 0) patch(x.id, { endsAt: x.startsAt + len }); }} /></label>
-          <label className="field"><span>地点</span><select value={x.place} onChange={(e) => patch(x.id, { place: e.target.value })}>{PLACES.map((p) => <option key={p}>{p}</option>)}</select></label>
-          {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}
-          <span className="sr">{KINDS[x.kind].label} {dayLabel(x.startsAt)} {WEEKDAYS[weekday(x.startsAt)]} {span(x.startsAt, x.endsAt)}</span></>;
-        const cut = <button className="btn sm ghost" onClick={() => { setItems(items.filter((i) => i.id !== x.id)); shut(); }}><Trash2 size={15} />去掉这节</button>;
-        return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} dirty={JSON.stringify(items) !== before.current.seen} onClose={() => { setItems(before.current.base); shut(); }} footer={<>{cut}<div className="grow" /><button className="btn primary" onClick={shut}>好了</button></>}><div className="slot-form">{fields}</div></Sheet>
-          : <div className="slot-edit" key={x.id} role="group" aria-label="改这一节" onKeyDown={(e) => { if (e.key === "Escape") shut(); }}>{fields}{cut}</div>; })}
+      {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? [], day = dayStart(x.startsAt), a = minuteOfDay(x.startsAt), b = minuteOfDay(x.endsAt), len = x.endsAt - x.startsAt, his = [...new Set(staff.filter((t) => x.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))];
+        const fields = <div className="rows">
+          <div className="row"><span className="lb">科目</span><div className="ct"><Combo label="科目" value={x.title} placeholder="选科目或输入" free="加一个新科目" onChange={(title) => patch(x.id, { title, types: title.split(/[、,，]/).map((t) => t.trim()).filter(Boolean) })} groups={[{ name: his.length ? "老师教的" : "", items: his }, { name: his.length ? "其他科目" : "", items: [...new Set([...items.map((i) => i.title).filter(Boolean), ...staff.flatMap((t) => t.subjects ?? [])])] }]} /></div></div>
+          <div className="row"><span className="lb">老师</span><div className="ct"><PeoplePicker people={staff} value={x.teachers} onChange={(v) => patch(x.id, { teachers: v })} label="老师" placeholder="选老师" /></div></div>
+          <div className="row"><span className="lb">时间</span><div className="ct when"><DatePick now={now} value={day} min={from} max={to - DAY} onChange={(d) => patch(x.id, { startsAt: d + a * 60000, endsAt: d + a * 60000 + len })} /><span className="tt"><TimePick label="开始" value={a} onChange={(m) => patch(x.id, { startsAt: day + m * 60000, endsAt: Math.min(day + m * 60000 + len, day + 1425 * 60000) })} />–<TimePick label="结束" from={a} value={b} onChange={(m) => { if (m > a) patch(x.id, { endsAt: day + m * 60000 }); }} /></span></div></div>
+          <div className="row"><span className="lb">地点</span><div className="ct"><div className="tiles" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === x.place} onClick={() => patch(x.id, { place: p })}>{p}</button>)}</div></div></div>
+          {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}</div>;
+        const cut = <button className="btn sm" onClick={() => { setItems(items.filter((i) => i.id !== x.id)); shut(); }}><Trash2 size={14} />去掉这节</button>;
+        return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} dirty={JSON.stringify(items) !== before.current.seen} onClose={() => { setItems(before.current.base); shut(); }} footer={<>{cut}<div className="grow" /><button className="btn primary" onClick={shut}>好了</button></>}>{fields}</Sheet>
+          : anchor && <Pop key={x.id} at={anchor} side="beside" className="peek wide" label="改这一节" onClose={shut}><header className={`k-${x.kind}`}><i className="tile"><Glyph kind={x.kind} size={17} /></i><div><h2>{x.title || "新的一节"}</h2><p>{dayLabel(x.startsAt)} {WEEKDAYS[weekday(x.startsAt)]} {span(x.startsAt, x.endsAt)}</p></div></header>{fields}<footer>{cut}<div className="grow" /><button className="btn sm primary" onClick={shut}>好了</button></footer></Pop>; })}
     </div>
   );
 }

@@ -92,7 +92,7 @@ Page({
     const e = this.entry as Entry | undefined, list = this.list();
     void this.write(e ? [{ op: "update", id: e.id, rev: e.rev, entry: { ...list[0], id: e.id } }] : list.map((entry: EntryInput) => ({ op: "create", entry })), e ? "已保存" : list.length > 1 ? `已新建 ${list.length} 节` : "已新建");
   },
-  remove() { const e = this.entry as Entry; wx.showModal({ title: "删除这个日程？", content: "删掉的可以马上撤回，关掉提示后要到网页「并行」里找", confirmText: "删除", confirmColor: "#c2410c", success: (r: any) => { if (r.confirm) void this.write([{ op: "remove", id: e.id, rev: e.rev }], "已删除"); } }); },
+  remove() { const e = this.entry as Entry; wx.showModal({ title: "删除这个日程？", content: "删掉的可以马上撤回，关掉提示后要到网页「飞书同步」里找", confirmText: "删除", confirmColor: "#c2410c", success: (r: any) => { if (r.confirm) void this.write([{ op: "remove", id: e.id, rev: e.rev }], "已删除"); } }); },
   leave() {
     if (JSON.stringify(this.f) === this.first || this.data.locked) { wx.navigateBack(); return; }
     wx.showModal({ title: "改动还没保存", confirmText: "不要了", cancelText: "接着改", success: (r: any) => { if (r.confirm) wx.navigateBack(); } });

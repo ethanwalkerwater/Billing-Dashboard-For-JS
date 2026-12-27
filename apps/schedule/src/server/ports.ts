@@ -72,7 +72,7 @@ export interface Deps {
   wx?: (code: string) => Promise<string>;
   /** 第 1 步：只有教务能进，老师和家长的登录、邀请都关着 */
   staffOnly?: boolean;
-  /** 网页「并行」里最多能切到第几步，免得有人提前点到会写飞书的步骤 */
+  /** 网页「飞书同步」里最多能切到第几步，免得有人提前点到会写飞书的步骤 */
   maxPhase?: Phase;
   now: () => number;
   newId: () => string;

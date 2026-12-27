@@ -27,6 +27,8 @@ export const familyOf = (kind: Kind) => KINDS[kind].family;
 /** 「临时取消」的五个选项，原文写回飞书，由 billing-core 计费 */
 export const CANCEL_TIERS = ["0h-70%", "2h-50%", "6h-30%", "学生病假-0%", "提前取消-0%"] as const;
 export type CancelTier = (typeof CANCEL_TIERS)[number];
+/** 给人看的说法；写回飞书的还是原文 */
+export const TIER_TEXT: Record<string, string> = { "": "正常上课", "0h-70%": "临上课取消，收 70%", "2h-50%": "不到 2 小时，收 50%", "6h-30%": "不到 6 小时，收 30%", "学生病假-0%": "病假，不收", "提前取消-0%": "提前取消，不收" };
 export const PLACES = ["文定", "滨江", "杨浦", "松江", "徐滨", "网课"];
 export const ONLINE = "网课";
 

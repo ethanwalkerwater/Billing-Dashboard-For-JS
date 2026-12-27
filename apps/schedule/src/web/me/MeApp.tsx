@@ -1,13 +1,13 @@
-import { ArrowLeft, CalendarPlus, Check, ChevronRight, MapPin, Video } from "lucide-react";
+import { ArrowLeft, CalendarPlus, Check, ChevronLeft, ChevronRight, MapPin, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, untilText } from "@/domain/agenda";
 import type { Lesson, PlanLesson } from "@/domain/agenda";
-import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, span, weekStart, weekday } from "@/domain/time";
+import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { KINDS, familyOf } from "@/domain/types";
 import type { ChangeRequest, Kind } from "@/domain/types";
 import { call, invalidate, useGet } from "../client";
 import type { Me } from "../client";
-import { Failed, Glyph, Sheet, Skeleton, SureButton, useToast } from "../ui";
+import { Failed, Glyph, MonthCal, Segmented, Sheet, Skeleton, SureButton, useToast } from "../ui";
 
 interface FamilyPlan { id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
 const zh = (s: string) => (/^[\u4e00-\u9fa5]/.test(s) ? s.split(" ")[0] : s);
@@ -19,14 +19,22 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
   const [week, setWeek] = useState(weekStart(now));
   const [open, setOpen] = useState<Lesson | null>(null);
   const [review, setReview] = useState(false);
-  const months = [...new Set([monthKey(week), monthKey(week + 13 * DAY)])];
+  const [view, setView] = useState<"week" | "month">(() => (localStorage.getItem("schedule-me-view") === "month" ? "month" : "week"));
+  const [month, setMonth] = useState(monthKey(now)), [day, setDay] = useState(dayStart(now)), [turn, setTurn] = useState("");
+  const see = (v: "week" | "month") => { localStorage.setItem("schedule-me-view", v); setTurn(""); setView(v); if (v === "month") { const d = week === weekStart(now) ? dayStart(now) : week; setDay(d); setMonth(monthKey(d)); } else setWeek(weekStart(day)); };
+  // 服务端给家长、老师看前后三个月
+  const far = (m: string) => m < addMonths(monthKey(now), -3) || m > addMonths(monthKey(now), 3);
+  const flip = (n: number) => { if (view === "week") { if (far(monthKey(week + n * 7 * DAY)) || far(monthKey(week + n * 7 * DAY + 13 * DAY))) return; setTurn(n > 0 ? "next" : "prev"); setWeek(week + n * 7 * DAY); return; } const m = addMonths(month, n); if (far(m)) return; setTurn(n > 0 ? "next" : "prev"); setMonth(m); setDay(m === monthKey(now) ? dayStart(now) : monthRange(m)[0]); };
+  const months = view === "month" ? [month] : [...new Set([monthKey(week), monthKey(week + 13 * DAY)])];
   const a = useGet<{ entries: Lesson[] }>(`/entries?month=${months[0]}`), b = useGet<{ entries: Lesson[] }>(months[1] ? `/entries?month=${months[1]}` : null);
   const reqs = useGet<{ requests: ChangeRequest[] }>("/requests");
   const nextMonth = addMonths(monthKey(now), 1);
   const plans = useGet<{ plans: FamilyPlan[] }>(family ? `/plans?month=${nextMonth}` : null);
   const plan = plans.data?.plans.find((p) => p.studentId === child);
   const mine = useMemo(() => [...(a.data?.entries ?? []), ...(b.data?.entries ?? [])].filter((l) => !family || l.child === child), [a.data, b.data, child, family]);
-  const from = week === weekStart(now) ? dayStart(now) : week, to = week + 7 * DAY;
+  const from = view === "month" ? day : week === weekStart(now) ? dayStart(now) : week, to = view === "month" ? day + DAY : week + 7 * DAY;
+  const perDay = useMemo(() => { const m = new Map<number, number>(); for (const l of mine) if (!l.cancelled) m.set(dayStart(l.startsAt), (m.get(dayStart(l.startsAt)) ?? 0) + 1); return m; }, [mine]);
+  const inMonth = view === "month" ? mine.filter((l) => monthKey(l.startsAt) === month && !l.cancelled) : [];
   const days = byDay(mine.filter((l) => l.startsAt >= from && l.startsAt < to));
   const next = mine.filter((l) => !l.cancelled && l.endsAt > now).sort((x, y) => x.startsAt - y.startsAt)[0];
   const list = useRef<HTMLDivElement>(null);
@@ -38,28 +46,31 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
     <div className="me">
       <header className="me-top">
         {family && me.people.length > 1 ? <div className="kids" role="tablist" aria-label="孩子">{me.people.map((p) => <button key={p.id} role="tab" aria-selected={p.id === child} onClick={() => setChild(p.id)}>{zh(p.name)}</button>)}</div> : <h1>{zh(family ? me.people[0]?.name ?? "" : me.name)}</h1>}
-        <SureButton className="me-out" sure="确定退出" onSure={logout}>退出</SureButton>
+        <Segmented label="看多长" value={view} onChange={see} options={[{ id: "week", label: "周" }, { id: "month", label: "月" }]} />
       </header>
       {family && plan && plan.status === "sent" && <button className="plan-call" onClick={() => setReview(true)}><b>{Number(nextMonth.slice(5))} 月的课排好了，请看一下</b><ChevronRight size={18} /></button>}
       {family && plan && (plan.status === "changes" || plan.status === "confirmed") && <p className="plan-state">{plan.status === "confirmed" ? <><Check size={15} />{Number(nextMonth.slice(5))} 月的课已确认，等教务放进课表</> : `${Number(nextMonth.slice(5))} 月的课已经告诉教务，等回复`}<button onClick={() => setReview(true)}>再看看</button></p>}
       {family && plan?.status === "adjusting" && <p className="plan-state">{Number(nextMonth.slice(5))} 月的课教务在调整，好了会再请你看</p>}
-      <div className="strip" onTouchStart={(e) => { touch.current = e.touches[0].clientX; }} onTouchEnd={(e) => { const d = e.changedTouches[0].clientX - touch.current; if (Math.abs(d) > 60) setWeek(week + (d < 0 ? 7 : -7) * DAY); }}>
-        <button className="wk" aria-label="上一周" onClick={() => setWeek(week - 7 * DAY)}><ChevronRight size={18} style={{ transform: "scaleX(-1)" }} /></button>
-        {WEEKDAYS.map((w, i) => { const d = week + i * DAY, l = mine.filter((x) => dayStart(x.startsAt) === d && !x.cancelled); return <button key={w} disabled={!l.length || d < from} className={`${d === dayStart(now) ? "today" : ""}${d === sel ? " sel" : ""}`} aria-current={d === sel ? "date" : undefined} onClick={() => jump(d)} aria-label={`${dayLabel(d)} ${l.length} 个日程`}><span>{w.slice(1)}</span><b>{Number(dateKey(d).slice(8))}</b><i>{l.slice(0, 3).map((x) => <u key={x.id} />)}</i></button>; })}
-        <button className="wk" aria-label="下一周" onClick={() => setWeek(week + 7 * DAY)}><ChevronRight size={18} /></button>
+      <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : `${dayLabel(week)}至${dayLabel(week + 6 * DAY)}`}{view === "month" && a.data && <span>{inMonth.length ? `${inMonth.length} 节` : "没有课"}</span>}</h2>
+        {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}
+        <button className="icon" aria-label={view === "month" ? "上个月" : "上一周"} onClick={() => flip(-1)}><ChevronLeft size={20} /></button><button className="icon" aria-label={view === "month" ? "下个月" : "下一周"} onClick={() => flip(1)}><ChevronRight size={20} /></button></div>
+      <div className={`me-cal ${turn}`} key={view === "month" ? month : week} onTouchStart={(e) => { touch.current = e.touches[0].clientX; }} onTouchEnd={(e) => { const d = e.changedTouches[0].clientX - touch.current; if (Math.abs(d) > 60) flip(d < 0 ? 1 : -1); }}>
+        {view === "month" ? <MonthCal big plain month={month} now={now} value={day} marks={(d) => ({ dots: monthKey(d) === month ? perDay.get(d) ?? 0 : 0, label: perDay.get(d) ? `${perDay.get(d)} 个日程` : "没有课" })} onPick={(d) => { if (monthKey(d) !== month) { if (far(monthKey(d))) return; setTurn(d > day ? "next" : "prev"); setMonth(monthKey(d)); } setDay(d); }} />
+          : <div className="mc big week">{WEEKDAYS.map((w, i) => { const d = week + i * DAY, n = perDay.get(d) ?? 0; return <button key={w} disabled={!n || d < from} className={`${d === dayStart(now) ? "today " : ""}${d === sel ? "sel" : ""}`} aria-current={d === sel ? "date" : undefined} onClick={() => jump(d)} aria-label={`${dayLabel(d)} ${n} 个日程`}><span>{w.slice(1)}</span><b>{Number(dateKey(d).slice(8))}</b><i>{Array.from({ length: Math.min(3, n) }, (_, k) => <u key={k} />)}</i></button>; })}</div>}
       </div>
-      <div className="agenda" key={`${week}|${child}`} ref={list}>
-        {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{week === weekStart(now) ? "这周剩下的几天没有课" : "这一周没有课"}</p>{week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => (
+      <div className="agenda" key={`${view === "month" ? day : week}|${child}`} ref={list}>
+        {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{view === "month" ? `${dayLabel(day)}没有课` : week === weekStart(now) ? "这周剩下的几天没有课" : "这一周没有课"}</p>{view === "week" && week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => (
           <section key={day} data-day={day}><h2>{dayWord(day, now) || WEEKDAYS[weekday(day)]}<span>{dayLabel(day)}{dayWord(day, now) && ` ${WEEKDAYS[weekday(day)]}`}</span></h2>
             {ls.map((l) => { const asked = reqs.data?.requests.find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); const isNext = l === next; return (
-              <button key={l.id} className={`ls${isNext ? " next" : ""}${l.cancelled ? " off" : ""}${l.endsAt <= now ? " over" : ""}`} onClick={() => setOpen(l)}>
+              <button key={l.id} className={`ls k-${l.kind}${isNext ? " next" : ""}${l.cancelled ? " off" : ""}${l.endsAt <= now ? " over" : ""}`} onClick={() => setOpen(l)}>
                 <time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time>
-                <div><b>{l.title}</b><p>{family ? l.teachers.join("、") : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info}</p>
+                <div><b>{l.title}</b><p>{family ? l.teachers.join("、") || KINDS[l.kind as Kind].label : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info}</p>
                   <p className="where">{l.place === "网课" ? <Video size={14} /> : <MapPin size={14} />}{l.place === "网课" ? "线上" : `${l.place}校区`}{localTime(l) && <span>{localTime(l)}</span>}</p></div>
                 {l.cancelled ? <em>已取消</em> : asked ? <em>{asked.kind === "move" ? "在商量换时间" : "请假处理中"}</em> : isNext && untilText(l, now) ? <em className="soon">{untilText(l, now)}</em> : null}
               </button>); })}
           </section>))}
       </div>
+      <SureButton className="me-out" sure="确定退出" onSure={logout}>退出登录</SureButton>
       {open && <LessonSheet l={open} me={me} asked={reqs.data?.requests.find((r) => r.entryId === open.id && r.status !== "withdrawn" && (!open.child || r.personId === open.child))} onClose={() => setOpen(null)} />}
       {review && plan && <Review plan={plan} child={zh(me.people.find((p) => p.id === child)?.name ?? "")} onClose={() => { setReview(false); invalidate("/plans"); }} />}
     </div>
@@ -79,7 +90,7 @@ function LessonSheet({ l, me, asked, onClose }: { l: Lesson; me: Me; asked?: Cha
   const send = async () => { setBusy(true); setErr(""); try { await call("POST", "/requests", { entryId: l.id, child: l.child, kind, reason, note }); invalidate("/requests"); toast({ text: "已告诉教务，处理好会显示在这里" }); onClose(); } catch (e) { setErr(`没交上：${(e as Error).message}`); } setBusy(false); };
   return (
     <Sheet title={l.title} onClose={onClose} dirty={!!note.trim()} footer={kind ? <>{err && <p className="why" role="alert">{err}</p>}<button className="btn primary big" disabled={busy || (kind === "move" && !note.trim())} onClick={send}>{busy ? "正在提交" : "交给教务"}</button></> : !l.cancelled && l.endsAt > me.now ? <a className="btn big" href={`data:text/calendar;charset=utf-8,${encodeURIComponent(icsOf(l))}`} download={`${l.title}.ics`}><CalendarPlus size={18} />加到手机日历</a> : undefined}>
-      <dl className="facts"><dt>时间</dt><dd>{dayLabel(l.startsAt)} {WEEKDAYS[weekday(l.startsAt)]} {span(l.startsAt, l.endsAt)}{localTime(l) && <span className="quiet">{localTime(l)}</span>}</dd><dt>老师</dt><dd>{l.teachers.join("、")}</dd>{l.students && l.students.length > 0 && <><dt>学生</dt><dd>{l.students.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、")}</dd></>}<dt>地点</dt><dd>{l.place === "网课" ? "线上" : `${l.place}校区`}</dd>{l.info && <><dt>内容</dt><dd>{l.info}</dd></>}<dt>类型</dt><dd className="with-glyph"><Glyph kind={l.kind as Kind} size={14} />{KINDS[l.kind as Kind].label}</dd></dl>
+      <dl className="facts"><dt>时间</dt><dd>{dayLabel(l.startsAt)} {WEEKDAYS[weekday(l.startsAt)]} {span(l.startsAt, l.endsAt)}{localTime(l) && <span className="quiet">{localTime(l)}</span>}</dd>{l.teachers.length > 0 && <><dt>老师</dt><dd>{l.teachers.join("、")}</dd></>}{l.students && l.students.length > 0 && <><dt>学生</dt><dd>{l.students.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、")}</dd></>}<dt>地点</dt><dd>{l.place === "网课" ? "线上" : `${l.place}校区`}</dd>{l.info && <><dt>内容</dt><dd>{l.info}</dd></>}<dt>类型</dt><dd className="with-glyph"><Glyph kind={l.kind as Kind} size={14} />{KINDS[l.kind as Kind].label}</dd></dl>
       {asked && <p className="plan-state">{asked.status === "open" ? <>{asked.kind === "move" ? "换时间的申请教务正在看" : "请假教务正在处理"}<button disabled={busy} onClick={withdraw}>撤回</button></> : `${asked.status === "done" ? "教务已处理" : asked.kind === "move" ? "没能改" : "请假没同意"}${asked.reply ? `：${asked.reply}` : ""}`}</p>}
       {can && <div className="ask"><div className="ask-kind"><button aria-pressed={kind === "leave"} onClick={() => setKind("leave")}>{familyOf(l.kind as Kind) === "meeting" ? "来不了" : "请假"}</button><button aria-pressed={kind === "move"} onClick={() => setKind("move")}>换个时间</button></div>
         {kind === "leave" && <div className="chips" role="radiogroup" aria-label="原因">{([["personal", "有事"], ["sick", "生病"]] as const).map(([v, t]) => <button key={v} role="radio" aria-checked={reason === v} onClick={() => setReason(v)}>{t}</button>)}</div>}

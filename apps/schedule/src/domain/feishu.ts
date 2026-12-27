@@ -75,11 +75,11 @@ export function classify(r: Pick<Seat, "types" | "method" | "students">): Kind {
   return "one";
 }
 
-/** 哪些行是同一件事。班课、刷题：同老师同时间同地点；例会：同名同时间；其余一行一件 */
+/** 哪些行是同一件事。班课、刷题、晚托：同老师同时间同地点；没写老师的看同名；例会：同名同时间；其余一行一件 */
 function groupKey(r: Row, kind: Kind): string {
   const when = `${r.startsAt}|${r.endsAt}|${r.place}`;
   if (kind === "group" || kind === "drill" || kind === "evening" || kind === "exam") {
-    return r.students.length && r.teachers.length ? `${kind}|${when}|${[...r.teachers].sort().join("/")}` : r.rid;
+    return !r.students.length ? r.rid : `${kind}|${when}|${r.teachers.length ? [...r.teachers].sort().join("/") : `无老师|${r.types.join("/")}`}`;
   }
   if (kind === "team") return `team|${when}|${r.types.join("/")}|${r.info}`;
   if (kind === "parent" || kind === "consult") return `${kind}|${when}|${r.types.join("/")}|${[...r.students].sort().join("/")}|${r.info}`;

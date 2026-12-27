@@ -14,6 +14,8 @@ type Slot = Pick<EntryInput, "kind" | "startsAt" | "endsAt" | "place" | "seats">
 const live = (e: Pick<Slot, "seats">) => e.seats.filter((s) => !s.cancel);
 /** 同一个自习室里一位老师带好几个学生，各自起止时间不同，不算撞 */
 const shared = (a: Slot, b: Slot) => a.place === b.place && ["drill", "evening"].includes(a.kind) && ["drill", "evening"].includes(b.kind);
+/** 晚托、整天的考试：学生人在校区或当天有事，中间照样会去上一节课，只提醒 */
+const loose = (e: Slot) => e.kind === "evening" || (e.kind === "exam" && e.endsAt - e.startsAt >= 10 * HOUR);
 export const TRAVEL_MS = HOUR / 2;
 
 /** 新日程放进课表会撞上谁。老师、学生同一时间有别的事 = stop；占用段、换校区赶不及 = warn */
@@ -32,7 +34,7 @@ export function findConflicts(entry: Slot, all: Entry[], ignore: ReadonlySet<str
     if (overlaps(e, entry)) {
       const soft = familyOf(e.kind) === "block" || familyOf(entry.kind) === "block";
       if (!shared(entry, e)) for (const who of t) out.push({ level: soft ? "warn" : "stop", reason: soft ? "block" : "teacher", who, other });
-      for (const who of new Set(seats.flatMap((s) => s.students))) if (students.has(who)) out.push({ level: soft ? "warn" : "stop", reason: soft ? "block" : "student", who, other });
+      for (const who of new Set(seats.flatMap((s) => s.students))) if (students.has(who)) out.push({ level: soft || (loose(e) !== loose(entry)) ? "warn" : "stop", reason: soft ? "block" : "student", who, other });
       continue;
     }
     const gap = e.startsAt >= entry.endsAt ? e.startsAt - entry.endsAt : entry.startsAt - e.endsAt;

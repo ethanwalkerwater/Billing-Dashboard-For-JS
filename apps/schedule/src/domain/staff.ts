@@ -1,10 +1,10 @@
 import { readCommand } from "./ai";
 import type { Conflict } from "./conflict";
-import { makeSeats, methodFor, reseat } from "./feishu";
+import { classify, makeSeats, methodFor, reseat, sameEntry } from "./feishu";
 import { coverFor, propose } from "./solver";
-import { DAY, WEEKDAYS, clock, dayLabel, dayStart, span, weekday } from "./time";
+import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayLabel, dayStart, span, weekday } from "./time";
 import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "./types";
-import type { ChangeRequest, Entry, EntryInput, Kind, Person } from "./types";
+import type { Change, ChangeRequest, Entry, EntryInput, Kind, Person, Seat } from "./types";
 
 /** 家长孩子的英文名留着太长，块里只写中文名 */
 export const short = (name: string) => (/^[\u4e00-\u9fa5]/.test(name) ? name.split(" ")[0] : name);
@@ -30,21 +30,171 @@ export function conflictText(c: Conflict, name: (id: string) => string): string 
   return `${name(c.who)} ${at} 已有「${c.other.title}」`;
 }
 
-export interface EntryForm { kind: Kind; title: string; teachers: string[]; students: string[]; startsAt: number; endsAt: number; place: string; info: string; prices: Record<string, string>; cancels: Record<string, string> }
+/** times：和整场时间不一样的人，记当天零点起的分钟数。改日期、整场挪动时不用跟着改 */
+export interface EntryForm { kind: Kind; title: string; teachers: string[]; students: string[]; startsAt: number; endsAt: number; place: string; info: string; prices: Record<string, string>; cancels: Record<string, string>; times: Record<string, [number, number]> }
+
+/** 每一类日程要填什么。网页和小程序的编辑页都照这张表来，不再所有类型一个样 */
+export interface Rule {
+  /** 名称那一栏叫什么；null 就不用填，名称是固定的 */
+  title: string | null; hint: string; picks: "subject" | "name" | null;
+  teacher: string; teachers: "one" | "many" | "maybe";
+  students: "one" | "many" | "maybe" | "none";
+  price: boolean;
+  /** 每个人可以有自己的到离时间 */
+  own: boolean;
+  allDay: boolean; place: boolean; info: string | null;
+  minutes: number;
+}
+const RULE: Rule = { title: "科目", hint: "选科目或输入", picks: "subject", teacher: "老师", teachers: "many", students: "many", price: true, own: false, allDay: false, place: true, info: null, minutes: 120 };
+export const RULES: Record<Kind, Rule> = {
+  one: { ...RULE, teachers: "one", students: "one" },
+  group: RULE,
+  drill: { ...RULE, title: "内容", hint: "刷题自习", picks: "name", teacher: "看管老师", teachers: "maybe", own: true },
+  evening: { ...RULE, title: null, hint: "", picks: null, teacher: "值班老师", teachers: "maybe", own: true, minutes: 180 },
+  exam: { ...RULE, title: "考试名称", hint: "模考", picks: "name", teacher: "监考老师", teachers: "maybe", allDay: true },
+  team: { ...RULE, title: "名称", hint: "例会", picks: "name", students: "none", price: false, info: "会议内容", minutes: 60 },
+  duo: { ...RULE, title: "名称", hint: "一对一会议", picks: "name", students: "none", price: false, info: "谈什么", minutes: 30 },
+  parent: { ...RULE, title: null, hint: "", picks: null, students: "one", price: false, info: "谈什么", minutes: 60 },
+  consult: { ...RULE, title: "事由", hint: "申请咨询", picks: "name", students: "maybe", price: false, info: "来访的人和要谈的事", minutes: 60 },
+  block: { ...RULE, title: "原因", hint: "空出", picks: "name", teachers: "maybe", students: "maybe", price: false, allDay: true, place: false },
+};
+const LONG = 10 * 3600_000;
+export const isAllDay = (e: Pick<Entry, "startsAt" | "endsAt">) => e.endsAt - e.startsAt >= LONG;
+/** 早期的晚托行把师生写在同一行，计费按老算法，保持原样，不拆开改 */
+const mixed = (e: Entry) => e.seats.some((s) => s.teachers.length && s.students.length);
+/** 一晚的晚托在飞书里是好几行：学生各到各的，老师各值各的班。打开哪一行都是打开整晚 */
+export const sessionOf = (e: Entry, all: Entry[]): Entry[] => (e.kind !== "evening" || mixed(e) ? [e] : [e, ...all.filter((x) => x.id !== e.id && x.kind === "evening" && !mixed(x) && x.place === e.place && dayStart(x.startsAt) === dayStart(e.startsAt))]);
+
+/** 周、月视图里一晚的晚托学生合成一条，看人数；老师值班还是各在各的行 */
+export function foldNights<T extends Entry>(all: T[]): T[] {
+  const nights = new Map<string, T[]>(), rest = all.filter((e) => {
+    if (e.kind !== "evening" || teachersOf(e).length || isCancelled(e)) return true;
+    const k = `${dayStart(e.startsAt)}|${e.place}`; nights.set(k, [...(nights.get(k) ?? []), e]); return false;
+  });
+  return [...rest, ...[...nights.values()].map((l) => (l.length < 2 ? l[0] : { ...l[0], startsAt: Math.min(...l.map((e) => e.startsAt)), endsAt: Math.max(...l.map((e) => e.endsAt)), seats: l.flatMap((e) => e.seats) }))].sort((a, b) => a.startsAt - b.startsAt || a.id.localeCompare(b.id));
+}
+
 /** 表单 → 日程。改人时沿用原来的飞书行，没动过的单价、方式原样保留。网页和小程序的编辑页共用 */
 export function buildEntry(f: EntryForm, was: Entry | undefined, people: Person[]): EntryInput {
-  const { kind, teachers, students, startsAt, endsAt, place, info } = f, label = KINDS[kind].label;
-  const types = f.title.split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
-  const fresh = makeSeats(kind, { teachers, students, types: types.length ? types : [label], method: was?.kind === kind ? was.seats[0]?.method ?? "" : methodFor(kind, students.length), info, calendarOf: (t) => people.find((p) => p.id === t)?.openId ?? "" });
-  const seats = (was ? reseat(was.seats, fresh, familyOf(kind) === "lesson" && students.length > 0) : fresh).map((s) => { const k = s.students.length === 1 ? s.students[0] : ""; return { ...s, price: f.prices[k] ?? s.price, cancel: f.cancels[k] ?? s.cancel }; });
-  return { kind, title: f.title.trim() || label, startsAt, endsAt, place, seats };
+  const { teachers, students, startsAt, endsAt, place, info } = f;
+  const paid = (s: Seat): Seat => { const k = keyOf(s)[0]; return { ...s, price: f.prices[k] ?? s.price, cancel: f.cancels[k] ?? s.cancel }; };
+  // 人没变就一行都不重排，只写真的改了的栏：有的行一行写着好几位学生，不能顺手拆开
+  if (was?.kind === f.kind && teachersOf(was).sort().join() === [...teachers].sort().join() && studentsOf(was).sort().join() === [...students].sort().join()) {
+    const old = formOf(was), types = f.title.split(/[、,，]/).map((x) => x.trim()).filter(Boolean), named = f.title.trim() !== old.title && types.length > 0;
+    return { kind: was.kind, title: named ? types.join("、") : was.title, startsAt, endsAt, place, seats: was.seats.map((s) => paid({ ...s, ...(named ? { types } : {}), ...(info !== old.info ? { info } : {}) })) };
+  }
+  const kind: Kind = f.kind === "team" || f.kind === "duo" ? (teachers.length === 2 ? "duo" : "team") : f.kind, label = KINDS[kind].label;
+  const typed = f.title.split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
+  let types = RULES[kind].title === null ? (was?.kind === kind && typed.length ? typed : [label]) : typed.length ? typed : [RULES[kind].picks === "name" ? RULES[kind].hint : label];
+  const method = was?.kind === f.kind ? was.seats[0]?.method ?? "" : methodFor(kind, students.length);
+  // 飞书靠「课程类型」认类别：名称里认不出来的，前面补上类别名，不然同步回来会变成别的类型
+  const reads = (t: string[]) => { const k = classify({ types: t, method, students }); return k === "team" && kind === "duo" ? "duo" : k; };
+  const same = was?.kind === f.kind && was.seats[0]?.types.join() === types.join();
+  if (!same && reads(types) !== kind) { const tag = kind === "block" ? "空出" : label; if (reads([tag, ...types]) === kind) types = [tag, ...types]; }
+  const fresh = makeSeats(kind, { teachers, students, types, method, info, calendarOf: (t) => people.find((p) => p.id === t)?.openId ?? "" });
+  const seats = (was ? reseat(was.seats, fresh, familyOf(kind) === "lesson" && students.length > 0) : fresh).map(paid);
+  return { kind: same ? kind : reads(types), title: types.join("、"), startsAt, endsAt, place, seats };
 }
-export const formOf = (e: Entry): EntryForm => ({
-  kind: e.kind, title: e.seats[0]?.types.join("、") || e.title, teachers: teachersOf(e), students: studentsOf(e), startsAt: e.startsAt, endsAt: e.endsAt, place: e.place, info: e.seats[0]?.info ?? "",
-  prices: Object.fromEntries(e.seats.flatMap((s) => s.students.map((x) => [x, s.price]))),
-  cancels: Object.fromEntries(e.seats.flatMap((s) => (s.students.length ? s.students : [""]).map((x) => [x, s.cancel]))),
-});
-export const missingIn = (f: EntryForm) => (f.endsAt <= f.startsAt ? "结束要晚于开始" : familyOf(f.kind) !== "block" && !f.teachers.length ? "还没选老师" : familyOf(f.kind) === "lesson" && !f.students.length ? "还没选学生" : (f.kind === "one" || f.kind === "group") && !f.title.trim() ? "还没选科目" : "");
+/** 单价和取消记在谁名下：有学生记学生，只有老师的行（值班、会议）记老师 */
+const keyOf = (s: Seat) => (s.students.length ? s.students : s.teachers.length ? s.teachers : [""]);
+const minutes = (e: Pick<Entry, "startsAt" | "endsAt">): [number, number] => { const d = dayStart(e.startsAt); return [(e.startsAt - d) / 60000, (e.endsAt - d) / 60000]; };
+export function formOf(e: Entry, session: Entry[] = [e]): EntryForm {
+  // 整场时间取人最多的那一段，其余的人单独记
+  const main = [...session].sort((a, b) => studentsOf(b).length - studentsOf(a).length || a.startsAt - b.startsAt)[0], seats = session.flatMap((x) => x.seats);
+  return {
+    kind: e.kind, title: e.seats[0]?.types.join("、") || e.title, teachers: teachersOf({ seats }), students: studentsOf({ seats }), startsAt: main.startsAt, endsAt: main.endsAt, place: e.place, info: e.seats[0]?.info ?? "",
+    prices: Object.fromEntries(seats.flatMap((s) => keyOf(s).map((x) => [x, s.price]))),
+    cancels: Object.fromEntries(seats.flatMap((s) => keyOf(s).map((x) => [x, s.cancel]))),
+    times: Object.fromEntries(session.filter((x) => x.startsAt !== main.startsAt || x.endsAt !== main.endsAt).flatMap((x) => x.seats.flatMap(keyOf).map((k) => [k, minutes(x)]))),
+  };
+}
+export const blankForm = (kind: Kind, startsAt: number, seed: Partial<EntryForm> = {}): EntryForm => ({ kind, title: "", teachers: [], students: [], startsAt, endsAt: startsAt + RULES[kind].minutes * 60000, place: "文定", info: "", prices: {}, cancels: {}, times: {}, ...seed });
+export const timeOf = (f: Pick<EntryForm, "startsAt" | "endsAt" | "times">, id: string): [number, number] => f.times[id] ?? minutes(f);
+
+/** 一张表单对应飞书里几件事：同一段时间到的学生一件，值班老师一人一件 */
+function partsOf(f: EntryForm): EntryForm[] {
+  if (!RULES[f.kind].own) return [f];
+  const day = dayStart(f.startsAt), cut = (teachers: string[], students: string[], [a, b]: [number, number]): EntryForm => ({ ...f, teachers, students, startsAt: day + a * 60000, endsAt: day + b * 60000 });
+  const by = new Map<string, string[]>();
+  for (const s of f.students) { const k = timeOf(f, s).join(); by.set(k, [...(by.get(k) ?? []), s]); }
+  const kids = [...by.values()].map((ids) => cut(f.kind === "evening" ? [] : f.teachers, ids, timeOf(f, ids[0])));
+  if (f.kind === "evening") return [...kids, ...f.teachers.map((t) => cut([t], [], timeOf(f, t)))];
+  return kids.length ? kids : [f];
+}
+/** 表单 → 要做的改动。was 是打开时的那几件事：人还在的沿用原来的编号，没动的不写 */
+export function changesOf(f: EntryForm, was: Entry[], people: Person[]): Change[] {
+  if (was.length === 1 && mixed(was[0]) && f.kind === "evening") { const [e] = was, entry = buildEntry(f, e, people); return sameEntry(e, entry) ? [] : [{ op: "update", id: e.id, rev: e.rev, entry: { ...entry, id: e.id } }]; }
+  const left = [...was], old = new Map(was.flatMap((e) => e.seats).map((s) => [keyOf(s)[0], s]));
+  const out = partsOf(f).map((p): Change | null => {
+    const ids = new Set([...p.students, ...p.teachers]), shared = (e: Entry) => (studentsOf(e).length > 0) === (p.students.length > 0) ? e.seats.flatMap(keyOf).filter((x) => ids.has(x)).length : 0;
+    const best = was.length === 1 && !RULES[f.kind].own ? left[0] : [...left].sort((a, b) => shared(b) - shared(a))[0], e = best && (shared(best) || was.length === 1) ? best : undefined;
+    if (e) left.splice(left.indexOf(e), 1);
+    const next = buildEntry(p, e, people);
+    // 从别的时段挪过来的人，优惠和时差跟着走；飞书行换新的
+    const entry = { ...next, seats: next.seats.map((s) => { const o = s.rid ? undefined : old.get(keyOf(s)[0]); return o ? { ...s, promo: o.promo, tz: o.tz, method: o.method || s.method } : s; }) };
+    return !e ? { op: "create", entry } : sameEntry(e, entry) ? null : { op: "update", id: e.id, rev: e.rev, entry: { ...entry, id: e.id, seriesId: e.seriesId } };
+  });
+  return [...out.filter((c) => c !== null), ...left.map((e): Change => ({ op: "remove", id: e.id, rev: e.rev }))];
+}
+/** 再加一位值班老师，默认补上还没人看的那段；都有人了就是整场 */
+export function gapFor(f: EntryForm): [number, number] {
+  const [a, b] = minutes(f), busy = f.teachers.map((t) => timeOf(f, t)).sort((x, y) => x[0] - y[0]);
+  let at = a;
+  for (const [x, y] of busy) { if (x > at) return [at, x]; at = Math.max(at, y); }
+  return at < b ? [at, b] : [a, b];
+}
+export function missingIn(f: EntryForm): string {
+  const r = RULES[f.kind], bad = [...f.teachers, ...f.students].some((x) => f.times[x] && f.times[x][1] <= f.times[x][0]);
+  if (f.endsAt <= f.startsAt || bad) return "结束要晚于开始";
+  if (r.picks === "subject" && !f.title.trim()) return "还没选科目";
+  if (f.kind === "duo" && f.teachers.length !== 2) return "要选两位老师";
+  if (r.teachers !== "maybe" && !f.teachers.length) return "还没选老师";
+  if ((r.students === "many" || r.students === "one") && f.kind !== "evening" && !f.students.length) return "还没选学生";
+  return f.teachers.length || f.students.length ? "" : f.kind === "evening" ? "还没选学生或值班老师" : "还没选人";
+}
+/** 单价没填的补上：学生看他上次同一科，值班看最近一次值班 */
+export function priced(f: EntryForm, all: Entry[]): EntryForm {
+  if (!RULES[f.kind].price) return f;
+  const duty = f.kind === "evening" ? all.filter((e) => e.kind === "evening" && e.startsAt < f.startsAt).sort((a, b) => b.startsAt - a.startsAt).flatMap((e) => e.seats).find((s) => !s.students.length && s.price)?.price ?? "" : "";
+  return { ...f, prices: Object.fromEntries([...f.students.map((s) => [s, f.prices[s] ?? (f.kind === "evening" ? "" : lastPrice(all, s, f.title, f.startsAt))]), ...(f.kind === "evening" ? f.teachers.map((t) => [t, f.prices[t] ?? duty]) : [])]) };
+}
+/** 换类型时留下能用的：人、时间、地点；一对一只留第一个人 */
+export function switchKind(f: EntryForm, kind: Kind): EntryForm {
+  const r = RULES[kind], was = RULES[f.kind], len = (f.endsAt - f.startsAt) / 60000;
+  // 晚托从放学后开始，别的课原来几点还是几点
+  if (kind === "evening" && len === was.minutes) f = { ...f, startsAt: dayStart(f.startsAt) + 17 * HOUR, endsAt: dayStart(f.startsAt) + 17 * HOUR + len * MINUTE };
+  return { ...f, kind, title: r.picks === was.picks && r.picks === "subject" ? f.title : "", teachers: r.teachers === "one" ? f.teachers.slice(0, 1) : f.teachers, students: r.students === "none" ? [] : r.students === "one" ? f.students.slice(0, 1) : f.students, endsAt: len === was.minutes ? f.startsAt + r.minutes * 60000 : f.endsAt, times: {} };
+}
+/** 某位老师最近几周开着的班：新建班课时把名单和单价一起带过来 */
+export function classesOf(all: Entry[], teachers: string[], now: number): Entry[] {
+  const seen = new Map<string, Entry>();
+  for (const e of all.filter((x) => x.kind === "group" && x.startsAt < now + 14 * DAY && studentsOf(x).length > 1 && (!teachers.length || teachersOf(x).some((t) => teachers.includes(t)))).sort((a, b) => a.startsAt - b.startsAt)) seen.set(`${e.title}|${teachersOf(e).join()}|${[...studentsOf(e)].sort().join()}`, e);
+  return [...seen.values()].reverse().slice(0, 6);
+}
+/** 名称常用什么，点一下就填 */
+export const NAMES: Partial<Record<Kind, string[]>> = { drill: ["刷题自习", "作业", "自习刷题（雅思）"], exam: ["模考", "入学测试", "雅思考试", "A-Level考试"], team: ["例会", "教研会议", "培训", "申导会"], duo: ["一对一会议", "对接会"], consult: ["申请咨询", "到访咨询", "学生规划"], block: ["空出", "请假", "休息", "前台"] };
+
+/** 重复：第一次用原来的，后面的都是新行 */
+export const onDay = (c: Change, day: number, first: number): Change => (c.op !== "create" || day === first ? c : { op: "create", entry: { ...c.entry, startsAt: c.entry.startsAt + day - first, endsAt: c.entry.endsAt + day - first, seats: c.entry.seats.map((s) => ({ ...s, rid: null })) } });
+/** 后面几周里一模一样的那几次：同类同名、同样的人、同一个周几的同一时间。飞书里来的课没有系列编号，只能照样子认 */
+export function followersOf(e: Entry, all: Entry[]): Entry[] {
+  const key = (x: Entry) => [x.kind, x.title, weekday(x.startsAt), ...minutes(x), x.place, teachersOf(x).sort(), studentsOf(x).sort()].join("|"), k = key(e);
+  return e.kind === "evening" ? [] : all.filter((x) => x.startsAt > e.startsAt && !isCancelled(x) && key(x) === k).sort((a, b) => a.startsAt - b.startsAt).slice(0, 30);
+}
+/** 把这次的改法照搬到后面一次：时间挪同样多，取消只算这一次的 */
+export const followChange = (f: EntryForm, e: Entry, x: Entry, people: Person[]): Change[] => changesOf({ ...f, startsAt: x.startsAt + f.startsAt - e.startsAt, endsAt: x.endsAt + f.endsAt - e.endsAt, cancels: formOf(x).cancels }, [x], people);
+/** 晚托有学生、没老师的那几段 */
+export function uncovered(f: EntryForm): [number, number][] {
+  if (f.kind !== "evening" || !f.students.length) return [];
+  const kids = f.students.map((s) => timeOf(f, s)), a = Math.min(...kids.map((x) => x[0])), b = Math.max(...kids.map((x) => x[1]));
+  const out: [number, number][] = []; let at = a;
+  for (const [x, y] of f.teachers.filter((t) => !f.cancels[t]).map((t) => timeOf(f, t)).sort((x, y) => x[0] - y[0])) { if (x > at) out.push([at, Math.min(x, b)]); at = Math.max(at, y); }
+  if (at < b) out.push([at, b]);
+  return out;
+}
+
+/** 以后月份的学生课先进草稿，家长确认了才进课表 */
+export const draftable = (kind: Kind) => kind === "one" || kind === "group";
 
 export const withCalendar = (e: EntryInput, people: Person[]): EntryInput => ({ ...e, seats: e.seats.map((s) => ({ ...s, calendar: s.calendar || (people.find((p) => p.role === "teacher" && p.id === s.teachers[0])?.openId ?? "") })) });
 export interface Way { kind: "skip" | "sub" | "move" | "cancel"; title: string; detail: string; entry: EntryInput }

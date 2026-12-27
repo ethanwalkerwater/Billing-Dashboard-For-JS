@@ -93,7 +93,7 @@ export function createApi(deps: Deps) {
     return { account, core: c };
   }
   const staff = (me: Me) => { if (me.account.role !== "staff") fail(403, "只有教务可以操作"); };
-  const need = (me: Me, phase: Phase, what: string) => { if (me.core.settings.phase < phase) fail(409, `现在还不能${what}，请先在「并行」里切到下一步`); };
+  const need = (me: Me, phase: Phase, what: string) => { if (me.core.settings.phase < phase) fail(409, `现在还不能${what}，请先在「飞书同步」里切到下一步`); };
 
   // ---------- 看：按身份裁剪。老师和家长的接口里没有单价、取消档位和别的学生 ----------
   const nameOf = (c: Core) => { const m = new Map(c.people.map((p) => [p.id, p.name])); return (id: string) => m.get(id) ?? id; };
@@ -328,7 +328,7 @@ export function createApi(deps: Deps) {
       const now = new Map((await store.byIds(logs.map((l) => l.entryId))).map((e) => [e.id, e]));
       const changes = logs.map((log): Change => {
       const cur = now.get(log.entryId)!;
-      if ((cur?.rev ?? 0) !== (log.after?.rev ?? 0)) fail(409, logs.length > 1 ? "其中有日程后来又改过，请到「并行」里逐条撤回" : "这个日程后来又改过，不能直接撤回");
+      if ((cur?.rev ?? 0) !== (log.after?.rev ?? 0)) fail(409, logs.length > 1 ? "其中有日程后来又改过，请到「飞书同步」里逐条撤回" : "这个日程后来又改过，不能直接撤回");
       return !log.before ? { op: "remove", id: cur.id, rev: cur.rev } : !log.after ? { op: "create", entry: { ...log.before, seats: log.before.seats.map((s) => ({ ...s, rid: null })) } } : { op: "update", id: cur.id, rev: cur.rev, entry: restore(log.before, cur) };
       });
       // 撤回的是一次发布：课撤掉，草稿回到发布之前

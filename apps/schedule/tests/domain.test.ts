@@ -1,4 +1,4 @@
-import { buildEntry, formOf, lastPrice, leaveWays, missingIn, settledBy, shortTitle } from "../src/domain/staff"; import { icsOf } from "../src/domain/agenda";
+import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, gapFor, lastPrice, leaveWays, missingIn, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -9,7 +9,7 @@ import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
 import { DAY, HOUR, at, clock, dateKey, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
-import type { Entry, Person, Plan } from "../src/domain/types";
+import type { Change, Entry, EntryInput, Kind, Person, Plan } from "../src/domain/types";
 
 let n = 0;
 const row = (o: Partial<Row> & { on: string; from: string; to: string }): Row => {
@@ -211,4 +211,82 @@ test("两位老师的课，请假的是第二位：换掉的是请假那位，�
 test("一起上的课拆成每人一份草稿，单价各是各的", () => {
   const [g] = assemble([row({ on: "2027-01-01", from: "10:00", to: "12:00", method: "1v2班课", students: ["s1"], price: "500" }), row({ on: "2027-01-01", from: "10:00", to: "12:00", method: "1v2班课", students: ["s2"], price: "450" })]);
   assert.deepEqual(itemsOf(g).map((i) => [i.student, i.price]), [["s1", "500"], ["s2", "450"]]);
+});
+
+/** 保存以后飞书回读，拼出来还得是原来那几件 */
+const viaFeishu = (list: EntryInput[]) => assemble(list.flatMap((e) => e.seats.map((s, i): Row => ({ ...s, rid: s.rid ?? `n${++n}_${i}`, startsAt: e.startsAt, endsAt: e.endsAt, place: e.place }))));
+const entriesIn = (cs: Change[]) => cs.flatMap((c) => (c.op === "remove" ? [] : [c.entry]));
+const brief = (es: EntryInput[]) => es.map((e) => `${e.kind} ${clock(e.startsAt)}-${clock(e.endsAt)} ${[...teachersOf(e), ...e.seats.flatMap((s) => s.students)].join("/")}`).sort();
+
+test("晚托班：学生 17–20 点、值班老师只值一小时，各写各的行；飞书回读还是这几件，再打开还是同一晚", () => {
+  const f = { ...blankForm("evening", at("2026-12-29", "17:00")), students: ["s1", "s2", "s3"], teachers: ["陈老师", "Chris"], times: { s3: [1080, 1200], 陈老师: [1140, 1200], Chris: [1020, 1140] } as Record<string, [number, number]>, prices: { 陈老师: "800", Chris: "800" } };
+  const made = entriesIn(changesOf(f, [], people));
+  assert.deepEqual(brief(made), ["evening 17:00-19:00 Chris", "evening 17:00-20:00 s1/s2", "evening 18:00-20:00 s3", "evening 19:00-20:00 陈老师"]);
+  for (const e of made) for (const s of e.seats) { assert.deepEqual([s.types, s.method], [["晚托班"], "晚托班"], "账单只认课程类型「晚托班」"); assert.ok(!s.students.length || !s.teachers.length); }
+  const back = viaFeishu(made);
+  assert.deepEqual(brief(back), brief(made));
+  const night = sessionOf(back.find((e) => teachersOf(e)[0] === "陈老师")!, back), again = formOf(night[0], night);
+  assert.equal(night.length, 4);
+  assert.deepEqual([clock(again.startsAt), clock(again.endsAt), again.times["陈老师"], again.times.s1], ["17:00", "20:00", [1140, 1200], undefined]);
+  assert.deepEqual(changesOf(again, night, people), [], "没改就不写");
+  // s3 也从 17 点开始：并进大家那一件，原来那件去掉；老师的行不动
+  const { s3: _, ...times } = again.times, merged = changesOf({ ...again, times }, night, people);
+  assert.deepEqual(merged.map((c) => c.op).sort(), ["remove", "update"]);
+  assert.equal(findConflicts({ ...made.find((e) => e.seats[0].students.includes("s1"))!, seats: made.flatMap((e) => e.seats) }, assemble([row({ on: "2026-12-29", from: "18:00", to: "19:00", teachers: ["王老师"] })]))[0].level, "warn", "晚托中间去上一对一只提醒");
+});
+
+test("晚托加值班老师：默认补没人看的那段；师生写在同一行的旧记录不拆", () => {
+  const f = { ...blankForm("evening", at("2026-12-29", "17:00")), students: ["s1"] };
+  assert.deepEqual(gapFor(f), [1020, 1200]);
+  assert.deepEqual(gapFor({ ...f, teachers: ["Chris"], times: { Chris: [1020, 1140] } }), [1140, 1200]);
+  assert.deepEqual(uncovered({ ...f, teachers: ["Chris"], times: { Chris: [1080, 1140] } }), [[1020, 1080], [1140, 1200]]);
+  const [old] = assemble([row({ on: "2026-12-29", from: "17:00", to: "20:00", types: ["晚托班"], method: "晚托班", teachers: ["陈老师", "Chris"] })]);
+  assert.deepEqual(sessionOf(old, [old]), [old]);
+  const cs = changesOf({ ...formOf(old), endsAt: old.endsAt - HOUR }, [old], people);
+  assert.equal(cs.length, 1); assert.equal(entriesIn(cs)[0].seats.length, 1);
+  assert.equal(priced({ ...f, teachers: ["Chris"] }, assemble([row({ on: "2026-12-22", from: "19:00", to: "20:00", types: ["晚托班"], method: "晚托班", students: [], price: "800" })])).prices.Chris, "800");
+});
+
+test("每一类新建出来，飞书回读都还是这一类", () => {
+  const who: Record<Kind, [string[], string[], string]> = { one: [["Chris"], ["s1"], "IG数学"], group: [["Chris"], ["s1", "s2"], "雅思写作"], drill: [[], ["s1", "s2"], ""], evening: [["Chris"], ["s1"], ""], exam: [[], ["s1", "s2"], "雅思机考"], team: [["Chris", "陈老师", "王老师"], [], "期末安排"], duo: [["Chris", "陈老师"], [], "聊排课"], parent: [["Chris"], ["s1"], ""], consult: [["Chris"], ["s1"], "面试"], block: [[], ["s1"], "出国"] };
+  for (const [kind, [teachers, students, title]] of Object.entries(who) as [Kind, [string[], string[], string]][]) {
+    const f = { ...blankForm(kind, at("2026-12-29", "10:00")), teachers, students, title, info: "内容" };
+    assert.equal(missingIn(f), "", kind);
+    const made = entriesIn(changesOf(f, [], people));
+    assert.deepEqual(brief(viaFeishu(made)), brief(made), kind);
+    assert.ok(made.every((e) => e.kind === kind), `${kind} → ${made.map((e) => e.kind)}`);
+  }
+  assert.equal(missingIn({ ...blankForm("drill", at("2026-12-29", "10:00")), students: ["s1"] }), "", "自习可以没有老师");
+  assert.equal(missingIn({ ...blankForm("duo", at("2026-12-29", "10:00")), teachers: ["Chris"] }), "要选两位老师");
+});
+
+test("重复：一周几次、隔周、每月几号或第几个周几；点掉的不排", () => {
+  const first = at("2026-12-29", "00:00"), keys = (l: number[]) => l.map((d) => dateKey(d).slice(5)); // 周二
+  const w = { ...repeatFrom(first, "week"), days: [1, 3], until: at("2027-01-15", "00:00") };
+  assert.deepEqual(keys(datesOf(w, first)), ["12-29", "12-31", "01-05", "01-07", "01-12", "01-14"]);
+  assert.deepEqual(keys(keptDates({ ...w, skip: [at("2026-12-31", "00:00")] }, first)), ["12-29", "01-05", "01-07", "01-12", "01-14"]);
+  assert.deepEqual(keys(datesOf({ ...w, gap: 2 }, first)), ["12-29", "12-31", "01-12", "01-14"]);
+  assert.deepEqual(keys(datesOf({ ...w, days: [0], end: "count", count: 2 }, first)), ["01-04", "01-11"], "没勾开始那天就从下一个周几算起");
+  assert.deepEqual(keys(datesOf({ ...repeatFrom(at("2027-01-31", "00:00"), "month"), end: "count", count: 3 }, at("2027-01-31", "00:00"))), ["01-31", "03-31", "05-31"], "没有 31 号的月份跳过");
+  assert.deepEqual(keys(datesOf({ ...repeatFrom(first, "month"), by: "nth", end: "count", count: 3 }, first)), ["12-29", "03-30", "06-29"], "第五个周二");
+  assert.equal(datesOf({ ...repeatFrom(first, "day"), end: "count", count: 999 }, first).length, 60);
+  assert.equal(dateKey(repeatFrom(first, "week").until), "2027-01-31", "离月底太近就排到下月底");
+  assert.equal(repeatText({ ...w, days: [3, 1] }, first), "每周二、四");
+});
+
+test("改一次、后面几周跟着改：时间挪同样多，已取消的和别的时间的不动", () => {
+  const es = assemble(["2026-12-01", "2026-12-08", "2026-12-15", "2026-12-22"].map((on, i) => row({ on, from: "17:00", to: "19:00", cancel: i === 2 ? "学生病假-0%" : "" })));
+  const later = followersOf(es[0], es);
+  assert.deepEqual(later.map((e) => dateKey(e.startsAt)), ["2026-12-08", "2026-12-22"]);
+  const f = { ...formOf(es[0]), startsAt: es[0].startsAt + DAY + HOUR, endsAt: es[0].endsAt + DAY + HOUR, cancels: { s1: "2h-50%" } };
+  const [c] = followChange(f, es[0], later[0], people);
+  assert.ok(c.op === "update" && dateKey(c.entry.startsAt) === "2026-12-09" && clock(c.entry.startsAt) === "18:00" && c.entry.seats[0].cancel === "" && c.entry.seats[0].rid === later[0].seats[0].rid);
+});
+
+test("一晚的晚托学生合成一条，老师值班和取消的不合", () => {
+  const es = assemble([row({ on: "2026-12-28", from: "16:30", to: "20:30", types: ["晚托班"], teachers: [], students: ["s1"] }), row({ on: "2026-12-28", from: "17:00", to: "20:00", types: ["晚托班"], teachers: [], students: ["s2"] }), row({ on: "2026-12-28", from: "17:00", to: "18:00", types: ["晚托班"], teachers: ["Chris"], students: [] })]);
+  const [night, duty] = foldNights(es);
+  assert.equal(foldNights(es).length, 2);
+  assert.deepEqual([clock(night.startsAt), clock(night.endsAt), night.seats.length], ["16:30", "20:30", 2]);
+  assert.equal(clock(duty.endsAt), "18:00");
 });

@@ -8,10 +8,11 @@ export interface Block extends Entry { layer: "live" | "draft" | "ghost"; planId
 export interface StaffCtx {
   me: Me; people: Person[]; now: number;
   name: (id: string) => string;
-  open: (e: Entry) => void;
-  create: (seed: Partial<EntryInput> & { teachers?: string[]; students?: string[] }) => void;
+  /** 点一下先看小卡片，要改再进编辑面板 */
+  open: (e: Entry, at?: HTMLElement) => void;
+  edit: (e: Entry) => void;
+  create: (seed: Partial<EntryInput> & { teachers?: string[]; students?: string[] }, like?: Entry) => void;
   apply: (input: { changes: import("@/domain/types").Change[]; via?: "ai" | "manual"; done: string }) => Promise<boolean>;
-
 }
 export const Ctx = createContext<StaffCtx>(null as never);
 export const useStaff = () => useContext(Ctx);

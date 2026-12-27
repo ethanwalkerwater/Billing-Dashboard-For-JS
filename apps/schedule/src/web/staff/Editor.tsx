@@ -1,101 +1,179 @@
-import { Trash2 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { Trash2, TriangleAlert, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { findConflicts } from "@/domain/conflict";
-import { buildEntry, formOf, lastPrice, missingIn } from "@/domain/staff";
-import { DAY, HOUR, at, clock, dateKey, dayLabel, isMonth, span, toMinutes } from "@/domain/time";
-import { CANCEL_TIERS, KINDS, PLACES, familyOf } from "@/domain/types";
+import type { Conflict } from "@/domain/conflict";
+import { itemsOf } from "@/domain/plan";
+import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel } from "@/domain/repeat";
+import type { Every, Repeat } from "@/domain/repeat";
+import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, gapFor, isAllDay, missingIn, onDay, priced, sessionOf, switchKind, timeOf, uncovered } from "@/domain/staff";
+import type { EntryForm } from "@/domain/staff";
+import { DAY, HOUR, MINUTE, WEEKDAYS, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, span, weekday } from "@/domain/time";
+import { CANCEL_TIERS, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "@/domain/types";
 import type { Change, Entry, EntryInput, Family, Kind } from "@/domain/types";
-import { ConflictMark, Glyph, PeoplePicker, Segmented, Sheet } from "../ui";
+import { call, invalidate, requestId } from "../client";
+import { Combo, DatePick, Glyph, MonthCal, PeoplePicker, Segmented, Select, Sheet, Stepper, Switch, TimePick, arrow, useToast } from "../ui";
 import { useEntries } from "./Board";
 import { conflictText, useStaff } from "./model";
 
 type Draft = Partial<EntryInput> & { teachers?: string[]; students?: string[] };
 const FIRST: Record<Family, Kind> = { lesson: "one", meeting: "team", block: "block" };
 const kindsIn = (f: Family) => (Object.keys(KINDS) as Kind[]).filter((k) => KINDS[k].family === f);
+const TIERS = ["", ...CANCEL_TIERS].map((id) => ({ id, label: TIER_TEXT[id] }));
+const lengthOf = (m: number) => (m < 60 ? `${m} 分钟` : m % 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m / 60} 小时`);
+const Row = ({ label, children, top }: { label: string; children: ReactNode; top?: boolean }) => <div className={`row${top ? " top" : ""}`}><span className="lb">{label}</span><div className="ct">{children}</div></div>;
 
-/** 新建和修改用同一张表。边填边查撞课，撞了就不能保存 */
-export function Editor({ entry, seed, readOnly, onClose }: { entry?: Entry; seed?: Draft; readOnly?: boolean; onClose: () => void }) {
+/** 新建和修改用同一张表，每一类只出现它用得上的栏。边填边查撞课，撞了就不能保存 */
+export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: Draft; like?: Entry; onClose: () => void }) {
   const { people, name, apply, me, now } = useStaff();
-  const from = entry ?? seed ?? {};
-  const [was] = useState(() => entry && formOf(entry));
-  const [kind, setKind] = useState<Kind>(from.kind ?? "one");
-  const [title, setTitle] = useState(was?.title ?? "");
-  const [teachers, setTeachers] = useState(was?.teachers ?? seed?.teachers ?? []);
-  const [students, setStudents] = useState(was?.students ?? seed?.students ?? []);
-  const start = from.startsAt ?? now;
-  const [day, setDay] = useState(dateKey(start));
-  const [a, setA] = useState(clock(start));
-  const [b, setB] = useState(clock(from.endsAt ?? start + 2 * HOUR));
-  const [place, setPlace] = useState(from.place ?? PLACES[0]);
-  const [info, setInfo] = useState(was?.info ?? "");
-  const [prices, setPrices] = useState<Record<string, string>>(was?.prices ?? {});
-  const [cancels, setCancels] = useState<Record<string, string>>(was?.cancels ?? {});
-  const [weeks, setWeeks] = useState(1);
+  const toast = useToast();
+  const start = entry?.startsAt ?? seed?.startsAt ?? now;
+  const night = useEntries(start - DAY, start + DAY);
+  const [was] = useState(() => (entry ? sessionOf(entry, night.entries ?? []) : []));
+  const [first] = useState<EntryForm>(() => {
+    if (entry) return formOf(entry, was);
+    if (like) { const s = sessionOf(like, night.entries ?? []); return { ...formOf(like, s), startsAt: start, endsAt: start + like.endsAt - like.startsAt, cancels: {} }; }
+    return blankForm(seed?.kind ?? "one", start, { teachers: seed?.teachers ?? [], students: seed?.students ?? [], ...(seed?.endsAt ? { endsAt: seed.endsAt } : {}) });
+  });
+  const [f, setF] = useState(first);
+  const set = (p: Partial<EntryForm>) => { setSure(false); setF((x) => ({ ...x, ...p })); };
+  const [rep, setRep] = useState<Repeat>(() => ({ ...repeatFrom(dayStart(start), "week"), every: "none" }));
+  const [draft, setDraft] = useState(true);
+  const [follow, setFollow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sure, setSure] = useState(false);
-  const locked = readOnly || me.phase < 3;
-  const family = familyOf(kind);
+  const [ask, setAsk] = useState(false);
+  const live = useRef(false);
 
+  const rule = RULES[f.kind], family = familyOf(f.kind), day = dayStart(f.startsAt), a = minuteOfDay(f.startsAt), b = Math.round((f.endsAt - day) / MINUTE), whole = isAllDay(f);
+  const dates = useMemo(() => (entry ? [day] : keptDates(rep, day)), [rep, day, entry]);
+  const last = dates[dates.length - 1] ?? day;
+  const near = useEntries(day - DAY, last + 2 * DAY), past = useEntries(day - 35 * DAY, day), ahead = useEntries(start, start + 90 * DAY);
   const staff = useMemo(() => people.filter((p) => p.role === "teacher"), [people]);
   const kids = useMemo(() => people.filter((p) => p.role === "student"), [people]);
-  const subjects = useMemo(() => [...new Set(staff.filter((t) => !teachers.length || teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))], [staff, teachers]);
-  const valid = /^\d{4}-\d\d-\d\d$/.test(day) && isMonth(day.slice(0, 7)) && toMinutes(b) > toMinutes(a);
-  const startsAt = valid ? at(day, a) : start, endsAt = valid ? at(day, b) : start + HOUR;
-  const near = useEntries(startsAt - DAY, startsAt + ((weeks - 1) * 7 + 1) * DAY);
+  const full = useMemo(() => priced(f, past.entries ?? []), [f, past.entries]);
+  const missing = missingIn(f) || (!entry && !dates.length ? "重复里一天都没选" : "");
 
-  // 新加的学生带上他上次同一科的单价；手动改过的不动
-  const past = useEntries(startsAt - 35 * DAY, startsAt);
-  const priceOf = Object.fromEntries(students.map((s) => [s, prices[s] ?? lastPrice(past.entries ?? [], s, title, startsAt)]));
-  const typed = JSON.stringify({ kind, title, teachers, students, startsAt, endsAt, place, info, prices, cancels });
-  const form = { kind, title, teachers, students, startsAt, endsAt, place, info, prices: priceOf, cancels };
-  const first = useRef(typed);
-  const next = useMemo(() => buildEntry(form, entry, people), [kind, title, startsAt, endsAt, place, teachers, students, info, JSON.stringify(priceOf), cancels, people, entry]); // eslint-disable-line react-hooks/exhaustive-deps
+  const mine = useMemo(() => new Set(was.map((e) => e.id)), [was]);
+  const base = useMemo(() => (missing ? [] : changesOf(full, was, people)), [full, was, people, missing]);
+  const later = useMemo(() => (entry ? followersOf(entry, ahead.entries ?? []) : []), [entry, ahead.entries]);
+  const changes = useMemo(() => (entry ? [...base, ...(follow ? later.flatMap((x) => followChange(full, entry, x, people)) : [])] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)))), [base, dates, day, entry, follow, full, later, people]);
+  // 哪几天撞课：重复的预览里标出来，可以只去掉那几天
+  const bad = useMemo(() => {
+    const all = (near.entries ?? []).concat(follow ? ahead.entries ?? [] : []), skip = new Set([...mine, ...(follow ? later.map((x) => x.id) : [])]), out = new Map<number, Conflict[]>();
+    for (const c of changes) if (c.op !== "remove") { const hit = findConflicts({ ...c.entry, id: undefined }, all, skip); if (hit.length) out.set(dayStart(c.entry.startsAt), [...(out.get(dayStart(c.entry.startsAt)) ?? []), ...hit]); }
+    return out;
+  }, [changes, near.entries, ahead.entries, mine, follow, later]);
+  const clash = [...bad.values()].flat(), stop = clash.some((c) => c.level === "stop"), badDays = [...bad].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
 
-  const all = near.entries ?? [];
-  const repeat = Array.from({ length: weeks }, (_, i): EntryInput => ({ ...next, startsAt: next.startsAt + i * 7 * DAY, endsAt: next.endsAt + i * 7 * DAY, seats: i ? next.seats.map((s) => ({ ...s, rid: null })) : next.seats }));
-  const bad = repeat.flatMap((x) => findConflicts({ ...x, id: entry?.id }, all));
-  const stop = bad.some((c) => c.level === "stop");
-  const dirty = !locked && typed !== first.current;
-  const missing = valid ? missingIn(form) : "结束要晚于开始";
+  const free = f.kind === "one" || f.kind === "group" ? f.students.filter((s) => !full.prices[s] && !f.cancels[s]) : [];
+  const gaps = missing ? [] : uncovered(f);
+  const notes = [...new Set(clash.map((c) => conflictText(c, name)))].concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
+  const month = monthKey(now), toDraft = !entry && draft && draftable(f.kind) ? dates.filter((d) => monthKey(d) > month) : [], months = [...new Set(dates.filter((d) => monthKey(d) > month).map(monthKey))];
+  const dirty = JSON.stringify(f) !== JSON.stringify(first) || rep.every !== "none";
+  const many = dates.length > 1 ? 1 : 3, tooMany = changes.length > MAX_TIMES;
 
-  const free = kind === "one" || kind === "group" ? students.filter((s) => !priceOf[s] && !cancels[s]) : [];
-  const notes = [...bad.map((c) => conflictText(c, name)), ...(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [])];
   const save = async () => {
     if (notes.length && !sure) { setSure(true); return; }
+    if (!changes.length) { onClose(); return; }
     setBusy(true);
-    const changes: Change[] = entry ? [{ op: "update", id: entry.id, rev: entry.rev, entry: { ...next, id: entry.id } }] : repeat.map((x) => ({ op: "create", entry: x }));
-    const ok = await apply({ changes, done: entry ? "已保存" : weeks > 1 ? `已新建 ${weeks} 节` : "已新建" });
+    const drafts = new Set(toDraft), series = dates.length > 1 ? requestId() : null;
+    const now = changes.filter((c) => c.op !== "create" || !drafts.has(dayStart(c.entry.startsAt))).map((c): Change => (c.op === "create" && series ? { op: "create", entry: { ...c.entry, seriesId: series } } : c));
+    const items = changes.flatMap((c) => (c.op === "create" && drafts.has(dayStart(c.entry.startsAt)) ? itemsOf(c.entry) : []));
+    const what = entry ? (follow ? `这次和后面 ${later.length} 次都改好了` : "已保存") : drafts.size ? `${now.length ? `${dates.length - drafts.size} 节进了课表，` : ""}${drafts.size} 节放进了草稿` : dates.length > 1 ? `已新建 ${dates.length} 次` : "已新建";
+    // 先写课表再放草稿；草稿没放成时再点一次，只补草稿
+    let ok = live.current || !now.length || (live.current = await apply({ changes: now, done: what }));
+    if (ok && items.length) try {
+      for (const m of new Set(items.map((x) => monthKey(x.startsAt)))) await call("POST", "/plans/add", { month: m, items: items.filter((x) => monthKey(x.startsAt) === m) });
+      invalidate("/plans"); if (!now.length) toast({ text: what });
+    } catch (e) { toast({ text: (e as Error).message, bad: true }); ok = false; }
     setBusy(false);
     if (ok) onClose();
   };
-  const remove = async () => { setBusy(true); const ok = await apply({ changes: [{ op: "remove", id: entry!.id, rev: entry!.rev }], done: "已删除" }); setBusy(false); if (ok) onClose(); };
-  const [ask, setAsk] = useState(false);
-  const shift = (v: string) => { const len = toMinutes(b) - toMinutes(a); setA(v); if (v && len > 0) { const m = Math.min(toMinutes(v) + len, 23 * 60 + 45); setB(`${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`); } };
+  const remove = async () => { setBusy(true); const list = [...was, ...(follow ? later : [])]; const ok = await apply({ changes: list.map((e) => ({ op: "remove", id: e.id, rev: e.rev })), done: list.length > 1 ? `已删除 ${list.length} 个` : "已删除" }); setBusy(false); if (ok) onClose(); };
+  const shift = (m: number) => set({ startsAt: day + m * MINUTE, endsAt: day + Math.min(m + b - a, 24 * 60 - 15) * MINUTE });
+  const move = (d: number) => { set({ startsAt: d + a * MINUTE, endsAt: d + b * MINUTE }); setRep((r) => (r.every === "none" ? r : { ...repeatFrom(d, r.every), gap: r.gap, by: r.by, end: r.end, count: r.count, days: r.days.length > 1 ? r.days : [weekday(d)] })); };
+  const own = (id: string, k: 0 | 1, v: number) => { const t = [...timeOf(f, id)] as [number, number]; if (k === 0) { t[1] = Math.min(t[1] + v - t[0], 24 * 60 - 15); t[0] = v; } else t[1] = v; const times = { ...f.times }; if (t[0] === a && t[1] === b) delete times[id]; else times[id] = t; set({ times }); };
+  const setTeachers = (teachers: string[]) => { const add = teachers.find((t) => !f.teachers.includes(t)), times = { ...f.times }; if (f.kind === "evening" && add) { const g = gapFor(f); if (g[0] !== a || g[1] !== b) times[add] = g; } set({ teachers, times }); };
+  const drop = (id: string) => set({ teachers: f.teachers.filter((x) => x !== id), students: f.students.filter((x) => x !== id) });
+
+  // 科目：先列这位老师教的，再列上过的
+  const subjects = useMemo(() => {
+    const his = [...new Set(staff.filter((t) => f.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))], used = new Map<string, number>();
+    for (const e of past.entries ?? []) if (draftable(e.kind)) for (const t of new Set(e.seats.flatMap((s) => s.types))) used.set(t, (used.get(t) ?? 0) + 1);
+    return [{ name: his.length ? "老师教的" : "", items: his }, { name: his.length ? "其他科目" : "", items: [...new Set([...[...used].sort((x, y) => y[1] - x[1]).map(([t]) => t), ...staff.flatMap((t) => t.subjects ?? [])])] }];
+  }, [staff, f.teachers, past.entries]);
+  const classes = f.kind === "group" && !entry && !f.students.length ? classesOf(past.entries ?? [], f.teachers, now) : [];
+  const person = (id: string, teacher: boolean) => { const [x, y] = timeOf(f, id); return (
+    <li key={id} className={f.cancels[id] ? "off" : ""}><b>{name(id)}</b>
+      {rule.own && <span className="tt"><TimePick label={`${name(id)}${teacher ? "开始" : "到"}`} value={x} onChange={(v) => own(id, 0, v)} />–<TimePick label={`${name(id)}${teacher ? "结束" : "走"}`} from={x} value={y} onChange={(v) => own(id, 1, v)} /></span>}
+      {rule.price && !(f.kind === "evening" && !teacher) && <label className="price"><span>¥</span><input inputMode="decimal" aria-label={`${name(id)}单价`} value={full.prices[id] ?? ""} placeholder="单价" onChange={(e) => set({ prices: { ...f.prices, [id]: e.target.value.replace(/[^\d.]/g, "") } })} /></label>}
+      <Select className="plain" label={`${name(id)}上不上`} value={f.cancels[id] ?? ""} options={teacher || f.kind === "evening" ? TIERS.filter((t) => !t.id || t.id === "提前取消-0%" || t.id === f.cancels[id]).map((t) => ({ id: t.id, label: t.id ? "不来" : teacher ? "值班" : "会来" })) : TIERS} onChange={(v) => set({ cancels: { ...f.cancels, [id]: v } })} />
+      <button type="button" className="icon" aria-label={`去掉${name(id)}`} onClick={() => drop(id)}><X size={14} strokeWidth={2.4} /></button></li>); };
 
   return (
-    <Sheet title={entry ? entry.title : "新建日程"} onClose={onClose} dirty={dirty} footer={locked ? <p className="quiet">{readOnly ? "这是还没发布的草稿，到「下月排课」里改" : "现在课表以飞书为准，这里只能看"}</p> : <>
-      {notes.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><ConflictMark label={stop ? "撞课，不能保存" : "请留意"} /><ul>{notes.slice(0, 4).map((t, i) => <li key={i}>{t}</li>)}{notes.length > 4 && <li>还有 {notes.length - 4} 处</li>}</ul></div>}
-      {entry && entry.startsAt > now && (ask ? <span className="sure">删掉后可以马上撤回<button className="btn sm danger" disabled={busy} onClick={remove}>删除</button><button className="btn sm" onClick={() => setAsk(false)}>留着</button></span> : <button className="btn ghost" onClick={() => setAsk(true)}><Trash2 size={16} />删除</button>)}
+    <Sheet title={entry ? "修改日程" : "新建日程"} onClose={onClose} dirty={dirty} footer={<>
+      {notes.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div><b>{stop ? "撞课，不能保存" : "请留意"}</b><ul>{notes.slice(0, many).map((t) => <li key={t}>{t}</li>)}{notes.length > many && <li>还有 {notes.length - many} 处</li>}</ul>{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
+      {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{follow ? `删除这 ${later.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
-      {missing && <span className="quiet">{missing}</span>}
-      <button className="btn primary" disabled={busy || !!missing || stop} onClick={save}>{busy ? "正在写入飞书" : sure && notes.length ? "仍然保存" : "保存"}</button></>}>
-      <fieldset disabled={locked} className="form">
-        <Segmented label="大类" value={family} onChange={(f) => setKind(FIRST[f])} options={[{ id: "lesson", label: "课程" }, { id: "meeting", label: "会议" }, { id: "block", label: "占用" }]} />
-        {family !== "block" && <div className="kinds" role="radiogroup" aria-label="类型">{kindsIn(family).map((k) => <button type="button" key={k} role="radio" aria-checked={k === kind} className={`kind k-${k}`} onClick={() => setKind(k)}><Glyph kind={k} size={14} />{KINDS[k].label}</button>)}</div>}
-        <label className="field"><span>{family === "lesson" ? "科目" : "名称"}</span><input list="subjects" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={family === "lesson" ? "选科目或输入" : family === "meeting" ? "例会" : "空出"} required={kind === "one" || kind === "group"} /><datalist id="subjects">{family === "lesson" && subjects.map((s) => <option key={s} value={s} />)}</datalist></label>
-        <div className="field"><span>老师</span><PeoplePicker people={staff} value={teachers} onChange={setTeachers} multi label="老师" placeholder="输入名字" /></div>
-        {(family !== "meeting" || kind === "parent" || kind === "consult") && <div className="field"><span>学生</span><PeoplePicker people={kids} value={students} onChange={setStudents} multi label="学生" placeholder="输入名字或学号尾号" /></div>}
-        <div className="when">
-          <label className="field"><span>日期</span><input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
-          <label className="field"><span>开始</span><input type="time" step={900} value={a} onChange={(e) => shift(e.target.value)} /></label>
-          <label className="field"><span>结束</span><input type="time" step={900} value={b} onChange={(e) => setB(e.target.value)} /></label>
-        </div>
-        {family !== "block" && <div className="field"><span>地点</span><div className="chips" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === place} onClick={() => setPlace(p)}>{p}</button>)}</div></div>}
-        {!entry && family !== "block" && <label className="field"><span>重复</span><select value={weeks} onChange={(e) => setWeeks(Number(e.target.value))}><option value={1}>只这一次</option>{[2, 4, 8, 12].map((n) => <option key={n} value={n}>每周一次，共 {n} 次</option>)}</select></label>}
-        {family === "lesson" && students.length > 0 && <div className="seats"><div className="seats-h"><span>学生</span><span>单价</span><span>取消</span></div>{students.map((s) => <div key={s} className={cancels[s] ? "off" : ""}><b>{name(s)}</b><input inputMode="decimal" aria-label={`${name(s)}单价`} value={priceOf[s]} onChange={(e) => setPrices({ ...prices, [s]: e.target.value.replace(/[^\d.]/g, "") })} /><select aria-label={`${name(s)}取消`} value={cancels[s] ?? ""} onChange={(e) => setCancels({ ...cancels, [s]: e.target.value })}><option value="">正常上课</option>{CANCEL_TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select></div>)}</div>}
-        {family === "meeting" && <label className="field"><span>会议内容</span><textarea rows={3} value={info} onChange={(e) => setInfo(e.target.value)} /></label>}
-      </fieldset>
-      {entry && <p className="quiet when-now">{dayLabel(entry.startsAt)} {span(entry.startsAt, entry.endsAt)}</p>}
+      {(missing || tooMany) && <span className="quiet">{missing || `一次最多 ${MAX_TIMES} 处，请分两次排`}</span>}
+      <button className="btn primary" disabled={busy || !!missing || stop || tooMany || (!!entry && !dirty && !follow)} onClick={save}>{busy ? "正在写入" : sure && notes.length ? "仍然保存" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存"}</button></>}>
+      <Segmented wide label="大类" value={family} onChange={(x) => setF(switchKind(f, FIRST[x]))} options={[{ id: "lesson", label: "课程" }, { id: "meeting", label: "会议" }, { id: "block", label: "占用" }]} />
+      {family !== "block" && <div className="kinds" role="radiogroup" aria-label="类型" onKeyDown={(e) => arrow(e, kindsIn(family), f.kind, (k) => setF(switchKind(f, k)))}>{kindsIn(family).map((k) => <button type="button" key={k} role="radio" aria-checked={k === f.kind} tabIndex={k === f.kind ? 0 : -1} onClick={() => setF(switchKind(f, k))}><Glyph kind={k} size={18} />{KINDS[k].label}</button>)}</div>}
+
+      <div className="rows" key={f.kind}>
+        {f.kind !== "evening" && rule.teachers !== "maybe" && <Row label={rule.teacher}><PeoplePicker people={staff} value={f.teachers} onChange={setTeachers} multi={rule.teachers !== "one"} max={f.kind === "duo" ? 2 : undefined} label={rule.teacher} placeholder="选老师" quick={f.kind === "team" ? { label: `全体老师，${staff.filter((t) => t.active).length} 位`, run: () => set({ teachers: staff.filter((t) => t.active).map((t) => t.id) }) } : undefined} /></Row>}
+        {rule.picks && <Row label={rule.title!}><Combo label={rule.title!} value={f.title} placeholder={rule.hint} free={rule.picks === "subject" ? "加一个新科目" : "用这个名称"} onChange={(title) => set({ title })} groups={rule.picks === "subject" ? subjects : [{ name: "", items: NAMES[f.kind] ?? [] }]} /></Row>}
+        <Row label="时间"><div className="when"><DatePick now={now} value={day} onChange={move} />{!whole && <span className="tt"><TimePick label="开始" value={a} onChange={shift} />–<TimePick label="结束" from={a} value={b} onChange={(m) => set({ endsAt: day + m * MINUTE })} /></span>}{b > a && !whole && !rule.allDay && <span className="quiet len">{lengthOf(b - a)}</span>}{rule.allDay && <label className="whole">整天<Switch label="整天" on={whole} onChange={(v) => set(v ? { startsAt: day, endsAt: day + 23.5 * HOUR } : { startsAt: day + 9 * HOUR, endsAt: day + 11 * HOUR })} /></label>}</div></Row>
+        {!entry && <RepeatRows rep={rep} setRep={setRep} day={day} now={now} bad={bad} />}
+        {rule.place && <Row label="地点"><div className="tiles" role="radiogroup" aria-label="地点" onKeyDown={(e) => arrow(e, PLACES, f.place, (place) => set({ place }))}>{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === f.place} tabIndex={p === f.place ? 0 : -1} onClick={() => set({ place: p })}>{p}</button>)}</div></Row>}
+
+        {rule.students !== "none" && <Row label="学生"><PeoplePicker people={rule.students === "one" ? kids : kids.filter((k) => !f.students.includes(k.id))} value={rule.students === "one" ? f.students : []} onChange={(v) => set({ students: rule.students === "one" ? v : [...new Set([...f.students, ...v])] })} label="学生" placeholder={f.students.length && rule.students !== "one" ? "再加一位" : "名字或学号尾号"} /></Row>}
+        {classes.length > 0 && <Row label="" top><div className="classes">{classes.map((c) => <button type="button" key={c.id} onClick={() => { const g = formOf(c); set({ title: g.title, students: g.students, teachers: g.teachers, prices: g.prices, place: g.place, endsAt: f.startsAt + c.endsAt - c.startsAt }); }}><b>{c.title}</b><span>{teachersOf(c).join("、")}，{studentsOf(c).length} 人</span></button>)}</div></Row>}
+        {f.students.length > 0 && (rule.price || rule.students !== "one") && <ul className="ppl">{f.students.map((s) => person(s, false))}</ul>}
+        {(f.kind === "evening" || rule.teachers === "maybe") && <Row label={rule.teacher}><PeoplePicker people={staff.filter((t) => !f.teachers.includes(t.id))} value={[]} onChange={(v) => setTeachers([...f.teachers, ...v])} label={rule.teacher} placeholder={f.teachers.length ? "再加一位" : f.kind === "evening" ? "可以几个人分段值" : "可以不填"} /></Row>}
+        {f.teachers.length > 0 && rule.teachers === "maybe" && (f.kind === "evening" ? <ul className="ppl">{f.teachers.map((t) => person(t, true))}</ul> : <div className="tokens">{f.teachers.map((t) => <span className="token" key={t}>{name(t)}<button type="button" aria-label={`去掉${name(t)}`} onClick={() => drop(t)}><X size={11} strokeWidth={2.6} /></button></span>)}</div>)}
+        {f.kind === "evening" && f.students.length > 0 && <Cover f={f} name={name} />}
+        {rule.info && <Row label={rule.info.length > 5 ? "内容" : rule.info} top><textarea rows={3} value={f.info} onChange={(e) => set({ info: e.target.value })} aria-label={rule.info} placeholder={rule.info.length > 5 ? rule.info : ""} /></Row>}
+
+        {!entry && months.length > 0 && draftable(f.kind) && me.phase < 4 && <div className="opt-row"><div><b>{months.map((m) => Number(m.slice(5))).join("、")} 月的先放草稿</b><span>家长确认后再进课表</span></div><Switch label="以后月份的先放草稿" on={draft} onChange={setDraft} /></div>}
+        {entry && later.length > 0 && <div className="opt-row"><div><b>后面 {later.length} 次也一起改</b><span>{WEEKDAYS[weekday(entry.startsAt)]} {span(entry.startsAt, entry.endsAt)}，到{dayLabel(later[later.length - 1].startsAt)}</span></div><Switch label="后面几次一起改" on={follow} onChange={(v) => { setFollow(v); setSure(false); }} /></div>}
+      </div>
     </Sheet>
   );
+}
+
+/** 重复：先选多久一次，再选周几；下面的日历就是会排上的日子，点一下可以去掉 */
+function RepeatRows({ rep, setRep, day, now, bad }: { rep: Repeat; setRep: (r: Repeat) => void; day: number; now: number; bad: Map<number, Conflict[]> }) {
+  const all = datesOf(rep, day), kept = new Set(keptDates(rep, day)), off = new Set(rep.skip), [m, setM] = useState(monthKey(day));
+  useEffect(() => setM(monthKey(day)), [day]);
+  const on = rep.every !== "none", lastMonth = monthKey(all[all.length - 1] ?? day);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (on) box.current?.scrollIntoView({ block: "end", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" }); }, [on]);
+  const toggle = (d: number) => setRep({ ...rep, skip: off.has(d) ? rep.skip.filter((x) => x !== d) : [...rep.skip, d] });
+  return <>
+    <Row label="重复"><Segmented wide label="重复" value={rep.every} onChange={(every: Every) => setRep(every === "none" ? { ...rep, every } : repeatFrom(day, every))} options={[{ id: "none", label: "不重复" }, { id: "day", label: "每天" }, { id: "week", label: "每周" }, { id: "month", label: "每月" }]} /></Row>
+    {on && <div className="rep" ref={box}>
+      {rep.every === "week" && <div className="wd" role="group" aria-label="周几">{WEEKDAYS.map((w, i) => <button type="button" key={w} aria-pressed={rep.days.includes(i)} aria-label={w} onClick={() => setRep({ ...rep, skip: [], days: rep.days.includes(i) ? rep.days.filter((x) => x !== i) : [...rep.days, i] })}>{w.slice(1)}</button>)}</div>}
+      {rep.every === "month" && <Segmented wide label="每月哪天" value={rep.by} onChange={(by) => setRep({ ...rep, by, skip: [] })} options={[{ id: "date", label: repeatText({ ...rep, by: "date", gap: 1 }, day) }, { id: "nth", label: repeatText({ ...rep, by: "nth", gap: 1 }, day) }]} />}
+      <div className="rep-line"><span>每</span><Stepper label="间隔" value={rep.gap} max={12} onChange={(gap) => setRep({ ...rep, gap, skip: [] })} /><span>{rep.every === "day" ? "天" : rep.every === "week" ? "周" : "个月"}</span></div>
+      <div className="rep-line"><span>到</span><Segmented label="到什么时候" value={rep.end} onChange={(end) => setRep({ ...rep, end })} options={[{ id: "until", label: "某天" }, { id: "count", label: "几次" }]} />{rep.end === "until" ? <DatePick label="最后一天" now={now} value={rep.until} min={day} onChange={(until) => setRep({ ...rep, until })} /> : <><Stepper label="次数" value={rep.count} max={MAX_TIMES} onChange={(count) => setRep({ ...rep, count })} /><span>次</span></>}</div>
+      <MonthCal month={m} setMonth={setM} now={now} onPick={(d) => { if (all.includes(d)) toggle(d); }} minDay={day} marks={(d) => { const hit = bad.get(d)?.some((c) => c.level === "stop"); return kept.has(d) ? { on: true, bad: hit, label: hit ? "撞课，点一下去掉" : "会排上，点一下去掉" } : off.has(d) && all.includes(d) ? { off: true, label: "已去掉，点一下加回来" } : undefined; }} />
+      <p className="rep-sum"><b>{repeatText(rep, day)}，{untilLabel(rep)}</b><span>{kept.size} 次{off.size > 0 && all.length > kept.size ? `，去掉了 ${all.length - kept.size} 天` : ""}{lastMonth > m && <button type="button" onClick={() => setM(lastMonth)}>看最后一次</button>}</span></p>
+    </div>}
+  </>;
+}
+
+/** 晚托这一晚谁在：上面是学生人数的起伏，下面是老师各自的班，空着的地方就是没人值 */
+function Cover({ f, name }: { f: EntryForm; name: (id: string) => string }) {
+  const kids = f.students.filter((s) => !f.cancels[s]).map((s) => timeOf(f, s)), all = [...kids, ...f.teachers.map((t) => timeOf(f, t))];
+  if (!kids.length) return null;
+  const a = Math.floor(Math.min(...all.map((x) => x[0])) / 60) * 60, b = Math.ceil(Math.max(...all.map((x) => x[1])) / 60) * 60, at = (m: number) => `${((m - a) / (b - a)) * 100}%`;
+  const cuts = [...new Set(kids.flat())].sort((x, y) => x - y), max = kids.length;
+  return <div className="cover" aria-hidden>
+    <div className="cover-h">{Array.from({ length: (b - a) / 60 + 1 }, (_, i) => <span key={i} style={{ left: at(a + i * 60) }}>{fromMinutes(a + i * 60)}</span>)}</div>
+    <div className="cover-k">{cuts.slice(0, -1).map((x, i) => { const n = kids.filter((k) => k[0] <= x && k[1] > x).length; return n > 0 && <i key={x} style={{ left: at(x), width: `calc(${at(cuts[i + 1])} - ${at(x)} - 2px)`, height: 14 + (n / max) * 14 }}>{n} 人</i>; })}</div>
+    {uncovered(f).length > 0 && <div className="cover-t">{uncovered(f).map(([x, y]) => <em key={x} style={{ left: at(x), width: `calc(${at(y)} - ${at(x)} - 2px)` }}>没人值班</em>)}</div>}
+    {f.teachers.filter((t) => !f.cancels[t]).map((t) => { const [x, y] = timeOf(f, t); return <div className="cover-t" key={t}><i style={{ left: at(x), width: `calc(${at(y)} - ${at(x)} - 2px)` }}>{name(t)}</i></div>; })}
+  </div>;
 }
