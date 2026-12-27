@@ -40,7 +40,7 @@ export interface Proposal {
 
 interface Ctx { people: Person[]; now: number; load: (from: number, to: number) => Promise<Entry[]>; /** 还没发布的草稿，排课时也要躲开 */ drafts?: (from: number, to: number) => Promise<Entry[]>; llm?: (prompt: string) => Promise<string> }
 
-const DO = /排|补|(?:^|[^参])加|取消|改|挪|调|推迟|提前|请假|来不了|不来|不在|不上课|出差|没空|代课|约/;
+const DO = /排|补|(?:^|[^参])加|取消|改|挪|调|推迟|提前|请假|来不了|不来|不在|不上课|出差|没空|代课|换(?:个|位)?老师|约/;
 /** 「…取消，给某某再排一节」：第二件事从哪个半句开始 */
 function second(text: string, people: Person[]): number {
   const who = (t: string) => [...mask(t, people).names.values()].map((p) => p.id);
@@ -299,7 +299,7 @@ async function leave(i: Intent, ctx: Ctx, name: (id: string) => string): Promise
   const swap = i.type === "sub";
   let from = Math.max(i.from ?? dayStart(ctx.now), ctx.now), to = i.to ?? dayStart(ctx.now) + (i.weekdays.length ? 28 : 1) * DAY;
   const entries = await ctx.load(from - DAY, to + 16 * DAY);
-  const his = entries.filter((e) => e.endsAt > from && said(i, e) && theirs(i, e) && about(i, e) && !isCancelled(e) && (swap ? familyOf(e.kind) === "lesson" && teachersOf(e).length > 0 : familyOf(e.kind) !== "block")).sort((a, b) => a.startsAt - b.startsAt);
+  const his = entries.filter((e) => e.endsAt > from && said(i, e) && theirs(swap ? { ...i, skip: [] } : i, e) && about(i, e) && !isCancelled(e) && (swap ? familyOf(e.kind) === "lesson" && teachersOf(e).length > 0 : familyOf(e.kind) !== "block")).sort((a, b) => a.startsAt - b.startsAt);
   const teacher = i.teachers[0] ?? (his[0] ? teachersOf(his[0])[0] : "");
   // 没说哪天、今天又没课：看他最近有课的那天
   if (i.from === null && his.length && !his.some((e) => e.startsAt < to)) { from = dayStart(his[0].startsAt); to = from + DAY; }

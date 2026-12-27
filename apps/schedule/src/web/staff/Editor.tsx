@@ -96,7 +96,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 
   const can = !busy && !missing && !stop && !tooMany && !(entry && !dirty && !along.length);
   // 新建：面板停稳后光标就在第一个空格里
-  useEffect(() => { if (entry || matchMedia("(max-width: 900px)").matches) return; const t = setTimeout(() => { const x = [...document.querySelectorAll<HTMLInputElement>(".sheet .rows input[role=combobox]")].find((i) => !i.value); if (document.activeElement?.matches(".sheet-in")) { if (x) x.dataset.quiet = "1"; x?.focus(); } }, document.documentElement.dataset.motion === "on" ? 470 : 0); return () => clearTimeout(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (entry || matchMedia("(max-width: 900px)").matches) return; const t = setTimeout(() => { const x = [...document.querySelectorAll<HTMLInputElement>(".sheet .rows input[role=combobox]")].find((i) => !i.value); if (document.activeElement?.matches(".sheet-in")) { if (x) x.dataset.quiet = "1"; x?.focus({ preventScroll: true }); } }, 0); return () => clearTimeout(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
     if (!changes.length) { onClose(); return; }
     setBusy(true);

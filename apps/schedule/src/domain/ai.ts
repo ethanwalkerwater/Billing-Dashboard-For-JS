@@ -193,7 +193,7 @@ function readRange(s: string, now: number, weekly = false): [number | null, numb
 }
 
 /** 先把几种写法统一：今晚、一月、1月5到9号 */
-export const tidy = (text: string) => text.replace(/元旦(?:那天|当天|节)?(那周|那个?星期)?/g, "1月1日$1").replace(/((?:周|星期)[一二三四五六日天])\s*\/\s*(?=周|星期)/g, "$1、").replace(/(\d{1,2})\/(\d{1,2})\s*(?:到|至|~|–|—|-)\s*(\d{1,2})(?![\d/点:：])/g, "$1月$2号到$1月$3号").replace(/停掉|停了|停上|(?:不上了|不用上了)(?!.*[改挪])/g, "取消").replace(/病了|发烧了?/g, "生病请假").replace(/([二两三四五六七八九]?十[一二三四五六七八九]?)\s*分钟/g, (_, n: string) => `${n.length === 1 ? 10 : n[0] === "十" ? 10 + CN[n[1]] : CN[n[0]] * 10 + (n[2] ? CN[n[2]] : 0)}分钟`).replace(/一刻钟/g, "15分钟").replace(/三刻钟/g, "45分钟").replace(/能不能|可不可以|能否/g, "").replace(/(?:时间|老师|地点|其他|其它|其余)(?:的|都)?不变/g, "").replace(/避开([^，,。；;]*?)(?=给|排|加|补|[，,。；;]|$)/g, "别排$1，").replace(/开(一|两)?节/g, "排$1节").replace(/([一二三四五六日天])不来了/g, "$1不来").replace(/(点半?|[:：]\d{2})以后/g, "$1之后").replace(/今(早|晚)/g, "今天$1上").replace(/明(早|晚)/g, "明天$1上").replace(/上上/g, "上")
+export const tidy = (text: string) => text.replace(/元旦(?:那天|当天|节)?(那周|那个?星期)?/g, "1月1日$1").replace(/((?:周|星期)[一二三四五六日天])\s*\/\s*(?=周|星期)/g, "$1、").replace(/(\d{1,2})\/(\d{1,2})\s*(?:到|至|~|–|—|-)\s*(\d{1,2})(?![\d/点:：])/g, "$1月$2号到$1月$3号").replace(/停掉|停了|停上|(?:不上了|不用上了)(?!.*[改挪])/g, "取消").replace(/病了|发烧了?/g, "生病请假").replace(/([二两三四五六七八九]?十[一二三四五六七八九]?)\s*分钟/g, (_, n: string) => `${n.length === 1 ? 10 : n[0] === "十" ? 10 + CN[n[1]] : CN[n[0]] * 10 + (n[2] ? CN[n[2]] : 0)}分钟`).replace(/一刻钟/g, "15分钟").replace(/三刻钟/g, "45分钟").replace(/换成?([^，,。；;]{1,14}?)(?:以外|之外)的?(?:别的|其他)?老师(?:来|去)?[上教带代]?/g, "换个老师，除了$1").replace(/能不能|可不可以|能否/g, "").replace(/(?:时间|老师|地点|其他|其它|其余)(?:的|都)?不变/g, "").replace(/避开([^，,。；;]*?)(?=给|排|加|补|[，,。；;]|$)/g, "别排$1，").replace(/开(一|两)?节/g, "排$1节").replace(/([一二三四五六日天])不来了/g, "$1不来").replace(/(点半?|[:：]\d{2})以后/g, "$1之后").replace(/今(早|晚)/g, "今天$1上").replace(/明(早|晚)/g, "明天$1上").replace(/上上/g, "上")
   .replace(/(^|[^个这下上本])(十[一二]|[一二三四五六七八九十])月/g, (_, a: string, n: string) => `${a}${digit(n)}月`)
   .replace(/(\d{1,2})月(\d{1,2})[号日]?\s*(?:到|至|~|—|-)\s*(\d{1,2})[号日]/g, "$1月$2号到$1月$3号")
   .replace(/(^|[^\d月])(\d{1,2})\s*(?:到|至|~|—|-)\s*(\d{1,2})[号日]/g, "$1$2号到$3号")
@@ -312,6 +312,8 @@ export function readCommand(text: string, people: Person[], now: number, subject
   // 「一共 6 节」「十节，每周两节」：排满为止，不停在四周
   const sum = per && new RegExp(`(?:^|[^第\\d一二两三四五六七八九十])${N}(?:节|次)`).exec(s.replace(per[0], "")) || new RegExp(`(?:一共|总共|共)${N}(?:节|次)`).exec(s);
   if (sum) out.times = digit(sum[1]);
+  // 「找周末两小时补一下」：没说每周、没说几节，就是一节，不是周六周日各一节
+  else if (/周末/.test(s) && !out.times && !out.perWeek && !/每|固定|长期|以后|都|各/.test(s)) out.times = 1;
   if (out.times && out.from !== null && (per || /每/.test(s)) && !/到|至|直到/.test(s.replace(/[改挪换调]到/g, ""))) out.to = Math.max(out.to ?? 0, out.from + (Math.ceil(out.times / Math.max(1, out.perWeek ?? out.weekdays.length)) + 3) * 7 * DAY);
   // 「每天晚上，排一周」「连上五天」
   const span0 = new RegExp(`(?:排|连着?上?|上|连续)${N}(天|个?周|个?星期)`).exec(s);

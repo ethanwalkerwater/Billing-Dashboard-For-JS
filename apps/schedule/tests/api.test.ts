@@ -580,4 +580,6 @@ test("AI：「别、除了、不动」不能听反；按时段取消只取消那
   assert.ok(jan.length && !jan.includes("2027-01-15"), jan.join());
   assert.equal(starts({ groups: (await ask("给林知夏从1月4号起每周一晚上七点排IG数学，一共6节")).groups.map((g) => ({ options: g.options.slice(0, 1) })) }).length, 6);
   assert.match((await ask("给林知夏排IG数学，12月31日，时间跟上周一样")).heard, /没用上/);
+  assert.ok((await ask("给林知夏找周末两小时补IG数学")).groups[0].options.every((o) => o.changes.length === 1), "没说几节就是一节");
+  assert.match((await ask("把林知夏12月29日的课换成陈老师以外的老师上")).heard, /换老师/);
 });
