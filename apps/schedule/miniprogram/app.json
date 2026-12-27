@@ -1,7 +1,7 @@
 {
   "pages": ["pages/index/index", "pages/home/index", "pages/review/index", "pages/staff/index", "pages/edit/index", "pages/pick/index", "pages/plan/index"],
   "window": { "navigationStyle": "custom", "navigationBarTextStyle": "black", "navigationBarTitleText": "菁仕课表", "backgroundColor": "#ffffff", "backgroundTextStyle": "dark" },
-  "usingComponents": { "x-sheet": "/comps/sheet/index", "x-snack": "/comps/snack/index", "x-week": "/comps/week/index" },
+  "usingComponents": { "x-sheet": "/comps/sheet/index", "x-snack": "/comps/snack/index", "x-week": "/comps/week/index", "x-month": "/comps/month/index" },
   "style": "v2",
   "lazyCodeLoading": "requiredComponents",
   "sitemapLocation": "sitemap.json"

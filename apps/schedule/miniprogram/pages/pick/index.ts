@@ -3,12 +3,12 @@ import { app, bar, people, tap } from "../../lib";
 
 /** 选人：找一个人看课表（选了就回），或给日程选几位老师、学生 */
 Page({
-  data: { bar: {}, still: "", title: "找人", q: "", list: [], chosen: [], multi: false },
+  data: { bar: {}, still: "", title: "找人", q: "", list: [], chosen: [], multi: false, all: false },
   async onLoad() {
     const h = app().hand ?? {};
     app().hand = null;
     this.back = h.back; this.value = [...(h.value ?? [])];
-    this.setData({ bar: bar(), still: app().motion ? "" : "still", multi: h.mode === "many", title: h.role === "teacher" ? "选老师" : h.role === "student" ? "选学生" : "找人" });
+    this.setData({ bar: bar(), still: app().motion ? "" : "still", multi: h.mode === "many", all: h.mode === "many" && h.role === "teacher", title: h.role === "teacher" ? "选老师" : h.role === "student" ? "选学生" : "找人" });
     this.all = (await people()).filter((p) => p.active && (!h.role || p.role === h.role));
     this.draw();
   },
@@ -21,11 +21,13 @@ Page({
   toggle(e: any) {
     const id = e.currentTarget.dataset.id;
     tap();
+    if (this.back && !this.data.multi) { this.back([id]); wx.navigateBack(); return; }
     if (!this.data.multi) { app().hand = { person: this.all.find((p: Person) => p.id === id) }; wx.navigateBack(); return; }
     this.value = this.value.includes(id) ? this.value.filter((x: string) => x !== id) : [...this.value, id];
     if (this.data.q) this.setData({ q: "" });
     this.draw();
   },
+  everyone() { tap(); const all = (this.all as Person[]).map((p) => p.id); this.value = this.value.length === all.length ? [] : all; this.draw(); },
   ok() { this.back?.(this.value); wx.navigateBack(); },
   leave() { wx.navigateBack(); },
 });

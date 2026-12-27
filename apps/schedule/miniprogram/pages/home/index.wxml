@@ -3,21 +3,23 @@
     <view wx:if="{{kids.length > 1}}" class="kids" role="tablist"><view wx:for="{{kids}}" wx:key="id" class="kid {{item.id === child ? 'on' : ''}}" data-id="{{item.id}}" bindtap="kid" aria-role="tab">{{item.name}}</view></view>
     <view wx:else class="t">{{title}}</view>
     <view class="grow"></view>
-    <view wx:if="{{index !== 4}}" class="today rise" bindtap="today" hover-class="down" aria-role="button">回今天</view>
   </view>
   <view wx:if="{{plan && plan.status === 'sent'}}" class="call" hover-class="down" bindtap="review" aria-role="button"><text>{{planMonth}} 月的课排好了，请看一下</text><view class="i i-chevron-right"></view></view>
   <view wx:elif="{{plan && plan.status === 'confirmed'}}" class="state"><view class="i i-check"></view><text class="grow">{{planMonth}} 月的课已确认，等教务放进课表</text><text class="again" bindtap="review">再看看</text></view>
   <view wx:elif="{{plan && plan.status === 'changes'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课已经告诉教务，等回复</text><text class="again" bindtap="review">再看看</text></view>
   <view wx:elif="{{plan && plan.status === 'adjusting'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课教务在调整，好了会再请你看</text></view>
-  <x-week weeks="{{weeks}}" index="{{index}}" bind:turn="turn" bind:day="jump" />
+  <view class="mh"><text class="mt">{{head}}</text><text class="quiet">{{sum}}</text><view class="grow"></view><view wx:if="{{!now}}" class="today rise" bindtap="today" hover-class="down" aria-role="button">今天</view>
+    <view class="seg vs" role="radiogroup"><view class="thumb" style="width: 44px; transform: translateX({{view === 'month' ? 44 : 0}}px)"></view><view class="sg {{view === 'week' ? 'on' : ''}}" data-v="week" bindtap="see" aria-role="radio" aria-checked="{{view === 'week'}}">周</view><view class="sg {{view === 'month' ? 'on' : ''}}" data-v="month" bindtap="see" aria-role="radio" aria-checked="{{view === 'month'}}">月</view></view></view>
+  <x-month wx:if="{{view === 'month'}}" class="rise" months="{{mdays}}" index="{{mi}}" bind:turn="page" bind:day="date" />
+  <x-week wx:else weeks="{{weeks}}" index="{{index}}" bind:turn="turn" bind:day="jump" />
   <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{into}}" scroll-with-animation="{{motion}}" refresher-enabled refresher-triggered="{{pulling}}" bindrefresherrefresh="pull">
     <view class="list">
       <block wx:for="{{[listKey]}}" wx:key="*this" wx:for-item="k"><view class="rise">
-        <block wx:if="{{!days}}"><view wx:if="{{error}}" class="empty"><text>{{error}}</text><button class="btn sm" bindtap="load">再试一次</button></view><block wx:else><view class="sk" wx:for="{{6}}" wx:key="*this"></view></block></block>
-        <view wx:elif="{{!days.length}}" class="empty"><text>{{index === 4 ? '这周剩下的几天没有课' : '这一周没有课'}}</text><button wx:if="{{index <= 4}}" class="btn sm" hover-class="down" bindtap="nextWeek">看下一周</button></view>
+        <block wx:if="{{!days}}"><view wx:if="{{error}}" class="empty"><text>{{error}}</text><button class="btn sm" bindtap="load">再试一次</button></view><block wx:else><view class="sk" wx:for="{{4}}" wx:key="*this"></view></block></block>
+        <view wx:elif="{{!days.length}}" class="empty"><text>{{none}}</text><button wx:if="{{view === 'week' && index <= 4}}" class="btn sm" hover-class="down" bindtap="nextWeek">看下一周</button></view>
         <view wx:for="{{days}}" wx:key="day" wx:for-item="g" id="d{{g.day}}">
           <view class="day-h">{{g.word}}<text>{{g.date}}</text></view>
-          <view wx:for="{{g.list}}" wx:key="id" wx:for-item="l" class="ls {{l.cls}}" hover-class="dim" data-id="{{l.id}}" bindtap="open" aria-role="button">
+          <view wx:for="{{g.list}}" wx:key="id" wx:for-item="l" class="ls k3-{{l.kind}} {{l.cls}}" hover-class="down" data-id="{{l.id}}" bindtap="open" aria-role="button">
             <view><view class="h">{{l.a}}</view><text class="e">{{l.b}}</text></view>
             <view><view class="n">{{l.title}}</view><view class="p" wx:if="{{l.who}}">{{l.who}}</view><view class="w"><view class="i s {{l.online ? 'i-video' : 'i-map-pin'}}"></view>{{l.place}}<text wx:if="{{l.local}}" class="loc">{{l.local}}</text></view></view>
             <view class="s {{l.soon ? 'mark blue' : ''}}">{{l.tag}}</view>
@@ -31,7 +33,7 @@
   <x-sheet id="sheet" show="{{!!cur}}" title="{{cur.title || ''}}" bind:close="shut">
     <view class="facts" wx:if="{{cur}}">
       <view class="k">时间</view><view>{{cur.when}}<view class="quiet" wx:if="{{cur.local}}">{{cur.local}}</view></view>
-      <view class="k">老师</view><view>{{cur.teachers}}</view>
+      <block wx:if="{{cur.teachers}}"><view class="k">老师</view><view>{{cur.teachers}}</view></block>
       <block wx:if="{{cur.students}}"><view class="k">学生</view><view>{{cur.students}}</view></block>
       <view class="k">地点</view><view>{{cur.place}}</view>
       <block wx:if="{{cur.info}}"><view class="k">内容</view><view>{{cur.info}}</view></block>
@@ -39,7 +41,7 @@
     </view>
     <view class="state in" wx:if="{{cur.asked}}"><text class="grow">{{cur.asked}}</text><text class="again" wx:if="{{cur.canBack}}" bindtap="withdraw">撤回</text></view>
     <view wx:if="{{cur.can}}" class="ask">
-      <view class="two"><button class="btn {{kind === 'leave' ? 'primary' : ''}}" hover-class="down" data-k="leave" bindtap="kind">{{cur.meeting ? '来不了' : '请假'}}</button><button class="btn {{kind === 'move' ? 'primary' : ''}}" hover-class="down" data-k="move" bindtap="kind">换个时间</button></view>
+      <view class="two"><button class="btn {{kind === 'leave' ? 'sel' : ''}}" hover-class="down" data-k="leave" bindtap="kind">{{cur.meeting ? '来不了' : '请假'}}</button><button class="btn {{kind === 'move' ? 'sel' : ''}}" hover-class="down" data-k="move" bindtap="kind">换个时间</button></view>
       <view wx:if="{{kind === 'leave'}}" class="chips rise"><view class="chip {{reason === 'personal' ? 'on' : ''}}" data-r="personal" bindtap="reason">有事</view><view class="chip {{reason === 'sick' ? 'on' : ''}}" data-r="sick" bindtap="reason">生病</view></view>
       <view wx:if="{{fee && kind === 'leave'}}" class="fee rise">{{fee}}</view>
       <textarea wx:if="{{kind}}" class="area rise" value="{{note}}" bindinput="note" placeholder-class="ph" placeholder="{{kind === 'move' ? '想换到什么时候，比如周末下午' : '可以不写'}}" auto-height maxlength="500" cursor-spacing="120" show-confirm-bar="{{false}}" />

@@ -1,100 +1,171 @@
-import type { Conflict } from "../../../src/domain/conflict";
 import { findConflicts } from "../../../src/domain/conflict";
-import { buildEntry, conflictText, formOf, lastPrice, missingIn } from "../../../src/domain/staff";
+import type { Conflict } from "../../../src/domain/conflict";
+import { itemsOf } from "../../../src/domain/plan";
+import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel, untilOf } from "../../../src/domain/repeat";
+import type { Every, Repeat } from "../../../src/domain/repeat";
+import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, gapFor, isAllDay, missingIn, onDay, priced, switchKind, timeOf, uncovered } from "../../../src/domain/staff";
 import type { EntryForm } from "../../../src/domain/staff";
-import { DAY, HOUR, WEEKDAYS, at, clock, dateKey, dayLabel, toMinutes, fromMinutes, weekday } from "../../../src/domain/time";
-import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, familyOf } from "../../../src/domain/types";
-import type { Change, Entry, EntryInput, Family, Kind, Person } from "../../../src/domain/types";
-import { app, bar, call, held, months, now, people, requestId, tap } from "../../lib";
+import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, parseDate, span, toMinutes, weekday } from "../../../src/domain/time";
+import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "../../../src/domain/types";
+import type { Change, Entry, Family, Kind, Person } from "../../../src/domain/types";
+import { app, bar, call, held, monthDays, months, now, people, requestId, tap } from "../../lib";
 
 const FAMS = Object.keys(FAMILIES) as Family[];
 const FIRST: Record<Family, Kind> = { lesson: "one", meeting: "team", block: "block" };
-const REPEAT = [1, 2, 4, 8, 12], NORMAL = "正常上课";
+const TIERS = ["", ...CANCEL_TIERS] as string[], COMES = ["", "提前取消-0%"];
+const EVERY: { id: Every; t: string }[] = [{ id: "none", t: "不重复" }, { id: "day", t: "每天" }, { id: "week", t: "每周" }, { id: "month", t: "每月" }];
+const lengthOf = (m: number) => (m < 60 ? `${m} 分钟` : m % 60 ? `${Math.floor(m / 60)} 小时 ${m % 60} 分` : `${m / 60} 小时`);
 
+/** 新建和修改共用；每一类出现哪些栏，规则和网页同一份（domain/staff 的 RULES） */
 Page({
-  data: { bar: { safe: 0 }, still: "", isNew: true, locked: false, past: false, busy: false, sure: false, f: {}, fam: "lesson", famAt: 0, families: FAMS.map((id) => ({ id, t: FAMILIES[id] })), kinds: [], subjects: [], who: {}, hasKids: true, day: "", dayText: "", a: "", b: "", len: "", places: PLACES, repeats: REPEAT.map((n) => (n === 1 ? "只这一次" : `每周一次，共 ${n} 次`)), rep: 0, seats: [], tiers: [NORMAL, ...CANCEL_TIERS], bad: [], stop: false, missing: "" },
+  data: { bar: { safe: 0 }, still: "", isNew: true, locked: false, past: false, busy: false, sure: false, f: {}, rule: {}, fam: "lesson", famAt: 0, families: FAMS.map((id) => ({ id, t: FAMILIES[id] })), kinds: [], teachers: "", students: "", kids: [], staff: [], classes: [], gaps: "", day: "", dayText: "", a: "", b: "", len: "", whole: false, places: PLACES, tiers: TIERS.map((t) => TIER_TEXT[t]), comes: ["会来", "不来"], duty: ["值班", "不来"], bad: [], stop: false, clear: 0, missing: "", save: "保存",
+    naming: false, q: "", names: [], fresh: "", repeating: false, every: EVERY, rep: {}, repText: "不重复", repSum: "", days: WEEKDAYS.map((w, i) => ({ i, t: w.slice(1) })), byText: [], calHead: "", cal: [], calMonth: "", untilText: "", unit: "周", times: 1, draft: true, draftText: "", later: 0, laterText: "", follow: false },
   async onLoad() {
-    const { entry, seed = {} } = app().hand ?? {}, t = now();
+    const { entry, night, like, seed = {} } = app().hand ?? {}, t = now();
     app().hand = null;
-    this.entry = entry as Entry | undefined;
-    const start = seed.startsAt ?? t;
-    this.f = (entry ? formOf(entry) : { kind: "one", title: "", teachers: seed.teachers ?? [], students: seed.students ?? [], startsAt: start, endsAt: seed.endsAt ?? start + 2 * HOUR, place: PLACES[0], info: "", prices: {}, cancels: {} }) as EntryForm;
+    this.was = (night ?? (entry ? [entry] : [])) as Entry[]; this.entry = entry as Entry | undefined;
+    const start = entry?.startsAt ?? seed.startsAt ?? t;
+    this.f = entry ? formOf(entry, this.was) : like ? { ...formOf(like), startsAt: start, endsAt: start + like.endsAt - like.startsAt, cancels: {} } : blankForm("one", start, { teachers: seed.teachers ?? [], students: seed.students ?? [], ...(seed.endsAt ? { endsAt: seed.endsAt } : {}) });
+    this.rep = { ...repeatFrom(dayStart(start), "week"), every: "none" } as Repeat;
     this.first = JSON.stringify(this.f);
-    this.setData({ bar: bar(), still: app().motion ? "" : "still", isNew: !entry, locked: app().me.phase < 3, past: !!entry && entry.startsAt < t });
+    this.setData({ bar: bar(), still: app().motion ? "" : "still", isNew: !entry, locked: app().me.phase < 3, past: !!entry && entry.startsAt < t, calMonth: monthKey(start) });
     this.people = await people();
     this.draw();
     await this.near();
   },
-  /** 查撞课要用前后的课，改了日期就补读那个月 */
-  async near() { const f = this.f as EntryForm; try { await months<Entry>(f.startsAt - 35 * DAY, f.endsAt + DAY, false); this.draw(); } catch (e: any) { this.say(e.message, true); } },
+  dates(): number[] { const day = dayStart(this.f.startsAt); return this.entry ? [day] : keptDates(this.rep, day); },
+  /** 查撞课要用前后的课：改了日期、加了重复就补读那几个月 */
+  async near() { const f = this.f as EntryForm, d = this.dates(); try { await months<Entry>(f.startsAt - 35 * DAY, Math.max(f.endsAt, d[d.length - 1] ?? 0) + (this.entry ? 62 : 1) * DAY, false); this.draw(); } catch (e: any) { this.say(e.message, true); } },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
   set(p: Partial<EntryForm>) { this.f = { ...this.f, ...p }; this.setData({ sure: false }); this.draw(); },
 
-  /** 新加的学生带上他上次同一科的单价；手动改过的不动 */
-  priced(): EntryForm { const f = this.f as EntryForm; return { ...f, prices: Object.fromEntries(f.students.map((s) => [s, f.prices[s] ?? lastPrice(held<Entry>(), s, f.title, f.startsAt)])) }; },
   draw() {
-    const f = this.priced() as EntryForm, all = this.people as Person[], name = (id: string) => all.find((p) => p.id === id)?.name ?? id, fam = familyOf(f.kind);
-    const missing = missingIn(f);
-    const list: EntryInput[] = this.list();
-    const bad: Conflict[] = missing ? [] : list.flatMap((x) => findConflicts({ ...x, id: this.entry?.id }, held<Entry>()));
-    const min = Math.round((f.endsAt - f.startsAt) / 60000);
-    const free = !missing && (f.kind === "one" || f.kind === "group") ? f.students.filter((s) => !f.prices[s] && !f.cancels[s]) : [];
-    const notes = [...bad.map((c) => conflictText(c, name)), ...(free.length ? [`${free.map(name).join("、")}没有单价`] : [])];
-    this.bad = notes;
+    const f = this.f as EntryForm, all = this.people as Person[], pool = held<Entry>(), name = (id: string) => all.find((p) => p.id === id)?.name ?? id, rule = RULES[f.kind], fam = familyOf(f.kind), t = now();
+    const full: EntryForm = priced(f, pool), day = dayStart(f.startsAt), a = minuteOfDay(f.startsAt), b = Math.round((f.endsAt - day) / MINUTE), whole = isAllDay(f), dates = this.dates() as number[], rep = this.rep as Repeat;
+    const missing = missingIn(f) || (!dates.length ? "重复里一天都没选" : ""), base = missing ? [] : changesOf(full, this.was, all), later = this.entry ? followersOf(this.entry, pool) : [];
+    this.later = later;
+    this.changes = this.entry ? [...base, ...(this.data.follow ? later.flatMap((x) => followChange(full, this.entry, x, all)) : [])] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)));
+    const skip = new Set([...this.was.map((e: Entry) => e.id), ...(this.data.follow ? later.map((x) => x.id) : [])]), hits = new Map<number, Conflict[]>();
+    for (const c of this.changes as Change[]) if (c.op !== "remove") { const h = findConflicts({ ...c.entry, id: undefined }, pool, skip); if (h.length) hits.set(dayStart(c.entry.startsAt), [...(hits.get(dayStart(c.entry.startsAt)) ?? []), ...h]); }
+    this.badDays = [...hits].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
+    const free = fam === "lesson" && ["one", "group"].includes(f.kind) ? f.students.filter((s) => !full.prices[s] && !f.cancels[s]) : [], gaps = missing ? [] : uncovered(f);
+    const notes = [...new Set([...hits.values()].flat().map((c) => conflictText(c, name)))].concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
+    this.notes = notes;
+    const month = monthKey(t), ahead = dates.filter((d) => monthKey(d) > month);
+    this.drafts = !this.entry && this.data.draft && draftable(f.kind) ? ahead : [];
+    const tooMany = this.changes.length > MAX_TIMES, many = dates.length > 1 ? 1 : 3;
+    const row = (id: string, teacher: boolean) => { const [x, y] = timeOf(f, id), short = teacher || f.kind === "evening"; return { id, name: name(id), a: fromMinutes(x), b: fromMinutes(y), price: full.prices[id] ?? "", hasPrice: rule.price && !(f.kind === "evening" && !teacher), off: !!f.cancels[id], at: short ? (f.cancels[id] ? 1 : 0) : Math.max(0, TIERS.indexOf(f.cancels[id] ?? "")), tag: short ? (f.cancels[id] ? "不来" : teacher ? "值班" : "会来") : TIER_TEXT[f.cancels[id] ?? ""] ?? f.cancels[id] }; };
     this.setData({
       f, fam, famAt: FAMS.indexOf(fam), kinds: (Object.keys(KINDS) as Kind[]).filter((k) => KINDS[k].family === fam).map((id) => ({ id, t: KINDS[id].label })),
-      subjects: fam === "lesson" ? [...new Set(all.filter((p) => p.role === "teacher" && f.teachers.includes(p.id)).flatMap((p) => p.subjects ?? []))].slice(0, 8) : [],
-      who: { t: f.teachers.map(name).join("、"), s: f.students.map(name).join("、") }, hasKids: fam !== "meeting" || f.kind === "parent" || f.kind === "consult",
-      day: dateKey(f.startsAt), dayText: `${dayLabel(f.startsAt)} ${WEEKDAYS[weekday(f.startsAt)]}`, a: clock(f.startsAt), b: clock(f.endsAt), len: min > 0 ? (min % 60 ? `${min} 分钟` : `${min / 60} 小时`) : "",
-      seats: fam === "lesson" ? f.students.map((id) => ({ id, name: name(id), price: f.prices[id] ?? "", cancel: f.cancels[id] ?? "", at: (CANCEL_TIERS as readonly string[]).indexOf(f.cancels[id] ?? "") + 1 })) : [],
-      bad: notes.slice(0, 3).concat(notes.length > 3 ? [`还有 ${notes.length - 3} 处`] : []), stop: bad.some((c) => c.level === "stop"), missing,
+      rule: { title: rule.title, hint: rule.hint, teacher: rule.teacher, teachers: rule.teachers, students: rule.students, own: rule.own, price: rule.price, allDay: rule.allDay, place: rule.place, info: rule.info },
+      teachers: f.teachers.length > 4 ? `${f.teachers.slice(0, 3).map(name).join("、")}等 ${f.teachers.length} 位` : f.teachers.map(name).join("、"), students: rule.students === "one" ? f.students.map(name).join("、") : f.students.length ? `${f.students.length} 位` : "",
+      kids: (rule.price || rule.students !== "one") ? f.students.map((s) => row(s, false)) : [], staff: f.kind === "evening" ? f.teachers.map((x) => row(x, true)) : [], gaps: gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，"),
+      classes: f.kind === "group" && !this.entry && !f.students.length ? classesOf(pool, f.teachers, t).slice(0, 4).map((c) => ({ id: c.id, t: c.title, s: `${teachersOf(c).join("、")}，${studentsOf(c).length} 人` })) : [],
+      day: dateKey(day), dayText: `${dayLabel(day)} ${WEEKDAYS[weekday(day)]}`, a: fromMinutes(a), b: fromMinutes(b), len: b > a && !whole ? lengthOf(b - a) : "", whole,
+      bad: notes.slice(0, many).concat(notes.length > many ? [`还有 ${notes.length - many} 处`] : []), stop: this.badDays.length > 0, clear: this.badDays.length && this.badDays.length < dates.length ? this.badDays.length : 0,
+      missing: missing || (tooMany ? `一次最多 ${MAX_TIMES} 处，请分两次排` : ""), save: !this.entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存", times: dates.length,
+      draftText: !this.entry && ahead.length && draftable(f.kind) && app().me.phase < 4 ? `${[...new Set(ahead.map((d) => Number(monthKey(d).slice(5))))].join("、")} 月的先放草稿` : "",
+      later: later.length, laterText: later.length ? `${WEEKDAYS[weekday(this.entry.startsAt)]} ${span(this.entry.startsAt, this.entry.endsAt)}，到${dayLabel(later[later.length - 1].startsAt)}` : "",
+    });
+    this.drawRepeat(rep, day, hits);
+    if (this.data.naming) this.drawNames();
+  },
+  drawRepeat(rep: Repeat, day: number, hits: Map<number, Conflict[]>) {
+    const all = new Set(datesOf(rep, day)), kept = new Set(keptDates(rep, day)), m = this.data.calMonth as string, on = rep.every !== "none";
+    this.setData({
+      rep, repText: on ? repeatText(rep, day) : "不重复", repSum: on ? `${untilLabel(rep)}，${kept.size} 次` : "", unit: rep.every === "day" ? "天" : rep.every === "month" ? "个月" : "周",
+      days: WEEKDAYS.map((w, i) => ({ i, t: w.slice(1), on: rep.days.includes(i) })), byText: [repeatText({ ...rep, every: "month", by: "date", gap: 1 }, day), repeatText({ ...rep, every: "month", by: "nth", gap: 1 }, day)],
+      untilText: `${dayLabel(rep.until)} ${WEEKDAYS[weekday(rep.until)]}`, untilKey: dateKey(rep.until), calHead: `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`,
+      cal: on ? monthDays(m).map((x) => ({ d: x.d, n: x.n, cls: `${x.out ? "out" : ""} ${kept.has(x.d) ? (hits.get(x.d)?.some((c) => c.level === "stop") ? "on bad" : "on") : all.has(x.d) ? "cut" : ""}` })) : [],
     });
   },
-  list(): EntryInput[] {
-    const one = buildEntry(this.priced(), this.entry, this.people), n = this.entry ? 1 : REPEAT[this.data.rep];
-    return Array.from({ length: n }, (_, i) => ({ ...one, startsAt: one.startsAt + i * 7 * DAY, endsAt: one.endsAt + i * 7 * DAY, seats: i ? one.seats.map((s) => ({ ...s, rid: null })) : one.seats }));
-  },
-  family(e: any) { tap(); this.set({ kind: FIRST[e.currentTarget.dataset.f as Family] }); },
-  kind(e: any) { tap(); this.set({ kind: e.currentTarget.dataset.k }); },
-  title(e: any) { this.set({ title: e.detail.value }); },
-  subject(e: any) { tap(); this.set({ title: e.currentTarget.dataset.t }); },
+
+  // ---------- 填表 ----------
+  family(e: any) { tap(); this.f = switchKind(this.f, FIRST[e.currentTarget.dataset.f as Family]); this.set({}); },
+  kind(e: any) { tap(); this.f = switchKind(this.f, e.currentTarget.dataset.k); this.set({}); },
   place(e: any) { tap(); this.set({ place: e.currentTarget.dataset.p }); },
   info(e: any) { this.f = { ...this.f, info: e.detail.value }; },
   pick(e: any) {
     if (this.data.locked) return;
-    const role = e.currentTarget.dataset.r, key = role === "teacher" ? "teachers" : "students";
-    app().hand = { mode: "many", role, value: this.f[key], back: (v: string[]) => this.set({ [key]: v }) };
+    const role = e.currentTarget.dataset.r, key = role === "teacher" ? "teachers" : "students", how = RULES[(this.f as EntryForm).kind][key];
+    app().hand = { mode: how === "one" ? "single" : "many", role, value: this.f[key], back: (v: string[]) => {
+      const f = this.f as EntryForm, times = { ...f.times };
+      // 晚托新加的值班老师，先补上还没人看的那段
+      if (key === "teachers" && f.kind === "evening") { let g = { ...f, teachers: f.teachers.filter((x) => v.includes(x)) }; for (const id of v.filter((x) => !f.teachers.includes(x))) { const gap = gapFor(g); if (gap[0] !== timeOf(f, "")[0] || gap[1] !== timeOf(f, "")[1]) times[id] = gap; g = { ...g, teachers: [...g.teachers, id], times }; } }
+      this.set({ [key]: v, times });
+    } };
     wx.navigateTo({ url: "/pages/pick/index" });
   },
-  date(e: any) { const f = this.f as EntryForm, s = at(e.detail.value, clock(f.startsAt)); this.set({ startsAt: s, endsAt: s + f.endsAt - f.startsAt }); void this.near(); },
+  drop(e: any) { const id = e.currentTarget.dataset.id, f = this.f as EntryForm; tap(); this.set({ teachers: f.teachers.filter((x) => x !== id), students: f.students.filter((x) => x !== id) }); },
+  like(e: any) { const c = held<Entry>().find((x) => x.id === e.currentTarget.dataset.id); if (!c) return; const g = formOf(c); tap(); this.set({ title: g.title, students: g.students, teachers: g.teachers, prices: g.prices, place: g.place, endsAt: this.f.startsAt + c.endsAt - c.startsAt }); },
+  date(e: any) {
+    const f = this.f as EntryForm, d = parseDate(e.detail.value), by = d - dayStart(f.startsAt), r = this.rep as Repeat;
+    if (r.every !== "none") this.rep = { ...repeatFrom(d, r.every), gap: r.gap, by: r.by, end: r.end, count: r.count, days: r.days.length > 1 ? r.days : [weekday(d)] };
+    this.setData({ calMonth: monthKey(d) }); this.set({ startsAt: f.startsAt + by, endsAt: f.endsAt + by }); void this.near();
+  },
   time(e: any) {
-    const f = this.f as EntryForm, day = dateKey(f.startsAt), m = Math.round(toMinutes(e.detail.value) / 5) * 5, t = at(day, fromMinutes(Math.min(m, 1435)));
-    if (e.currentTarget.dataset.k === "a") this.set({ startsAt: t, endsAt: Math.min(t + f.endsAt - f.startsAt, at(day, "23:45")) }); else this.set({ endsAt: t });
+    const f = this.f as EntryForm, day = dayStart(f.startsAt), m = Math.round(toMinutes(e.detail.value) / 5) * 5, id = e.currentTarget.dataset.id, start = e.currentTarget.dataset.k === "a";
+    if (id) { const t = [...timeOf(f, id)] as [number, number]; if (start) { t[1] = Math.min(t[1] + m - t[0], 1425); t[0] = m; } else t[1] = m; const times = { ...f.times }, [x, y] = timeOf(f, ""); if (t[0] === x && t[1] === y) delete times[id]; else times[id] = t; this.set({ times }); return; }
+    const s = day + m * MINUTE;
+    if (start) this.set({ startsAt: s, endsAt: Math.min(s + f.endsAt - f.startsAt, day + 1425 * MINUTE) }); else this.set({ endsAt: s });
   },
-  async repeat(e: any) {
-    this.setData({ rep: Number(e.detail.value), sure: false });
-    try { for (let i = 0; i < REPEAT[this.data.rep]; i += 4) await months<Entry>(this.f.startsAt + i * 7 * DAY, this.f.startsAt + (i + 4) * 7 * DAY, false); } catch (x: any) { this.say(x.message, true); }
-    this.draw();
-  },
+  allDay() { tap(); const day = dayStart(this.f.startsAt); this.set(this.data.whole ? { startsAt: day + 9 * HOUR, endsAt: day + 11 * HOUR } : { startsAt: day, endsAt: day + 23.5 * HOUR }); },
   price(e: any) { this.f = { ...this.f, prices: { ...this.f.prices, [e.currentTarget.dataset.id]: String(e.detail.value).replace(/[^\d.]/g, "") } }; this.draw(); },
-  cancel(e: any) { const v = Number(e.detail.value); this.set({ cancels: { ...this.f.cancels, [e.currentTarget.dataset.id]: v ? CANCEL_TIERS[v - 1] : "" } }); },
+  cancel(e: any) { const { id, s } = e.currentTarget.dataset; this.set({ cancels: { ...this.f.cancels, [id]: (s ? COMES : TIERS)[Number(e.detail.value)] } }); },
 
-  async write(changes: Change[], done: string) {
+  // ---------- 科目、名称 ----------
+  name() { if (this.data.locked) return; tap(); this.setData({ naming: true, q: "" }); this.drawNames(); },
+  nameOff() { this.setData({ naming: false }); },
+  find(e: any) { this.setData({ q: e.detail.value }); this.drawNames(); },
+  drawNames() {
+    const f = this.f as EntryForm, q = this.data.q.trim().toLowerCase(), staff = (this.people as Person[]).filter((p) => p.role === "teacher"), his = [...new Set(staff.filter((p) => f.teachers.includes(p.id)).flatMap((p) => p.subjects ?? []))];
+    const groups = RULES[f.kind].picks === "subject" ? [{ t: his.length ? "老师教的" : "", l: his }, { t: his.length ? "其他科目" : "", l: [...new Set([...held<Entry>().filter((e) => draftable(e.kind)).flatMap((e) => e.seats.flatMap((s) => s.types)), ...staff.flatMap((p) => p.subjects ?? [])])].filter((x) => !his.includes(x)) }] : [{ t: "", l: NAMES[f.kind] ?? [] }];
+    const names = groups.map((g) => ({ t: g.t, l: g.l.filter((x) => !q || x.toLowerCase().includes(q)).slice(0, 40) })).filter((g) => g.l.length);
+    this.setData({ names, fresh: q && !names.some((g) => g.l.some((x) => x.toLowerCase() === q)) ? this.data.q.trim() : "" });
+  },
+  named(e: any) { tap(); this.setData({ naming: false }); this.set({ title: e.currentTarget.dataset.t }); },
+
+  // ---------- 重复 ----------
+  repeatOn() { tap(); this.setData({ repeating: true }); },
+  repeatOff() { this.setData({ repeating: false }); void this.near(); },
+  turn(p: Partial<Repeat>) { this.rep = { ...this.rep, ...p }; this.set({}); void this.near(); },
+  every(e: any) { tap(); const v = e.currentTarget.dataset.v as Every, day = dayStart(this.f.startsAt); this.setData({ calMonth: monthKey(day) }); this.turn(v === "none" ? { every: v } : repeatFrom(day, v)); },
+  wd(e: any) { tap(); const i = Number(e.currentTarget.dataset.i), days = this.rep.days as number[]; this.turn({ skip: [], days: days.includes(i) ? days.filter((x) => x !== i) : [...days, i] }); },
+  by(e: any) { tap(); this.turn({ by: e.currentTarget.dataset.v, skip: [] }); },
+  gap(e: any) { const gap = this.rep.gap + Number(e.currentTarget.dataset.n); if (gap < 1 || gap > 12) return; tap(); this.turn({ gap, skip: [] }); },
+  end(e: any) { tap(); this.turn({ end: e.currentTarget.dataset.v }); },
+  count(e: any) { const count = this.rep.count + Number(e.currentTarget.dataset.n); if (count < 1 || count > MAX_TIMES) return; tap(); this.turn({ count }); },
+  until(e: any) { this.turn({ until: untilOf(e.detail.value) }); },
+  calTurn(e: any) { tap(); this.setData({ calMonth: addMonths(this.data.calMonth, Number(e.currentTarget.dataset.n)) }); this.draw(); },
+  cut(e: any) { const d = e.currentTarget.dataset.d, r = this.rep as Repeat; if (!datesOf(r, dayStart(this.f.startsAt)).includes(d)) return; tap(); this.turn({ skip: r.skip.includes(d) ? r.skip.filter((x) => x !== d) : [...r.skip, d] }); },
+  cutBad() { tap(); this.turn({ skip: [...this.rep.skip, ...this.badDays] }); },
+  drafting() { tap(); this.setData({ draft: !this.data.draft }); this.draw(); },
+  following() { tap(); this.setData({ follow: !this.data.follow, sure: false }); this.draw(); },
+
+  // ---------- 保存 ----------
+  async write(changes: Change[], done: string, items: ReturnType<typeof itemsOf> = []) {
     this.setData({ busy: true });
     try {
-      const r = await call<{ logs: string[]; closed?: string[] }>("POST", "/changes", { changes, via: "manual", requestId: requestId(), allowWarn: true });
+      // 先写课表再放草稿；草稿没放成时再点一次，只补草稿
+      const r = this.wrote ?? (changes.length ? await call<{ logs: string[]; closed?: string[] }>("POST", "/changes", { changes, via: "manual", requestId: requestId(), allowWarn: true }) : { logs: [] });
+      this.wrote = r;
+      for (const m of new Set(items.map((x) => monthKey(x.startsAt)))) await call("POST", "/plans/add", { month: m, items: items.filter((x) => monthKey(x.startsAt) === m) });
       tap("medium"); app().hand = { done: r.closed?.length ? `${done}，对应的申请也办结了` : done, logs: r.logs, undo: { requests: r.closed ?? [] } }; wx.navigateBack();
     } catch (e: any) { this.say(e.message, true); if (e.stale) { await months<Entry>(this.f.startsAt - DAY, this.f.endsAt + DAY); this.draw(); } }
     this.setData({ busy: false });
   },
   save() {
-    if (this.bad.length && !this.data.sure) { this.setData({ sure: true }); return; }
-    const e = this.entry as Entry | undefined, list = this.list();
-    void this.write(e ? [{ op: "update", id: e.id, rev: e.rev, entry: { ...list[0], id: e.id } }] : list.map((entry: EntryInput) => ({ op: "create", entry })), e ? "已保存" : list.length > 1 ? `已新建 ${list.length} 节` : "已新建");
+    if (this.notes.length && !this.data.sure) { this.setData({ sure: true }); return; }
+    const drafts = new Set<number>(this.drafts), n = this.data.times, all = this.changes as Change[], series = n > 1 ? requestId() : null;
+    if (!all.length) { wx.navigateBack(); return; }
+    const list = all.filter((c) => c.op !== "create" || !drafts.has(dayStart(c.entry.startsAt))).map((c): Change => (c.op === "create" && series ? { op: "create", entry: { ...c.entry, seriesId: series } } : c));
+    const items = all.flatMap((c) => (c.op === "create" && drafts.has(dayStart(c.entry.startsAt)) ? itemsOf(c.entry) : []));
+    void this.write(list, this.entry ? (this.data.follow ? `这次和后面 ${this.later.length} 次都改好了` : "已保存") : drafts.size ? `${list.length ? `${n - drafts.size} 节进了课表，` : ""}${drafts.size} 节放进了草稿` : n > 1 ? `已新建 ${n} 次` : "已新建", items);
   },
-  remove() { const e = this.entry as Entry; wx.showModal({ title: "删除这个日程？", content: "删掉的可以马上撤回，关掉提示后要到网页「飞书同步」里找", confirmText: "删除", confirmColor: "#c2410c", success: (r: any) => { if (r.confirm) void this.write([{ op: "remove", id: e.id, rev: e.rev }], "已删除"); } }); },
+  remove() { const list = [...this.was, ...(this.data.follow ? this.later : [])] as Entry[]; wx.showModal({ title: list.length > 1 ? (this.f.kind === "evening" ? "删除整晚的晚托？" : `删除这 ${list.length} 次？`) : "删除这个日程？", content: "删掉的可以马上撤回，关掉提示后要到网页「飞书同步」里找", confirmText: "删除", confirmColor: "#bf3f08", success: (r: any) => { if (r.confirm) void this.write(list.map((e) => ({ op: "remove", id: e.id, rev: e.rev })), list.length > 1 ? `已删除 ${list.length} 个` : "已删除"); } }); },
+  again() { app().hand = { like: this.entry, seed: { startsAt: this.entry.startsAt } }; wx.redirectTo({ url: "/pages/edit/index" }); },
   leave() {
-    if (JSON.stringify(this.f) === this.first || this.data.locked) { wx.navigateBack(); return; }
+    if ((JSON.stringify(this.f) === this.first && this.rep.every === "none") || this.data.locked) { wx.navigateBack(); return; }
     wx.showModal({ title: "改动还没保存", confirmText: "不要了", cancelText: "接着改", success: (r: any) => { if (r.confirm) wx.navigateBack(); } });
   },
 });

@@ -28,7 +28,7 @@ await build({
 /** 图标和网页同一套（lucide），按用到的名字生成 */
 const text = globSync("**/*.{wxml,ts}", { cwd: src }).map((f) => readFileSync(join(src, f), "utf8")).join("\n");
 const KIND = { one: "user", group: "users", drill: "pencil-line", evening: "moon", exam: "flag", team: "presentation", duo: "messages-square", parent: "house", consult: "message-circle", block: "ban" };
-const used = [...new Set([...text.matchAll(/(?<![\w-])i-([a-z][a-z-]+)/g)].map((m) => m[1]))];
+const used = [...new Set([...text.matchAll(/(?<![\w-])i-([a-z][a-z-]*)/g)].map((m) => m[1]))];
 const icons = fileURLToPath(import.meta.resolve("lucide-react")).replace(/\/dist\/.*$/, "/dist/esm/icons");
 async function mask(name) {
   const node = (await import(join(icons, `${name}.mjs`))).__iconData?.node;

@@ -1,24 +1,69 @@
 <view class="screen {{still}}">
-  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="leave" aria-role="button" aria-label="返回"><view class="i l i-arrow-left"></view></view><view class="b title">{{isNew ? '新建日程' : '改日程'}}</view></view>
+  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="leave" aria-role="button" aria-label="返回"><view class="i l i-arrow-left"></view></view><view class="b title">{{isNew ? '新建日程' : '修改日程'}}</view><view class="grow"></view><view wx:if="{{!isNew && !locked}}" class="cp" bindtap="again" hover-class="down" aria-role="button">再排一个</view></view>
   <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}"><view class="form">
-    <view class="seg"><view class="thumb" style="transform: translateX({{famAt * 100}}%)"></view><view wx:for="{{families}}" wx:key="id" class="sg {{famAt === index ? 'on' : ''}}" data-f="{{item.id}}" bindtap="family" aria-role="radio">{{item.t}}</view></view>
-    <view wx:if="{{kinds.length > 1}}" class="chips"><view wx:for="{{kinds}}" wx:key="id" class="chip low {{f.kind === item.id ? 'on' : ''}}" data-k="{{item.id}}" bindtap="kind"><view class="i s k-{{item.id}}"></view>{{item.t}}</view></view>
-    <view class="row"><text class="lb">{{fam === 'lesson' ? '科目' : '名称'}}</text><input class="grow in" value="{{f.title}}" bindinput="title" placeholder="{{fam === 'lesson' ? '选下面的或自己写' : fam === 'meeting' ? '例会' : '空出'}}" placeholder-class="ph" /></view>
-    <view wx:if="{{subjects.length && !f.title}}" class="chips"><view wx:for="{{subjects}}" wx:key="*this" class="chip low" data-t="{{item}}" bindtap="subject">{{item}}</view></view>
-    <view class="row" hover-class="dim" data-r="teacher" bindtap="pick"><text class="lb">老师</text><text class="grow in {{who.t ? '' : 'ph'}}">{{who.t || '选老师'}}</text><view class="i s i-chevron-right far"></view></view>
-    <view wx:if="{{hasKids}}" class="row" hover-class="dim" data-r="student" bindtap="pick"><text class="lb">学生</text><text class="grow in {{who.s ? '' : 'ph'}}">{{who.s || '选学生'}}</text><view class="i s i-chevron-right far"></view></view>
-    <picker mode="date" value="{{day}}" bindchange="date"><view class="row"><text class="lb">日期</text><text class="grow in">{{dayText}}</text><view class="i s i-chevron-right far"></view></view></picker>
-    <view class="row"><text class="lb">时间</text><picker mode="time" value="{{a}}" data-k="a" bindchange="time"><view class="tm">{{a}}</view></picker><text class="to">至</text><picker mode="time" value="{{b}}" data-k="b" bindchange="time"><view class="tm">{{b}}</view></picker><text class="grow quiet len">{{len}}</text></view>
-    <view wx:if="{{fam !== 'block'}}" class="chips"><view wx:for="{{places}}" wx:key="*this" class="chip low {{f.place === item ? 'on' : ''}}" data-p="{{item}}" bindtap="place">{{item}}</view></view>
-    <picker wx:if="{{isNew && fam !== 'block'}}" range="{{repeats}}" value="{{rep}}" bindchange="repeat"><view class="row"><text class="lb">重复</text><text class="grow in">{{repeats[rep]}}</text><view class="i s i-chevron-right far"></view></view></picker>
-    <view wx:for="{{seats}}" wx:key="id" class="seat {{item.cancel ? 'off' : ''}}"><text class="grow b nm">{{item.name}}</text><input class="price" type="digit" value="{{item.price}}" data-id="{{item.id}}" bindinput="price" placeholder="单价" placeholder-class="ph" /><picker range="{{tiers}}" value="{{item.at}}" data-id="{{item.id}}" bindchange="cancel"><view class="tier">{{item.cancel || '正常上课'}}<view class="i s i-chevron-down"></view></view></picker></view>
-    <textarea wx:if="{{fam === 'meeting'}}" class="area" value="{{f.info}}" bindinput="info" placeholder="会议内容" placeholder-class="ph" auto-height maxlength="1000" show-confirm-bar="{{false}}" />
-    <view wx:if="{{!isNew && !locked && !past}}" class="del" bindtap="remove" aria-role="button">删除这个日程</view>
+    <view class="seg"><view class="thumb" style="width: calc((100% - 4px) / 3); transform: translateX({{famAt * 100}}%)"></view><view wx:for="{{families}}" wx:key="id" class="sg {{famAt === index ? 'on' : ''}}" data-f="{{item.id}}" bindtap="family" aria-role="radio" aria-checked="{{famAt === index}}">{{item.t}}</view></view>
+    <view wx:if="{{kinds.length > 1}}" class="kinds" style="grid-template-columns: repeat({{kinds.length}}, 1fr)"><view wx:for="{{kinds}}" wx:key="id" class="kd {{f.kind === item.id ? 'on' : ''}}" data-k="{{item.id}}" bindtap="kind" hover-class="down" aria-role="radio" aria-checked="{{f.kind === item.id}}"><view class="i k-{{item.id}}"></view>{{item.t}}</view></view>
+
+    <view class="card">
+      <view wx:if="{{f.kind !== 'evening' && rule.teachers !== 'maybe'}}" class="row" hover-class="dim2" data-r="teacher" bindtap="pick" aria-role="button"><text class="lb">{{rule.teacher}}</text><text class="grow in {{teachers ? '' : 'ph'}}">{{teachers || '选老师'}}</text><view class="i s i-chevron-right far"></view></view>
+      <view wx:if="{{rule.title}}" class="row" hover-class="dim2" bindtap="name" aria-role="button"><text class="lb">{{rule.title}}</text><text class="grow in {{f.title ? '' : 'ph'}}">{{f.title || (rule.hint === '选科目或输入' ? '选科目' : rule.hint)}}</text><view class="i s i-chevron-right far"></view></view>
+      <view wx:if="{{rule.students !== 'none'}}" class="row" hover-class="dim2" data-r="student" bindtap="pick" aria-role="button"><text class="lb">学生</text><text class="grow in {{students ? '' : 'ph'}}">{{students || (rule.students === 'maybe' ? '可以不填' : '选学生')}}</text><view class="i s i-chevron-right far"></view></view>
+      <view wx:for="{{classes}}" wx:key="id" class="row cls" hover-class="dim2" data-id="{{item.id}}" bindtap="like" aria-role="button"><text class="lb"></text><text class="grow in">{{item.t}}</text><text class="quiet">{{item.s}}</text></view>
+      <view wx:if="{{f.kind !== 'evening' && rule.teachers === 'maybe'}}" class="row" hover-class="dim2" data-r="teacher" bindtap="pick" aria-role="button"><text class="lb">{{rule.teacher}}</text><text class="grow in {{teachers ? '' : 'ph'}}">{{teachers || '可以不填'}}</text><view class="i s i-chevron-right far"></view></view>
+    </view>
+
+    <view class="card">
+      <view class="row"><text class="lb">日期</text><view class="grow"></view><picker mode="date" value="{{day}}" bindchange="date"><view class="tm">{{dayText}}</view></picker></view>
+      <view wx:if="{{!whole}}" class="row"><text class="lb">时间</text><text class="grow quiet">{{len}}</text><block><picker mode="time" value="{{a}}" data-k="a" bindchange="time"><view class="tm">{{a}}</view></picker><text class="to">–</text><picker mode="time" value="{{b}}" data-k="b" bindchange="time"><view class="tm">{{b}}</view></picker></block></view>
+      <view wx:if="{{rule.allDay}}" class="row" bindtap="allDay" aria-role="switch" aria-checked="{{whole}}"><text class="grow">整天</text><view class="sw {{whole ? 'on' : ''}}"></view></view>
+      <view wx:if="{{isNew}}" class="row" hover-class="dim2" bindtap="repeatOn" aria-role="button"><text class="lb">重复</text><view class="grow"><view class="in">{{repText}}</view><view wx:if="{{repSum}}" class="quiet">{{repSum}}</view></view><view class="i s i-chevron-right far"></view></view>
+      <view wx:if="{{rule.place}}" class="places"><view wx:for="{{places}}" wx:key="*this" class="pc {{f.place === item ? 'on' : ''}}" data-p="{{item}}" bindtap="place" hover-class="down" aria-role="radio" aria-checked="{{f.place === item}}">{{item}}</view></view>
+    </view>
+
+    <view wx:if="{{kids.length}}" class="card">
+      <view wx:for="{{kids}}" wx:key="id" class="seat {{item.off ? 'off' : ''}}"><view class="l1"><text class="grow b nm">{{item.name}}</text><picker range="{{f.kind === 'evening' ? comes : tiers}}" value="{{item.at}}" data-id="{{item.id}}" data-s="{{f.kind === 'evening' ? 1 : ''}}" bindchange="cancel"><view class="tier">{{item.tag}}<view class="i s i-chevrons-up-down"></view></view></picker><view class="x" data-id="{{item.id}}" bindtap="drop" aria-role="button" aria-label="去掉{{item.name}}"><view class="i s i-x"></view></view></view>
+        <view wx:if="{{rule.own || item.hasPrice}}" class="l2"><block wx:if="{{rule.own}}"><picker mode="time" value="{{item.a}}" data-k="a" data-id="{{item.id}}" bindchange="time"><view class="tm">{{item.a}}</view></picker><text class="to">–</text><picker mode="time" value="{{item.b}}" data-k="b" data-id="{{item.id}}" bindchange="time"><view class="tm">{{item.b}}</view></picker><view class="grow"></view></block><view wx:if="{{item.hasPrice}}" class="price"><text>¥</text><input type="digit" value="{{item.price}}" data-id="{{item.id}}" bindinput="price" placeholder="单价" placeholder-class="ph" cursor-spacing="120" /></view></view></view>
+    </view>
+    <view wx:if="{{f.kind === 'evening'}}" class="card">
+      <view class="row" hover-class="dim2" data-r="teacher" bindtap="pick" aria-role="button"><text class="lb wide">值班老师</text><text class="grow in {{teachers ? '' : 'ph'}}">{{staff.length ? staff.length + ' 位' : '可以几个人分段值'}}</text><view class="i s i-chevron-right far"></view></view>
+      <view wx:for="{{staff}}" wx:key="id" class="seat {{item.off ? 'off' : ''}}"><view class="l1"><text class="grow b nm">{{item.name}}</text><picker range="{{duty}}" value="{{item.at}}" data-id="{{item.id}}" data-s="1" bindchange="cancel"><view class="tier">{{item.tag}}<view class="i s i-chevrons-up-down"></view></view></picker><view class="x" data-id="{{item.id}}" bindtap="drop" aria-role="button" aria-label="去掉{{item.name}}"><view class="i s i-x"></view></view></view>
+        <view class="l2"><picker mode="time" value="{{item.a}}" data-k="a" data-id="{{item.id}}" bindchange="time"><view class="tm">{{item.a}}</view></picker><text class="to">–</text><picker mode="time" value="{{item.b}}" data-k="b" data-id="{{item.id}}" bindchange="time"><view class="tm">{{item.b}}</view></picker><view class="grow"></view><view class="price"><text>¥</text><input type="digit" value="{{item.price}}" data-id="{{item.id}}" bindinput="price" placeholder="单价" placeholder-class="ph" cursor-spacing="120" /></view></view></view>
+    </view>
+    <textarea wx:if="{{rule.info}}" class="area info" value="{{f.info}}" bindinput="info" placeholder="{{rule.info}}" placeholder-class="ph" auto-height maxlength="1000" cursor-spacing="120" show-confirm-bar="{{false}}" />
+    <view wx:if="{{draftText || later}}" class="card">
+      <view wx:if="{{draftText}}" class="row tall" bindtap="drafting" aria-role="switch" aria-checked="{{draft}}"><view class="grow"><view class="b">{{draftText}}</view><view class="quiet">家长确认后再进课表</view></view><view class="sw {{draft ? 'on' : ''}}"></view></view>
+      <view wx:if="{{later}}" class="row tall" bindtap="following" aria-role="switch" aria-checked="{{follow}}"><view class="grow"><view class="b">后面 {{later}} 次也一起改</view><view class="quiet">{{laterText}}</view></view><view class="sw {{follow ? 'on' : ''}}"></view></view>
+    </view>
+    <view wx:if="{{!isNew && !locked && !past}}" class="del" bindtap="remove" aria-role="button">{{f.kind === 'evening' ? '删除整晚' : follow ? '删除这 ' + (later + 1) + ' 次' : '删除这个日程'}}</view>
   </view></scroll-view>
   <view class="foot" style="padding-bottom: {{bar.safe + 12}}px">
     <view wx:if="{{locked}}" class="quiet tc">现在课表以飞书为准，这里只能看</view>
-    <block wx:else><view wx:if="{{bad.length}}" class="bads {{stop ? 'stop' : ''}} rise"><view class="hd"><view class="i s i-triangle-alert"></view>{{stop ? '撞课，不能保存' : '请留意'}}</view><view wx:for="{{bad}}" wx:key="*this">{{item}}</view></view>
-    <button class="btn primary full" hover-class="down" disabled="{{busy || missing || stop}}" bindtap="save">{{busy ? '正在写入' : missing || (sure && bad.length ? '仍然保存' : '保存')}}</button></block>
+    <block wx:else><view wx:if="{{bad.length}}" class="bads {{stop ? 'stop' : ''}} rise"><view class="hd"><view class="i s i-triangle-alert"></view>{{stop ? '撞课，不能保存' : '请留意'}}</view><view wx:for="{{bad}}" wx:key="*this">{{item}}</view><view wx:if="{{clear}}" class="btn sm" hover-class="down" bindtap="cutBad" aria-role="button">去掉撞课的 {{clear}} 天</view></view>
+    <button class="btn primary full" hover-class="down" disabled="{{busy || missing || stop}}" bindtap="save">{{busy ? '正在写入' : missing || (sure && bad.length ? '仍然保存' : save)}}</button></block>
   </view>
+
+  <x-sheet show="{{naming}}" title="{{rule.title || ''}}" bind:close="nameOff">
+    <view class="find"><view class="i i-search"></view><input class="grow" value="{{q}}" bindinput="find" placeholder="找一个，或写新的" placeholder-class="ph" confirm-type="search" /></view>
+    <view wx:if="{{fresh}}" class="nm-new" hover-class="dim2" data-t="{{fresh}}" bindtap="named" aria-role="button"><view class="i s i-plus"></view>用「{{fresh}}」</view>
+    <view wx:for="{{names}}" wx:key="t" wx:for-item="g"><view wx:if="{{g.t}}" class="gt">{{g.t}}</view><view class="opts"><view wx:for="{{g.l}}" wx:key="*this" class="chip {{f.title === item ? 'on' : ''}}" data-t="{{item}}" bindtap="named" hover-class="down" aria-role="button">{{item}}</view></view></view>
+  </x-sheet>
+
+  <x-sheet show="{{repeating}}" title="重复" bind:close="repeatOff">
+    <view class="ev"><view wx:for="{{every}}" wx:key="id" class="pc {{rep.every === item.id ? 'on' : ''}}" data-v="{{item.id}}" bindtap="every" hover-class="down" aria-role="radio" aria-checked="{{rep.every === item.id}}">{{item.t}}</view></view>
+    <block wx:if="{{rep.every && rep.every !== 'none'}}">
+      <view wx:if="{{rep.every === 'week'}}" class="wds rise"><view wx:for="{{days}}" wx:key="i" class="wday {{item.on ? 'on' : ''}}" data-i="{{item.i}}" bindtap="wd" hover-class="down" aria-role="checkbox" aria-checked="{{item.on}}" aria-label="周{{item.t}}">{{item.t}}</view></view>
+      <view wx:if="{{rep.every === 'month'}}" class="ev two2 rise"><view class="pc {{rep.by === 'date' ? 'on' : ''}}" data-v="date" bindtap="by" aria-role="radio">{{byText[0]}}</view><view class="pc {{rep.by === 'nth' ? 'on' : ''}}" data-v="nth" bindtap="by" aria-role="radio">{{byText[1]}}</view></view>
+      <view class="card flat">
+        <view class="row"><text class="grow">每 {{rep.gap}} {{unit}}一次</text><view class="step"><view class="{{rep.gap > 1 ? '' : 'no'}}" data-n="-1" bindtap="gap" aria-role="button" aria-label="减一"><view class="i i-minus"></view></view><view data-n="1" bindtap="gap" aria-role="button" aria-label="加一"><view class="i i-plus"></view></view></view></view>
+        <view class="row"><view class="seg es"><view class="thumb" style="width: 58px; transform: translateX({{rep.end === 'count' ? 58 : 0}}px)"></view><view class="sg {{rep.end === 'until' ? 'on' : ''}}" data-v="until" bindtap="end">到某天</view><view class="sg {{rep.end === 'count' ? 'on' : ''}}" data-v="count" bindtap="end">排几次</view></view><view class="grow"></view>
+          <picker wx:if="{{rep.end === 'until'}}" mode="date" value="{{untilKey}}" start="{{day}}" bindchange="until"><view class="tm">{{untilText}}</view></picker>
+          <block wx:else><text class="cn">{{rep.count}} 次</text><view class="step"><view data-n="-1" bindtap="count" aria-role="button" aria-label="减一"><view class="i i-minus"></view></view><view data-n="1" bindtap="count" aria-role="button" aria-label="加一"><view class="i i-plus"></view></view></view></block></view>
+      </view>
+      <view class="cal"><view class="ch"><text class="grow b">{{calHead}}</text><view class="cb" data-n="-1" bindtap="calTurn" aria-role="button" aria-label="上个月"><view class="i i-chevron-left"></view></view><view class="cb" data-n="1" bindtap="calTurn" aria-role="button" aria-label="下个月"><view class="i i-chevron-right"></view></view></view>
+        <view class="cg"><view wx:for="{{cal}}" wx:key="d" class="cd {{item.cls}}" data-d="{{item.d}}" bindtap="cut"><view>{{item.n}}</view></view></view></view>
+      <view class="sum"><text class="b">{{repText}}</text><text class="quiet">{{repSum}}</text></view>
+    </block>
+    <view slot="foot"><button class="btn primary full" hover-class="down" bindtap="repeatOff">完成</button></view>
+  </x-sheet>
   <x-snack id="snack" lift="{{bar.safe + 84}}" />
 </view>

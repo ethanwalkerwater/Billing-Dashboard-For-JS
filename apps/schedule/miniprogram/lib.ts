@@ -1,5 +1,5 @@
 import type { Lesson } from "../src/domain/agenda";
-import { DAY, WEEKDAYS, addMonths, dateKey, dayStart, monthKey, weekStart } from "../src/domain/time";
+import { DAY, WEEKDAYS, addMonths, dateKey, dayStart, monthKey, monthRange, weekStart } from "../src/domain/time";
 import { KINDS, familyOf } from "../src/domain/types";
 import type { Entry, Kind, Person } from "../src/domain/types";
 
@@ -50,4 +50,16 @@ export function strip(t: number, list: { startsAt: number; cancelled?: boolean }
   const n = new Map<number, number>();
   for (const l of list) if (!l.cancelled) n.set(dayStart(l.startsAt), (n.get(dayStart(l.startsAt)) ?? 0) + 1);
   return Array.from({ length: WEEKS }, (_, i) => ({ id: i, days: WEEKDAYS.map((w, k) => { const d = weekAt(i, t) + k * DAY, c = n.get(d) ?? 0; return { d, w: w.slice(1), n: Number(dateKey(d).slice(8)), dots: Math.min(c, 3), count: c, today: d === dayStart(t), sel: d === sel, gone: d < dayStart(t) && d >= weekStart(t) }; }) }));
+}
+/** 月视图：前后各三个月，家长和老师也只能看到这么远 */
+export const THIS_MONTH = 3;
+export const monthAt = (i: number, t: number) => addMonths(monthKey(t), i - THIS_MONTH);
+export function monthDays(month: string) {
+  const [from, to] = monthRange(month), start = weekStart(from);
+  return Array.from({ length: Math.ceil((to - start) / DAY / 7) * 7 }, (_, i) => { const d = start + i * DAY; return { d, n: Number(dateKey(d).slice(8)), out: d < from || d >= to }; });
+}
+export function monthStrip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null) {
+  const n = new Map<number, number>();
+  for (const l of list) if (!l.cancelled) n.set(dayStart(l.startsAt), (n.get(dayStart(l.startsAt)) ?? 0) + 1);
+  return Array.from({ length: 7 }, (_, i) => ({ id: monthAt(i, t), days: monthDays(monthAt(i, t)).map((x) => { const c = x.out ? 0 : n.get(x.d) ?? 0; return { ...x, dots: Math.min(c, 3), count: c, today: x.d === dayStart(t), sel: x.d === sel && !x.out }; }) }));
 }
