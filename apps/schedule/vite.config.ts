@@ -9,7 +9,8 @@ export default defineConfig(({ mode }) => {
   return {
     base: demo ? "./" : "/schedule/",
     plugins: [react(), ...(demo ? [singleFile()] : [])],
-    resolve: { alias: { "@": at("./src"), ...(demo ? { "node:crypto": at("./src/demo/crypto.ts") } : {}) } },
+    // 正式包不带演示用的服务端和假数据
+    resolve: { alias: { ...(demo ? {} : { "@/demo/seed": at("./src/demo/none.ts") }), "@": at("./src"), ...(demo ? { "node:crypto": at("./src/demo/crypto.ts") } : {}) } },
     server: { host: "127.0.0.1", port: 4192 },
     build: { outDir: demo ? "dist-demo" : "dist", emptyOutDir: true, assetsInlineLimit: demo ? 1e8 : 4096, cssCodeSplit: false, ...(demo ? { rollupOptions: { output: { inlineDynamicImports: true } } } : {}) },
   };

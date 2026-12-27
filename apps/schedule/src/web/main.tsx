@@ -20,7 +20,7 @@ async function boot() {
   let feishu: (() => Promise<void>) | undefined;
   let consume: (() => Promise<boolean>) | undefined;
   if (DEMO) {
-    const demo = (await import("../demo/seed")).buildDemo();
+    const demo = (await import("@/demo/seed")).buildDemo();
     await demo.ready;
     setTransport(async (m, p, b) => { await new Promise((r) => setTimeout(r, p === "/ai" ? 900 : 60)); return demo.call(role, m, p, b && JSON.parse(JSON.stringify(b))); });
   } else {
