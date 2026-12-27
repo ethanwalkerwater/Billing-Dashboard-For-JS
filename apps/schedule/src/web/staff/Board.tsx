@@ -106,7 +106,7 @@ export function Board({ state, set, ghosts, moving, fresh, ai }: { ai: ReactNode
   const dir = n.current.view !== view ? "fade" : from > n.current.from ? "next" : from < n.current.from ? "prev" : "";
   useEffect(() => { n.current = { from, view }; });
   const body = !entries ? (error ? <Failed text={error} retry={reload} /> : <Skeleton rows={9} />)
-    : view === "month" ? <MonthGrid {...{ blocks, clashes, from, to, month: monthKey(day), person: !!person, pickDay: (d) => set({ view: "day", day: d }) }} />
+    : view === "month" ? <MonthGrid {...{ blocks, clashes, spots, from, to, month: monthKey(day), person: !!person, pickDay: (d) => set({ view: "day", day: d }) }} />
       : person ? <PersonGrid {...{ blocks, clashes, from, to, drag, person: person.id }} />
         : view === "day" ? matchMedia("(max-width: 900px)").matches ? idle ? <FreeList list={idle} span={span!} /> : <DayList blocks={blocks} clashes={clashes} /> : <DayLine {...{ blocks, clashes, day, drag, idle, span, fresh }} /> : <WeekMatrix {...{ blocks, clashes, from, drag, pickDay: (d) => set({ view: "day", day: d }), pickTeacher: (t) => set({ who: [t] }) }} />;
 
@@ -281,26 +281,38 @@ function PersonGrid({ blocks, clashes, from, to, drag, person }: { blocks: Block
   );
 }
 
-function MonthGrid({ blocks, clashes, from, to, month, person, pickDay }: { blocks: Block[]; clashes: Clashes; from: number; to: number; month: string; person: boolean; pickDay: (d: number) => void }) {
-  const { now } = useStaff();
-  const days = Array.from({ length: Math.round((to - from) / DAY) }, (_, i) => from + i * DAY), shown = person ? blocks : foldNights(blocks);
+const HOURS = Array.from({ length: 14 }, (_, i) => 8 + i);
+/** 全校一天几十节，列哪三条都是随机的：画出几点忙，只点名撞课和全体会。选了某个人才逐条列 */
+function MonthGrid({ blocks, clashes, spots, from, to, month, person, pickDay }: { blocks: Block[]; clashes: Clashes; spots: string[][]; from: number; to: number; month: string; person: boolean; pickDay: (d: number) => void }) {
+  const { now, people } = useStaff();
+  const days = useMemo(() => {
+    const shown = person ? blocks : foldNights(blocks), staff = people.filter((p) => p.role === "teacher" && p.active).length;
+    return Array.from({ length: Math.round((to - from) / DAY) }, (_, i) => from + i * DAY).map((d) => {
+      const list = shown.filter((e) => dayStart(e.startsAt) === d).sort((a, b) => a.startsAt - b.startsAt), live = list.filter((e) => e.layer === "live" && !isCancelled(e));
+      const at = (h: number, meet: boolean) => live.filter((e) => !allDay(e) && (meet ? familyOf(e.kind) === "meeting" : isClass(e)) && e.startsAt < d + (h + 1) * HOUR && e.endsAt > d + h * HOUR).length;
+      const hit = spots.map((s) => list.find((e) => s.includes(e.id))).filter((e) => !!e), every = live.filter((e) => teachersOf(e).length >= Math.max(5, staff * 0.6));
+      return { d, list, bars: person ? [] : HOURS.map((h) => ({ h, l: at(h, false), m: at(h, true) })), lessons: live.filter(isClass).length, meets: live.filter((e) => familyOf(e.kind) === "meeting").length, draft: list.filter((e) => e.layer === "draft").length, hit, every };
+    });
+  }, [blocks, spots, from, to, person, people]);
+  const top = Math.max(1, ...days.flatMap((x) => x.bars.map((b) => b.l + b.m)));
   return (
     <div className="month">
       <div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
-      <div className="mo-body">{days.map((d) => {
-        const list = shown.filter((e) => dayStart(e.startsAt) === d);
-        const lessons = list.filter((e) => e.layer === "live" && isClass(e)).length, draft = list.filter((e) => e.layer === "draft").length;
-        // 放不下时先留撞课和会议，再按时间补上别的
-        const max = 4, cap = list.length > max ? max - 1 : max, first = (e: Block) => (clashes.has(e.id) ? 0 : familyOf(e.kind) === "meeting" ? 1 : e.kind === "block" ? 3 : isCancelled(e) ? 4 : 2);
-        const show = [...list].sort((a, b) => first(a) - first(b) || a.startsAt - b.startsAt).slice(0, cap).sort((a, b) => a.startsAt - b.startsAt);
+      <div className="mo-body">{days.map(({ d, list, bars, lessons, meets, draft, hit, every }) => {
+        const max = 4, cap = list.length > max ? max - 1 : max, peak = bars.reduce((a, b) => (b.l + b.m > a.l + a.m ? b : a), bars[0]);
+        const names = person ? list.slice(0, cap) : [...hit.slice(0, hit.length > 2 ? 1 : 2), ...(hit.length ? [] : every.slice(0, 1))];
         return (
-          <div key={d} className={`mo-day${monthKey(d) !== month ? " out" : ""}${dayStart(now) === d ? " today" : ""}`}>
-            <button className="mo-num" onClick={() => pickDay(d)} aria-label={`看${dayLabel(d)}`}><b>{Number(dateKey(d).slice(8))}</b>{!person && lessons > 0 && <span>{lessons} 节课</span>}{!person && draft > 0 && <span className="d">{draft} 节草稿</span>}</button>
-            {show.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} className="one-line" />)}
-            {list.length > show.length && <button className="more" onClick={() => pickDay(d)}>还有 {list.length - show.length} 个</button>}
+          <div key={d} className={`mo-day${person ? "" : " whole"}${monthKey(d) !== month ? " out" : ""}${dayStart(now) === d ? " today" : ""}`}>
+            <button className="mo-num" onClick={() => pickDay(d)} aria-label={`看${dayLabel(d)}${person ? "" : `，${lessons} 节课，${meets} 个会`}`} title={!person && peak && peak.l + peak.m > 0 ? `${peak.h}:00 最忙，同时 ${peak.l + peak.m} 个` : undefined}>
+              <span className="mo-top"><b>{Number(dateKey(d).slice(8))}</b>{!person && lessons > 0 && <span><em>{lessons}</em> 节</span>}{!person && meets > 0 && <span><em>{meets}</em> 会</span>}{!person && draft > 0 && <span className="d"><em>{draft}</em> 草稿</span>}</span>
+            </button>
+            {names.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} className="one-line" />)}
+            {person ? list.length > cap && <button className="more" onClick={() => pickDay(d)}>还有 {list.length - cap} 个</button> : hit.length > 2 && <button className="more" onClick={() => pickDay(d)}>还有 {hit.length - 1} 处撞课</button>}
+            {!person && <div className="load" aria-hidden onClick={() => pickDay(d)}>{bars.map((b) => <i key={b.h} style={{ "--l": b.l / top, "--m": b.m / top } as CSSProperties}><u /><s /></i>)}</div>}
           </div>
         );
       })}</div>
+      {!person && <div className="mo-key" aria-hidden><span>8:00</span><i /><span>22:00</span><span className="k l">课程</span><span className="k m">会议</span></div>}
     </div>
   );
 }
