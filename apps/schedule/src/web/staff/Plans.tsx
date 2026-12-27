@@ -1,13 +1,15 @@
-import { ArrowLeft, Check, CircleAlert, CircleDashed, Clock, Plus, Send, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Check, CircleAlert, CircleDashed, Clock, MoveRight, Plus, Send, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { checkPlan } from "@/domain/plan";
+import { changedFrom, checkPlan, stillAsked } from "@/domain/plan";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { PLACES, byPlan, planLabel, planState } from "@/domain/types";
 import type { PlanItem } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { Combo, ConflictMark, DatePick, Failed, Glyph, PeoplePicker, Pop, Select, Sheet, Skeleton, SureButton, TimePick, useToast } from "../ui";
+import { shortTitle } from "@/domain/staff";
+import { useFlip } from "../motion";
 import { Bar } from "./Bar";
 import { useEntries } from "./Board";
 import { conflictText, short, useStaff } from "./model";
@@ -42,6 +44,10 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
     if (list.length) seat.current = { month, ids: list.map((p) => p.id) };
     return list;
   }, [data, month]);
+  // 顶上一排就是进度，点一下只看那一种
+  const [only, setOnly] = useState<Step | null>(null);
+  const tally = STEPS.map((s) => ({ ...s, n: plans.filter((p) => s.has.includes(planState(p))).length })).filter((s) => s.n);
+  const listed = only ? plans.filter((p) => STEPS.find((s) => s.id === only)!.has.includes(planState(p))) : plans;
   const cur = plans.find((p) => p.id === open);
   useEffect(() => { if (!cur && plans.length && !narrow()) setOpen(plans[0].id); }, [cur, plans]);
   const [, redraw] = useState(0);
@@ -55,7 +61,7 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
   };
   /** 发布错了一起退回来：课撤掉，草稿回到发布之前 */
   const takeBack = (list: Published[]) => (list.some((x) => x.ids?.length) ? { action: { label: list.length > 1 ? `撤回这 ${list.length} 份` : "撤回", run: () => void run("undo", async () => { for (const x of [...list].reverse()) await call("POST", "/undo", x); invalidate("/entries"); return "已撤回，草稿还在"; }) } } : {});
-  const draftAll = () => run("draft", async () => { const r = await call<{ made: number; skipped: string[] }>("POST", "/plans/draft", { month, students: without.map((k) => k.id) }); return r.made ? `起草了 ${r.made} 份${r.skipped.length ? `，${r.skipped.length} 位学生没有固定的上课规律` : ""}` : "剩下的学生都没有固定的上课规律，请单独加"; });
+  const draftAll = () => run("draft", async () => { const r = await call<{ made: number; plans: { id: string; rev: number }[]; skipped: string[] }>("POST", "/plans/draft", { month, students: without.map((k) => k.id) }); return r.made ? { text: `起草了 ${r.made} 份${r.skipped.length ? `，${r.skipped.length} 位学生没有固定的上课规律` : ""}`, action: { label: "撤回", run: () => void run("undo", async () => { let kept = 0; for (const p of r.plans) await call("POST", "/plans/drop", p).catch(() => { kept++; }); return kept ? `已撤回，改过的 ${kept} 份留着` : "已撤回"; }) } } : "剩下的学生都没有固定的上课规律，请单独加"; });
   const ready = plans.filter((p) => p.status === "confirmed" && !Object.values(p.conflicts).flat().some((c) => c.level === "stop"));
   const stuck = plans.filter((p) => p.status === "confirmed" && !ready.includes(p));
   const [asking, setAsking] = useState(false);
@@ -74,25 +80,29 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
         <Select className="btn sm" label="月份" value={month} onChange={(v) => { setMonth(v); setOpen(null); }} options={[...new Set([...[0, 1, 2, 3, 4, 5].map((i) => addMonths(monthKey(now), i)), month])].map((k) => ({ id: k, label: `${Number(k.slice(5))} 月` }))} />
         <div className="grow" />
         {without.length > 0 && data && <button className="btn sm" disabled={!!busy} onClick={draftAll}>{busy === "draft" ? "正在起草" : `给其余 ${without.length} 位起草`}</button>}
-        {ready.length > 0 && <button className="btn sm primary" disabled={!!busy || me.phase < 2} onClick={() => setAsking(true)}>{`发布已确认的 ${ready.length} 份`}</button>}
+        {ready.length > 0 && <button className="btn sm tinted" disabled={!!busy || me.phase < 2} onClick={() => setAsking(true)}>{`发布已确认的 ${ready.length} 份`}</button>}
       </Bar>
       {asking && <Sheet title={`发布 ${ready.length} 份到课表`} onClose={() => setAsking(false)} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !ready.length} onClick={publishAll}>{busy === "publish" ? "正在写入" : `发布 ${ready.reduce((n, p) => n + p.items.length, 0)} 节课`}</button></>}><ul className="to-publish">{ready.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}{stuck.map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>撞课，这次不发</span></li>)}</ul></Sheet>}
       {!data ? error ? <Failed text={error} retry={reload} /> : <Skeleton /> : !plans.length ? <div className="empty"><p>{m} 月还没有排课草稿</p><button className="btn primary" disabled={!!busy} onClick={draftAll}>按最近四周的规律起草</button></div> : (
-        <div className={`split${cur ? " has-cur" : ""}`}>
-          <ul className="plan-list">{plans.map((p) => { const bad = Object.values(p.conflicts).flat().filter((c) => c.level === "stop").length; return (
+        <><div className="tally" role="group" aria-label="进度">{tally.map((s) => { const I = ICON[s.has[0]]; return <button key={s.id} className={`p-${s.has[0]}`} style={{ flexGrow: s.n }} aria-pressed={only === s.id} onClick={() => { const on = only === s.id ? null : s.id; setOnly(on); if (on && !narrow()) setOpen(plans.find((p) => s.has.includes(planState(p)))!.id); }}><I size={14} strokeWidth={2.4} /><b>{s.n}</b>{s.label}</button>; })}</div><div className={`split${cur ? " has-cur" : ""}`}>
+          <ul className="plan-list">{listed.map((p) => { const bad = Object.values(p.conflicts).flat().filter((c) => c.level === "stop").length; return (
             <li key={p.id}><button aria-current={p.id === cur?.id} onClick={() => setOpen(p.id)}><b title={name(p.studentId)}>{short(name(p.studentId))}</b><span className="n">{p.items.length} 节</span>{unsaved.has(keyOf(p)) ? <span className="mark">没保存</span> : <PlanBadge plan={p} />}{bad > 0 && <span className="mark stop only" title="撞课"><TriangleAlert size={13} strokeWidth={2.4} aria-label="撞课" /></span>}</button></li>); })}</ul>
           {cur && <PlanDetail back={() => setOpen(null)} key={keyOf(cur)} plan={cur} all={plans} busy={busy} run={run} takeBack={takeBack} touched={() => redraw((n) => n + 1)} />}
-        </div>)}
+        </div></>)}
     </section>
   );
 }
 
+type Step = "changes" | "draft" | "sent" | "confirmed" | "published";
+const STEPS: { id: Step; label: string; has: ReturnType<typeof planState>[] }[] = [{ id: "changes", label: "位想改", has: ["changes"] }, { id: "draft", label: "位还没发", has: ["draft", "stale"] }, { id: "sent", label: "位等回复", has: ["sent"] }, { id: "confirmed", label: "位已确认", has: ["confirmed"] }, { id: "published", label: "位进了课表", has: ["published"] }];
 /** 家长要改的还没改就发，先拦一句 */
 const SendBtn = ({ left, disabled, onSend, children }: { left: string; disabled: boolean; onSend: () => void; children: ReactNode }) => (left ? <SureButton className="btn sm primary" sure={`${left}还没改，仍然发`} disabled={disabled} onSure={onSend}><Send size={14} />{children}</SureButton> : <button className="btn sm primary" disabled={disabled} onClick={onSend}><Send size={14} />{children}</button>);
 interface Published { plan: string; ids: string[] }
 
 function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: () => void; takeBack: (l: Published[]) => object; all: PlanRow[]; touched: () => void; plan: PlanRow; busy: string; run: (k: string, fn: () => Promise<Say>) => Promise<void> }) {
   const { name, people, now, me } = useStaff();
+  const toast = useToast();
+  const dragged = useRef(false), [, redraw] = useState(0);
   const [items, set] = useState<PlanItem[]>(unsaved.get(keyOf(plan)) ?? plan.items);
   const setItems = (next: PlanItem[]) => { const same = JSON.stringify(next) === JSON.stringify(plan.items); if (same) unsaved.delete(keyOf(plan)); else unsaved.set(keyOf(plan), next); set(next); touched(); };
   const [note, write] = useState(notes.get(plan.id) ?? (plan.status === "changes" ? "" : plan.note));
@@ -112,13 +122,15 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
   const conflicts = useMemo(() => (live.entries ? Object.fromEntries(checkPlan({ ...plan, items }, live.entries, all)) : plan.conflicts), [items, live.entries, plan, all]);
   const stop = Object.values(conflicts).flat().some((c) => c.level === "stop");
   const cal = useRef<HTMLDivElement>(null);
+  useFlip(cal, plan.id);
   // 小卡片贴着选中的那节；改了日期，那节换了格子，卡片跟过去
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { setAnchor(edit ? cal.current?.querySelector<HTMLElement>(`[data-item="${edit}"]`) ?? null : null); }, [edit, items]);
   const shut = () => { const id = edit; setEdit(null); requestAnimationFrame(() => cal.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus({ preventScroll: true })); };
   const staff = people.filter((p) => p.role === "teacher");
   const patch = (id: string, p: Partial<PlanItem>) => setItems(items.map((i) => (i.id === id ? { ...i, ...p } : i)).sort((a, b) => a.startsAt - b.startsAt));
-  const add = () => { const base = items[items.length - 1]; const id = requestId(); const s = Math.max(base ? base.startsAt + 7 * DAY : from + 5 * DAY + 10 * 3600e3, now); const startsAt = s < to ? s : from + 5 * DAY + 10 * 3600e3; show(id, [...items, { ...(base ?? { kind: "one", title: "", place: PLACES[0], teachers: [], types: [], method: "1v1", price: "" }), id, startsAt, endsAt: startsAt + (base ? base.endsAt - base.startsAt : 2 * 3600e3), reply: null, entryId: null }].sort((a, b) => a.startsAt - b.startsAt)); };
+  // 点了哪天就加在哪天；没点就接着最后一节往后排
+  const add = (on?: number) => { const base = items[items.length - 1]; const id = requestId(); const hour = base ? minuteOfDay(base.startsAt) * 60000 : 10 * 3600e3, s = Math.max(base ? base.startsAt + 7 * DAY : from + 5 * DAY + hour, now); const startsAt = on !== undefined ? on + hour : s < to ? s : from + 5 * DAY + hour; show(id, [...items, { ...(base ?? { kind: "one", title: "", place: PLACES[0], teachers: [], types: [], method: "1v1", price: "" }), id, startsAt, endsAt: startsAt + (base ? base.endsAt - base.startsAt : 2 * 3600e3), reply: null, entryId: null }].sort((a, b) => a.startsAt - b.startsAt)); };
   const body = { id: plan.id, rev: plan.rev }, unfinished = items.some((x) => !x.title || !x.teachers.length);
   const save = () => run("save", async () => { await call("PUT", "/plans", { ...body, items, note }); unsaved.delete(keyOf(plan)); return "已保存"; });
   // 改过就先存再发，一步做完，不留「改了没发」
@@ -129,7 +141,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
     return { text: `已发给${name(plan.studentId)}的家长`, action: { label: "收回", run: () => void run("recall", async () => { await call("POST", "/plans/recall", { id: sent.id, rev: sent.rev }); return "已收回，家长看不到这一版了"; }) } };
   });
   // 家长点了不行、教务还没动过的那几节
-  const asked = plan.status === "changes" ? items.filter((x) => x.reply && !x.reply.ok) : [], days = asked.map((x) => dayLabel(x.startsAt)).join("、");
+  const asked = plan.status === "changes" ? stillAsked(items, plan.items) : [], days = asked.map((x) => dayLabel(x.startsAt)).join("、");
   const told = plan.status === "sent" && plan.before ? [plan.before.message, ...plan.before.items.filter((x) => x.reply && !x.reply.ok).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`)].filter(Boolean) : [];
   const again = plan.status === "changes" || planState(plan) === "stale";
   const publish = () => run("publish", async () => {
@@ -137,6 +149,32 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
     try { ids = (await call<{ logs: string[] }>("POST", "/plans/publish", { ...body, requestId: `pub-${plan.id}-${plan.rev}`, allowWarn: warn })).logs; } catch (e) { if (e instanceof ApiError && e.extra.confirm) setWarn(true); throw e; }
     invalidate("/entries"); return { text: `${plan.items.length} 节课进了课表`, ...takeBack([{ plan: plan.id, ids }]) };
   });
+  // 直接把一节拖到别的日期，时间不变
+  const drag = (ev: React.PointerEvent<HTMLElement>, x: PlanItem) => {
+    if (locked || ev.button !== 0 || ev.pointerType === "touch") return;
+    const el = ev.currentTarget, x0 = ev.clientX, y0 = ev.clientY, sy = scrollY;
+    let over: HTMLElement | null = null;
+    const move = (m: PointerEvent) => {
+      if (!dragged.current && Math.hypot(m.clientX - x0, m.clientY - y0) < 5) return;
+      if (!dragged.current) { dragged.current = true; setEdit(null); el.classList.add("held"); el.dataset.drag = "1"; el.style.pointerEvents = "none"; }
+      el.style.transform = `translate(${m.clientX - x0}px,${m.clientY - y0 + scrollY - sy}px)`;
+      const c = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-pday]") ?? null;
+      if (c !== over) { over?.classList.remove("over"); c?.classList.add("over"); over = c; }
+    };
+    const end = (keep: boolean) => {
+      removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", off); removeEventListener("keydown", key);
+      over?.classList.remove("over");
+      if (!dragged.current) return;
+      const day = over && Number(over.dataset.pday), s = day ? day + x.startsAt - dayStart(x.startsAt) : 0, go = keep && !!day && s !== x.startsAt && s > now;
+      // 先记下手上的位置再松开，换格子时从手上滑过去
+      redraw((n) => n + 1);
+      requestAnimationFrame(() => { el.classList.remove("held"); delete el.dataset.drag; el.style.transform = ""; el.style.pointerEvents = ""; if (go) patch(x.id, { startsAt: s, endsAt: s + x.endsAt - x.startsAt }); else redraw((n) => n + 1); });
+      if (keep && day && s !== x.startsAt && s <= now) toast({ text: "没挪：那个时间已经过了", bad: true });
+      setTimeout(() => { dragged.current = false; }, 0);
+    };
+    const up = () => end(true), off = () => end(false), key = (k: KeyboardEvent) => { if (k.key === "Escape") end(false); };
+    addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", off); addEventListener("keydown", key);
+  };
   const drop = () => run("drop", async () => { await call("POST", "/plans/drop", body); return "草稿已删除"; });
 
   return (
@@ -146,7 +184,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
         {dirty ? <><button className="btn sm" onClick={() => { setItems(plan.items); setEdit(null); }}>放弃修改</button><button className="btn sm" disabled={!!busy || unfinished} onClick={save}>先保存</button><SendBtn left={days} disabled={!!busy || unfinished || stop || !items.length} onSend={send}>保存并发给家长</SendBtn></> : !locked && <>
           {(plan.status === "sent" || plan.status === "changes") && <SureButton sure="家长还没同意，仍然发布" disabled={!!busy || stop || me.phase < 2} onSure={publish}>发布到课表</SureButton>}
           {(plan.status === "draft" || plan.status === "sent") && <SureButton className="btn sm ghost" label="删除草稿" sure={plan.status === "sent" ? "家长已经看到了，仍然删除" : "确定删除"} disabled={!!busy} onSure={drop}><Trash2 size={15} /></SureButton>}
-          <button className="btn sm" onClick={add}><Plus size={14} />加一节</button>
+          <button className="btn sm" onClick={() => add()}><Plus size={14} />加一节</button>
           {(plan.status === "draft" || plan.status === "changes") && <SendBtn left={days} disabled={!!busy || stop || !items.length} onSend={send}>{again ? "再发给家长" : "发给家长"}</SendBtn>}
           {plan.status === "confirmed" && <button className="btn sm primary" disabled={!!busy || stop || me.phase < 2} onClick={publish}>{warn ? "知道了，仍然发布" : "发布到课表"}</button>}</>}
       </header>
@@ -154,11 +192,11 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
       {told.length > 0 && <p className="quiet">家长上次说：{told.join("；")}</p>}
       {stop && !locked && <p className="why">{plan.status === "confirmed" || plan.status === "sent" ? "有课撞上了，改好才能发布" : "有课撞上了，改好才能发给家长"}</p>}
       {!locked && (plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}
-      <div ref={cal}>{narrow() ? <div className="dl">{items.map((x) => { const cs = conflicts[x.id] ?? [], no = x.reply && !x.reply.ok; return (
-        <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
+      <div ref={cal}>{narrow() ? <div className="dl">{items.map((x) => { const cs = conflicts[x.id] ?? [], fixed = changedFrom(x, plan.items), no = x.reply && !x.reply.ok && !fixed; return (
+        <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}{fixed && <p className="fixed">已改</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
         {weeks.map((w) => <div className="plan-week" key={w}>{WEEKDAYS.map((_, i) => { const d = w + i * DAY, out = d < from || d >= to; return (
-          <div key={d} className={`plan-day${out ? " out" : ""}`}><b>{Number(dateKey(d).slice(8))}</b>{!out && items.filter((x) => dateKey(x.startsAt) === dateKey(d)).map((x) => { const cs = conflicts[x.id] ?? []; const no = x.reply && !x.reply.ok; return (
-            <button key={x.id} data-item={x.id} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => { if (edit === x.id) shut(); else show(x.id); }}><span><Glyph kind={x.kind} /><time>{clock(x.startsAt)}</time></span><b>{x.title || "选科目"}</b>{no && <em>{x.reply!.note || "想换时间"}</em>}</button>); })}</div>); })}</div>)}
+          <div key={d} data-pday={out ? undefined : d} className={`plan-day${out ? " out" : locked || d < dayStart(now) ? "" : " can"}`} onClick={(ev) => { if (!out && !locked && !edit && !dragged.current && d >= dayStart(now) && ev.target === ev.currentTarget) add(d); }}><b>{Number(dateKey(d).slice(8))}</b>{!out && items.filter((x) => dateKey(x.startsAt) === dateKey(d)).map((x) => { const cs = conflicts[x.id] ?? []; const fixed = changedFrom(x, plan.items), no = x.reply && !x.reply.ok && !fixed; return (
+            <button key={x.id} data-item={x.id} data-flip={x.id} onPointerDown={(ev) => drag(ev, x)} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => { if (dragged.current) return; if (edit === x.id) shut(); else show(x.id); }}><span><Glyph kind={x.kind} /><time>{clock(x.startsAt)}</time><b>{shortTitle(x.title) || "选科目"}</b></span>{no && <em>{x.reply!.note || "想换时间"}</em>}{fixed && <em className="fixed">已改</em>}</button>); })}{!out && plan.items.filter((w0) => dateKey(w0.startsAt) === dateKey(d)).map((w0) => { const is = items.find((x) => x.id === w0.id); return is && dayStart(is.startsAt) !== d && <span key={`was${w0.id}`} className="was">{clock(w0.startsAt)}<MoveRight size={12} />{dayLabel(is.startsAt)}</span>; })}</div>); })}</div>)}
       </div>}</div>
       {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? [], day = dayStart(x.startsAt), a = minuteOfDay(x.startsAt), b = minuteOfDay(x.endsAt), len = x.endsAt - x.startsAt, his = [...new Set(staff.filter((t) => x.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))];
         const fields = <div className="rows">

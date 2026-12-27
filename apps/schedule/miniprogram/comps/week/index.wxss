@@ -2,3 +2,4 @@
 .d { display: flex; flex-direction: column; align-items: center; gap: 1px; transition: transform .15s; } .wn { font-size: 12px; line-height: 20px; color: var(--muted); } .wg { display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; font-size: 17px; font-weight: 500; transition: background .2s, color .2s; }
 .wd { display: flex; gap: 3px; height: 5px; margin-top: 1px; } .wd view { width: 5px; height: 5px; border-radius: 50%; background: var(--brand); }
 .none .wg { color: #85858f; font-weight: 400; } .now .wg { color: var(--brand); font-weight: 700; } .sel .wg { background: var(--brand); color: #fff; font-weight: 600; }
+.wd.wait view { background: none; box-shadow: inset 0 0 0 1.5px var(--brand); }

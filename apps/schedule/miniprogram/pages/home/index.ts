@@ -9,7 +9,7 @@ interface FamilyPlan { id: string; studentId: string; month: string; status: str
 const where = (l: Lesson) => (l.place === "网课" ? "线上" : l.place ? `${l.place}校区` : "待定");
 
 Page({
-  data: { view: "week", mi: THIS_MONTH, mdays: [], day: 0, head: "", sum: "", now: true, bar: {}, weeks: [], index: THIS_WEEK, days: null, kids: [], child: "", title: "", into: "", motion: true, still: "", listKey: "0", pulling: false, error: "", cur: null, kind: "", reason: "personal", note: "", fee: "", busy: false, plan: null, planMonth: 0, sel: 0, waitDay: 0 },
+  data: { view: "week", mi: THIS_MONTH, mdays: [], day: 0, head: "", sum: "", now: true, bar: {}, weeks: [], index: THIS_WEEK, days: null, kids: [], child: "", title: "", into: "", motion: true, still: "", listKey: "0", pulling: false, error: "", cur: null, kind: "", reason: "personal", note: "", fee: "", busy: false, plan: null, planMonth: 0, sel: 0, slots: [], want: 0 },
   lessons: [] as Lesson[], requests: [] as ChangeRequest[],
 
   onLoad() {
@@ -42,17 +42,19 @@ Page({
     const from = whole ? day : index === THIS_WEEK ? dayStart(t) : weekAt(index, t), to = whole ? day + DAY : weekAt(index, t) + 7 * DAY;
     const next = mine.filter((l) => !l.cancelled && l.endsAt > t).sort((a, b) => a.startsAt - b.startsAt)[0];
     const ready = [monthKey(from), monthKey(to - 1)].every((m) => app().cache[m]);
-    const days = ready ? byDay(mine.filter((l) => l.startsAt >= from && l.startsAt < to)).map(({ day, list }) => ({
+    // 还没确认的下月排课也摆出来，不说成「没有课」
+    const plan = this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, wait: PlanLesson[] = plan?.status === "sent" && (whole ? plan.month === month : [monthKey(from), monthKey(to - 1)].includes(plan.month)) ? plan.items : [];
+    const days = ready ? byDay<Lesson & { ask?: boolean }>([...mine, ...wait.map((x) => ({ ...x, kind: "one", cancelled: false, ask: true }))].filter((l) => l.startsAt >= from && l.startsAt < to)).map(({ day, list }) => ({
       day, word: dayWord(day, t) || WEEKDAYS[weekday(day)], date: `${dayLabel(day)}${dayWord(day, t) ? ` ${WEEKDAYS[weekday(day)]}` : ""}`,
       list: list.map((l) => {
+        if (l.ask) return { id: l.id, title: l.title, a: clock(l.startsAt), b: clock(l.endsAt), who: l.teachers.join("、"), place: where(l), online: l.place === "网课", cls: "ask-card", tag: "等你确认", ask: true };
         const asked = this.asked(l), until = l === next ? untilText(l, t) : "";
         return { id: l.id, title: l.title, a: clock(l.startsAt), b: clock(l.endsAt), kind: l.kind, who: child ? l.teachers.join("、") || KINDS[l.kind as Kind].label : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info, place: where(l), online: l.place === "网课", local: localTime(l),
           cls: `${l.cancelled ? "off" : ""} ${l.endsAt <= t ? "over" : ""}`, soon: !l.cancelled && !asked && !!until, tag: l.cancelled ? "已取消" : asked ? (asked.kind === "move" ? "在商量换时间" : "请假处理中") : until };
       }),
     })) : null;
     const n = mine.filter((l) => !l.cancelled && monthKey(l.startsAt) === month).length;
-    const plan = this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, wait: PlanLesson[] = whole && plan?.status === "sent" && plan.month === month ? plan.items : [], waitDay = wait.filter((l) => dayStart(l.startsAt) === day).length;
-    this.setData({ waitDay, days, ...(whole ? { mdays: monthStrip(t, mine, day, wait) } : { weeks: strip(t, mine, this.data.sel || null) }), now: whole ? mi === THIS_MONTH && day === dayStart(t) : index === THIS_WEEK, none: whole ? (waitDay ? `${dayLabel(day)}有 ${waitDay} 节等你确认` : `${dayLabel(day)}没有课`) : index === THIS_WEEK ? "这周剩下的几天没有课" : "这一周没有课",
+    this.setData({ days, ...(whole ? { mdays: monthStrip(t, mine, day, wait) } : { weeks: strip(t, mine, this.data.sel || null, this.wait = wait) }), now: whole ? mi === THIS_MONTH && day === dayStart(t) : index === THIS_WEEK, none: whole ? `${dayLabel(day)}没有课` : index === THIS_WEEK ? "这周剩下的几天没有课" : "这一周没有课",
       head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) || Math.abs(mi - THIS_MONTH) < 2 ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : `${dayLabel(weekAt(index, t))}至${dayLabel(weekAt(index, t) + 6 * DAY)}`, sum: whole && app().cache[month] ? (n ? `${n} 节` : wait.length ? `${wait.length} 节待确认` : "没有课") : "", plan, listKey: `${whole ? day : index}|${child}|${days ? 1 : 0}` });
   },
   asked(l: Lesson): ChangeRequest | undefined { return (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); },
@@ -70,31 +72,38 @@ Page({
   },
   page(e: any) { const mi = e.detail, t = now(), m = monthAt(mi, t); this.setData({ mi, day: m === monthKey(t) ? dayStart(t) : monthRange(m)[0] }); this.draw(); void this.load(); },
   date(e: any) { const d = e.detail, t = now(), i = [0, 1, 2, 3, 4, 5, 6].findIndex((k) => monthAt(k, t) === monthKey(d)); if (i < 0) return; tap(); this.setData({ day: d, mi: i }); this.draw(); if (!app().cache[monthKey(d)]) void this.load(); },
-  jump(e: any) { tap(); this.setData({ into: "", sel: e.detail, weeks: strip(now(), this.lessons, e.detail) }); this.setData({ into: `d${e.detail}` }); },
+  jump(e: any) { tap(); this.setData({ into: "", sel: e.detail, weeks: strip(now(), this.lessons, e.detail, this.wait) }); this.setData({ into: `d${e.detail}` }); },
   kid(e: any) { tap(); this.setData({ child: e.currentTarget.dataset.id, into: "" }); this.draw(); },
   async pull() { this.setData({ pulling: true }); await this.load(); this.setData({ pulling: false }); },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
 
   open(e: any) {
+    if (e.currentTarget.dataset.ask) { this.review(); return; }
     const l = (this.lessons as Lesson[]).find((x) => x.id === e.currentTarget.dataset.id);
     if (!l) return;
     const t = now(), last = (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status !== "withdrawn" && (!l.child || r.personId === l.child)), open = last?.status === "open";
     this.lesson = l; this.request = last;
     this.setData({
-      kind: "", reason: "personal", note: "", busy: false, fee: this.data.child ? feeHint(l, t, "personal") : "",
+      kind: "", reason: "personal", note: "", busy: false, slots: [], want: 0, fee: this.data.child ? feeHint(l, t, "personal") : "",
       cur: { title: l.title, kind: l.kind, label: KINDS[l.kind as Kind].label, when: `${dayLabel(l.startsAt)} ${WEEKDAYS[weekday(l.startsAt)]} ${span(l.startsAt, l.endsAt)}`, local: localTime(l), teachers: l.teachers.join("、"), students: l.students?.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、"), place: where(l), info: l.info,
         meeting: familyOf(l.kind as Kind) === "meeting", future: !l.cancelled && l.startsAt > t, can: !l.cancelled && l.endsAt > t && !open && !["team", "duo"].includes(l.kind),
         canBack: open, asked: !last ? "" : open ? (last.kind === "move" ? "换时间的申请教务正在看" : "请假教务正在处理") : `${last.status === "done" ? "教务已处理" : last.kind === "move" ? "没能改" : "请假没同意"}${last.reply ? `：${last.reply}` : ""}` },
     });
   },
   shut() { this.setData({ cur: null, kind: "" }); },
-  kind(e: any) { tap(); this.setData({ kind: e.currentTarget.dataset.k }); },
+  kind(e: any) { tap(); this.setData({ kind: e.currentTarget.dataset.k }); if (e.currentTarget.dataset.k === "move" && !this.data.slots.length) void this.find(); },
+  /** 师生都空的几个时间，点几个都行，省得来回问 */
+  async find() {
+    const l = this.lesson as Lesson;
+    try { const { slots } = await call<{ slots: number[] }>("GET", `/slots?entryId=${l.id}&month=${monthKey(l.startsAt)}`); if (this.lesson === l) this.setData({ slots: slots.map((s) => ({ s, t: `${WEEKDAYS[weekday(s)]} ${clock(s)}`, d: dayLabel(s), on: false })) }); } catch { /* 查不到就照旧自己写 */ }
+  },
+  want(e: any) { tap(); const slots = this.data.slots.map((x: any) => (x.s === e.currentTarget.dataset.s ? { ...x, on: !x.on } : x)); this.setData({ slots, want: slots.filter((x: any) => x.on).length }); },
   reason(e: any) { const reason = e.currentTarget.dataset.r; this.setData({ reason, fee: this.data.child ? feeHint(this.lesson, now(), reason) : "" }); },
   note(e: any) { this.setData({ note: e.detail.value }); },
   async send() {
     const l = this.lesson as Lesson, { kind, reason, note } = this.data;
     this.setData({ busy: true });
-    try { await call("POST", "/requests", { entryId: l.id, child: l.child, kind, reason, note }); tap("medium"); this.shut(); this.say("已告诉教务，处理好会显示在这里"); await this.load(); } catch (e: any) { this.say(e.message, true); }
+    try { await call("POST", "/requests", { entryId: l.id, child: l.child, kind, reason, note, ...(kind === "move" ? { want: this.data.slots.filter((x: any) => x.on).map((x: any) => x.s) } : {}) }); tap("medium"); this.shut(); this.say("已告诉教务，处理好会显示在这里"); await this.load(); } catch (e: any) { this.say(e.message, true); }
     this.setData({ busy: false });
   },
   async withdraw() { try { await call("POST", "/requests/withdraw", { id: this.request.id }); this.shut(); this.say("已撤回"); } catch (e: any) { this.say(e.message, true); } await this.load(); },

@@ -41,11 +41,11 @@ function Invite({ person, accounts, people, onClose }: { person: Person; account
   const asked = useRef(false);
   useEffect(() => { if (!accounts.length && !asked.current) { asked.current = true; void make(); } }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const revoke = async (a: AccountRow) => { setBusy(true); try { await call("POST", "/accounts/revoke", { id: a.id }); invalidate("/people"); toast({ text: `${a.name}已经看不到课表了` }); onClose(); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(false); };
-  const code = r && `${r.code.slice(0, 4)} ${r.code.slice(4)}`;
+  const code = r && `${r.code.slice(0, 4)}\u00a0${r.code.slice(4)}`;
   const text = r && `微信搜索小程序「菁仕课表」，输入邀请码 ${code}，就能看${family ? `${person.name.split(" ")[0]}的` : "自己的"}课表。${Math.max(1, Math.round((r.until - now) / 864e5))} 天内有效。`;
   return (
     <Sheet title={person.name} onClose={onClose}>
-      {accounts.map((a) => <div className="acct" key={a.id}><div><b>{a.name}</b><span className="quiet">{a.bound ? `绑了 ${a.bound} 个微信` : "还没绑微信"}{a.people.length > 1 && `，还能看${a.people.filter((x) => x !== person.id).map((x) => people.find((p) => p.id === x)?.name).join("、")}`}</span></div>{a.bound > 0 && <SureButton sure="确定解绑" disabled={busy} onSure={() => revoke(a)}>全部解绑</SureButton>}</div>)}
+      {accounts.map((a) => <div className="acct" key={a.id}><div>{a.name !== person.name && <b>{a.name}</b>}<span className={a.name === person.name ? "" : "quiet"}>{a.bound ? `绑了 ${a.bound} 个微信` : "还没绑微信"}{a.people.length > 1 && `，还能看${a.people.filter((x) => x !== person.id).map((x) => people.find((p) => p.id === x)?.name).join("、")}`}</span></div>{a.bound > 0 && <SureButton sure="确定解绑" disabled={busy} onSure={() => revoke(a)}>全部解绑</SureButton>}</div>)}
       {r ? <div className="code"><b>{code}</b><p>{text}</p><button className="btn primary" onClick={() => navigator.clipboard.writeText(text!).then(() => setCopied(true), () => toast({ text: "没复制成，请手动选中", bad: true }))}>{copied ? <><Check size={16} />已复制，去微信粘贴</> : <><Copy size={16} />复制这段话</>}</button></div>
         : !accounts.length && busy ? <Skeleton rows={3} /> : <button className="btn primary" disabled={busy} onClick={make}>{accounts.length ? "再发一个邀请码" : family ? "给家长发邀请码" : "给老师发邀请码"}</button>}
     </Sheet>

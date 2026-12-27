@@ -42,12 +42,12 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
     const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
     setBusy(true);
     // 以后月份的课先进草稿，家长确认了才进课表
-    if (p!.plan) { try { await call("POST", "/plans/add", { month: p!.plan.month, items: list.flatMap((c) => (c.op === "create" ? itemsOf(c.entry) : [])) }); invalidate("/plans"); toast({ text: `${list.length} 节放进了 ${Number(p!.plan.month.slice(5))} 月草稿` }); goPlans(p!.plan.month); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
+    if (p!.plan) { try { const { plans } = await call<{ plans: { id: string; rev: number }[] }>("POST", "/plans/add", { month: p!.plan.month, items: list.flatMap((c) => (c.op === "create" ? itemsOf(c.entry) : [])) }); invalidate("/plans"); toast({ text: `${list.length} 节放进了 ${Number(p!.plan.month.slice(5))} 月草稿`, action: { label: "撤回", run: () => void Promise.all(plans.map((x) => call("POST", "/plans/unadd", { id: x.id, rev: x.rev }))).then(() => { invalidate("/plans"); toast({ text: "已从草稿里拿掉" }); }, (e: Error) => { invalidate("/plans"); toast({ text: e.message, bad: true }); }) } }); goPlans(p!.plan.month); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
     if (await apply({ changes: list, via: "ai", done: `已改 ${list.length} 个日程` })) { const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d); }
     setBusy(false);
   };
   const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
-  const plan = async () => { setBusy(true); try { await call("POST", "/plans/draft", p!.draft); invalidate("/plans"); goPlans(p!.draft!.month); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const plan = async () => { setBusy(true); try { const r = await call<{ made: number; plans: { id: string; rev: number }[] }>("POST", "/plans/draft", p!.draft); invalidate("/plans"); toast({ text: r.made ? `起草了 ${r.made} 份` : "没有新起草的，都已经有草稿或没有固定规律", action: r.made ? { label: "撤回", run: () => void Promise.allSettled(r.plans.map((x) => call("POST", "/plans/drop", x))).then(() => { invalidate("/plans"); toast({ text: "已撤回" }); }) } : undefined }); goPlans(p!.draft!.month); } catch (e) { setErr((e as Error).message); } setBusy(false); };
 
   return (
     <aside className="ai" aria-label="AI 排课">

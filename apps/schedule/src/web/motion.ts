@@ -12,6 +12,13 @@ export function applyMotion(v?: boolean) {
 }
 export const EASE = "cubic-bezier(.2,.8,.2,1)";
 
+/** 相对 root 的版面位置，不受任何动画和变形影响 */
+function placed(n: HTMLElement, root: HTMLElement) {
+  const at = (x: HTMLElement | null) => { let l = 0, t = 0; for (; x; x = x.offsetParent as HTMLElement | null) { l += x.offsetLeft; t += x.offsetTop; } return [l, t]; };
+  const [a, b] = at(n), [c, d] = at(root);
+  return new DOMRect(a - c, b - d);
+}
+
 /**
  * 日程换位置时滑过去，而不是闪一下。元素带 data-flip="编号"；新出现的从略小处长出来，按时间先后错开。
  * key 变了（换周、换视图）整体重来，不做位移。
@@ -32,8 +39,8 @@ export function useFlip(root: React.RefObject<HTMLElement | null>, key: string, 
       const id = n.dataset.flip!;
       // 拖完停在手上的那块：新课表到了才松开
       if (n.dataset.drop && n.dataset.drop !== n.dataset.rev) { delete n.dataset.drop; n.classList.remove("held"); n.style.transform = ""; n.style.pointerEvents = ""; }
-      const r = n.getBoundingClientRect();
-      const box = new DOMRect(r.left - base.left, r.top - base.top, r.width, r.height);
+      // 位移动画还在播时量屏幕位置，会把「飞到一半」当成落点，下一次重画越差越远；所以量版面位置。拿在手上的才量屏幕上的
+      const box = n.style.transform ? ((r) => new DOMRect(r.left - base.left, r.top - base.top))(n.getBoundingClientRect()) : placed(n, el);
       at.set(id, box);
       // 还拿在手上的不动画：动画会盖掉手上的位移，看着像先跳回原位再飞过去
       if (!animate || n.dataset.drag || n.dataset.drop) continue;

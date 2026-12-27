@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { DAY, HOUR, addMonths, dayStart, isMonth, monthKey, monthRange } from "../domain/time";
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { checkPlan, draftItems, patternsOf, planEntries, publishChanges } from "../domain/plan";
-import { settledBy, slotText } from "../domain/staff";
+import { moveSlots, settledBy, slotText } from "../domain/staff";
 import { CANCEL_TIERS, KINDS, familyOf, isCancelled, planState, studentsOf, teachersOf } from "../domain/types";
 import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, Seat } from "../domain/types";
 import { assist } from "./assistant";
@@ -131,17 +131,18 @@ export function createApi(deps: Deps) {
     const [start] = monthRange(m);
     const before = Math.min(start, dayStart(now()) + 7 * DAY);
     const [recent, target, existing] = [await range(before - 28 * DAY, before), await month(m), await plansOf(m)];
-    let made = 0; const skipped: string[] = [];
+    const made: { id: string; rev: number }[] = [], skipped: string[] = [];
     for (const studentId of strs(body.students, 200)) {
       if (existing.some((p) => p.studentId === studentId)) { skipped.push(studentId); continue; }
       // 这个月已经有正式课的时段不重复起草
       const own = target.filter((e) => studentsOf(e).includes(studentId));
       const items = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now() && !own.some((e) => e.startsAt < i.endsAt && e.endsAt > i.startsAt));
       if (!items.length && !body.empty) { skipped.push(studentId); continue; }
-      if (await store.savePlan({ id: newId(), studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 })) made++; else skipped.push(studentId);
+      const id = newId();
+      if (await store.savePlan({ id, studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 })) made.push({ id, rev: 1 }); else skipped.push(studentId);
     }
     await drop(`p:${m}`);
-    return ok({ made, skipped });
+    return ok({ made: made.length, plans: made, skipped });
   }
 
   async function publish(me: Me, body: Record<string, unknown>): Promise<Res> {
@@ -170,7 +171,8 @@ export function createApi(deps: Deps) {
       if (old?.status === "published") fail(409, "这个月的课已经进课表了，请直接改课表");
       const all = [...(old?.items ?? []), ...items.filter((x) => x.student === studentId).map((x) => x.item)].sort((a, b) => a.startsAt - b.startsAt);
       if (all.length > 80) fail(400, "一份草稿最多 80 节");
-      return old ? { ...old, items: all, status: "draft", rev: old.rev + 1 } : { id: newId(), studentId, month: m, status: "draft", items: all, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 };
+      const added = { ids: items.filter((x) => x.student === studentId).map((x) => x.item.id), status: old?.status ?? null };
+      return old ? { ...old, items: all, status: "draft", rev: old.rev + 1, added } : { id: newId(), studentId, month: m, status: "draft", items: all, message: "", note: "", sentAt: null, repliedAt: null, rev: 1, added };
     });
     const plans: Plan[] = [];
     for (const p of next) plans.push(await savePlan(p));
@@ -191,7 +193,7 @@ export function createApi(deps: Deps) {
     if ((await requestsNow()).some((r) => r.entryId === entry.id && r.personId === mine && r.status === "open")) fail(409, "这节课已经提交过，教务正在处理");
     // 晚托班按月计费，没有按节的档位；老师请假也不按学生档位收费
     const tier = role === "family" && entry.kind !== "evening" ? cancellationTier({ startMs: entry.startsAt }, now(), reason).tier : "";
-    const row: ChangeRequest = { id: newId(), entryId: entry.id, personId: mine, role: role === "teacher" ? "teacher" : "student", kind, reason, note: str(body.note, 500), about: `${slotText(entry)} ${entry.title}`, tier: kind === "leave" ? tier : "", createdAt: now(), status: "open", reply: "" };
+    const row: ChangeRequest = { id: newId(), entryId: entry.id, personId: mine, role: role === "teacher" ? "teacher" : "student", kind, reason, note: str(body.note, 500), ...(kind === "move" && Array.isArray(body.want) ? { want: body.want.map(Number).filter((t) => t > now() && t < now() + 90 * DAY).slice(0, 6) } : {}), about: `${slotText(entry)} ${entry.title}`, tier: kind === "leave" ? tier : "", createdAt: now(), status: "open", reply: "" };
     await store.addRequest(row);
     await drop("requests");
     return ok({ request: row });
@@ -310,6 +312,12 @@ export function createApi(deps: Deps) {
       return ok({ requests: list.map((r) => ({ ...r, who: name(r.personId), entry: ids.get(r.entryId) ?? null })) });
     }
     if (path === "/requests" && method === "POST") return ask(me, body);
+    // 想换时间：直接给几个师生都空的，不用自己猜。只回开始时间，不带别人的课
+    if (path === "/slots" && method === "GET") {
+      const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
+      const e = (await month(m)).find((x) => x.id === str(query.entryId) && people.some((p) => (role === "teacher" ? teachersOf(x) : studentsOf(x)).includes(p))) ?? fail(404, "没有找到这节课");
+      return ok({ slots: moveSlots(e, await range(dayStart(now()), dayStart(now()) + 22 * DAY), now(), "").map((x) => x.startsAt) });
+    }
     if (path === "/requests/withdraw" && method === "POST") {
       const r = (await store.requests()).find((x) => x.id === str(body.id) && people.includes(x.personId)) ?? fail(404, "没有找到这条申请");
       if (!(await store.closeRequest(r.id, { status: "withdrawn", reply: "" }))) fail(409, "教务已经处理了，不能撤回", { stale: true });
@@ -349,6 +357,14 @@ export function createApi(deps: Deps) {
     }
     if (path === "/plans/draft" && method === "POST") return draft(body);
     if (path === "/plans/add" && method === "POST") return addToPlan(me, body);
+    // 撤回刚加的几节：之后又改过的不动，免得把别人的修改一起退掉
+    if (path === "/plans/unadd" && method === "POST") {
+      const plan = await ownPlan(body.id);
+      if (!plan.added || plan.rev !== Number(body.rev)) fail(409, "这份草稿后来又改过，请到「下月排课」里去掉", { stale: true });
+      const { added, ...rest } = plan;
+      if (added!.status === null) { if (!(await store.dropPlan(plan.id, plan.rev))) fail(409, "这份草稿刚被改过，请刷新", { stale: true }); await drop(`p:${plan.month}`); return ok({}); }
+      return ok({ plan: await savePlan({ ...rest, status: added!.status, items: plan.items.filter((i) => !added!.ids.includes(i.id)), rev: plan.rev + 1 }) });
+    }
     if (path === "/plans" && method === "PUT") {
       const plan = await ownPlan(body.id);
       if (plan.status === "published") fail(409, "已经进课表了，请直接改课表");

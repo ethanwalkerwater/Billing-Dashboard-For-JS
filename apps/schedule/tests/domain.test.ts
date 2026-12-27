@@ -4,7 +4,7 @@ import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
 import { clashSpots, conflictMap, findConflicts } from "../src/domain/conflict";
-import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges } from "../src/domain/plan";
+import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, stillAsked } from "../src/domain/plan";
 import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
 import { DAY, HOUR, at, clock, dateKey, weekday } from "../src/domain/time";
@@ -299,4 +299,11 @@ test("撞课按处数、当天给出不撞的时间、改到达时间不把离�
   assert.equal(clock(got[0]), "13:00");
   assert.deepEqual(moveOwn([1020, 1200], 0, 1080), [1080, 1200]); assert.deepEqual(moveOwn([1020, 1080], 0, 1140), [1140, 1200]); assert.deepEqual(moveOwn([1020, 1200], 1, 1140), [1020, 1140]);
   assert.deepEqual(readCommand("把周六下午陈一诺的课挪到周日上午", people, at("2026-12-02", "09:00"), []).window, [540, 720]);
+});
+
+test("家长说不行的那几节：日期、时间、老师动过就不再算没改", () => {
+  const no = { ok: false, note: "考试" }, x = { startsAt: 1, endsAt: 2, teachers: ["甲"] };
+  const saved = [{ id: "a", ...x, reply: no }, { id: "b", ...x, reply: no }, { id: "c", ...x, reply: { ok: true, note: "" } }];
+  assert.deepEqual(stillAsked(saved, saved).map((i) => i.id), ["a", "b"]);
+  assert.deepEqual(stillAsked([{ ...saved[0], startsAt: 9 }, { ...saved[1], teachers: ["乙"] }, saved[2]], saved), []);
 });

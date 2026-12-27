@@ -4,7 +4,7 @@
     <view wx:if="{{message}}" class="said">{{message}}</view>
     <view wx:if="{{told}}" class="quiet">家长上次说：{{told}}</view>
     <view wx:for="{{groups}}" wx:key="key" class="gp"><view class="gh"><view class="b">{{item.when}}</view><view class="quiet">{{item.sub}}</view></view>
-      <view class="dates"><view wx:for="{{item.items}}" wx:key="id" wx:for-item="x" class="date {{x.cls}}" data-id="{{x.id}}" bindtap="edit" hover-class="down" aria-role="button"><view wx:if="{{x.stop}}" class="i s i-triangle-alert"></view>{{x.t}}</view><view wx:if="{{!published}}" class="date add" data-key="{{item.key}}" bindtap="more" hover-class="down" aria-role="button"><view class="i s i-plus"></view>加一节</view></view>
+      <view class="dates"><view wx:for="{{item.items}}" wx:key="id" wx:for-item="x" class="date {{x.cls}}" data-id="{{x.id}}" bindtap="edit" hover-class="down" aria-role="button"><view wx:if="{{x.stop}}" class="i s i-triangle-alert"></view>{{x.t}}{{x.fixed ? ' 已改' : ''}}</view><view wx:if="{{!published}}" class="date add" data-key="{{item.key}}" bindtap="more" hover-class="down" aria-role="button"><view class="i s i-plus"></view>加一节</view></view>
       <view wx:for="{{item.notes}}" wx:key="*this" class="nt">{{item}}</view>
     </view>
     <view wx:if="{{why}}" class="why">{{why}}</view>

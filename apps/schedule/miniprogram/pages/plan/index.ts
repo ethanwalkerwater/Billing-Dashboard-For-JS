@@ -1,5 +1,5 @@
 import { groupPlan } from "../../../src/domain/agenda";
-import { checkPlan } from "../../../src/domain/plan";
+import { changedFrom, checkPlan, stillAsked } from "../../../src/domain/plan";
 import type { Conflict } from "../../../src/domain/conflict";
 import { conflictText } from "../../../src/domain/staff";
 import { DAY, WEEKDAYS, at, clock, dateKey, dayLabel, dayStart, monthRange, weekday } from "../../../src/domain/time";
@@ -25,12 +25,12 @@ Page({
   nameOf(id: string) { return (this.people as Person[]).find((p) => p.id === id)?.name ?? id; },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
   draw() {
-    const items = this.items as PlanItem[], locked = this.plan.status === "published", name = (id: string) => this.nameOf(id);
+    const items = this.items as PlanItem[], saved = this.plan.items as PlanItem[], locked = this.plan.status === "published", name = (id: string) => this.nameOf(id);
     const hits: Map<string, Conflict[]> = locked ? new Map() : checkPlan({ ...this.plan, items }, held<Entry>(), this.others);
     const stops = [...hits.values()].flat().filter((c) => c.level === "stop");
     this.hits = hits;
     this.setData({
-      groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: `${g.title}，${g.teachers.join("、")}，${g.place}`, items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), no = x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, cls: stop ? "clash" : no ? "no" : locked ? "solid" : "" }; }), notes: g.items.filter((x) => x.reply && !x.reply.ok).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
+      groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: `${g.title}，${g.teachers.join("、")}，${g.place}`, items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), fixed = changedFrom(x as PlanItem, saved), no = !fixed && x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, fixed, cls: stop ? "clash" : fixed ? "fixed" : no ? "no" : locked ? "solid" : "" }; }), notes: stillAsked(g.items as PlanItem[], saved).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
       stop: stops.length > 0, why: stops[0] ? `${conflictText(stops[0], name)}，改好才能${["confirmed", "sent"].includes(this.plan.status) ? "发布" : "发给家长"}` : "", dirty: JSON.stringify(items) !== JSON.stringify(this.plan.items),
     });
     if (this.data.cur) this.show(this.data.cur.id);
@@ -62,7 +62,7 @@ Page({
   save() { void this.act(() => call("PUT", "/plans", { ...this.id(), items: this.items, note: this.data.note }), "已保存"); },
   /** 家长要改的还没动就发，先问一句 */
   trySend() {
-    const left = this.plan.status === "changes" ? (this.items as PlanItem[]).filter((x) => x.reply && !x.reply.ok).map((x) => dayLabel(x.startsAt)) : [];
+    const left = this.plan.status === "changes" ? stillAsked(this.items as PlanItem[], this.plan.items as PlanItem[]).map((x) => dayLabel(x.startsAt)) : [];
     if (left.length) wx.showModal({ title: "家长要改的还没改", content: `${left.join("、")}还是原来的时间，仍然发吗？`, confirmText: "仍然发", cancelText: "接着改", success: (r: any) => { if (r.confirm) this.send(); } }); else this.send();
   },
   recall() { void this.act(() => call("POST", "/plans/recall", this.id()), "已收回，家长看不到这一版了"); },

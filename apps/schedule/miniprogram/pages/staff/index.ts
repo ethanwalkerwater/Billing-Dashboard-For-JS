@@ -115,7 +115,7 @@ Page({
       if (cover) ways.set(r.id, leaveWays(e, r.personId, all, t, dayStart(e.startsAt) + DAY, this.people));
       const also = (this.asks as Asked[]).filter((o) => o.id !== r.id && o.entryId === r.entryId).map((o) => `${o.who.split(" ")[0]}也为这节课提了${o.kind === "move" ? "换时间" : "请假"}`).join("，");
       return { id: r.id, who: r.who, also: also && `${also}，批一条，另一条一起办结`, with: e ? [...studentsOf(e), ...teachersOf(e)].filter((x) => x !== r.personId).map((x) => this.name(x).split(" ")[0]).join("、") : "", cover, cancelAt: (ways.get(r.id) ?? []).findIndex((w) => w.kind === "cancel") + 1, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : r.about ? `${r.about}，已经不在课表里` : "这节课已经不在课表里", note: r.note,
-        move: r.kind === "move" && !!e, slots: r.kind === "move" && e ? moveSlots(e, all, t, r.note).map((s) => ({ ...s, t: `${dayLabel(s.startsAt)} ${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}` })) : (ways.get(r.id) ?? []).map((w, i) => ({ startsAt: i + 1, t: w.title })), pick: was?.pick ?? 0, own: was?.own ?? "", at: [0, 28],
+        move: r.kind === "move" && !!e, slots: r.kind === "move" && e ? moveSlots(e, all, t, r.note, r.want).map((s) => ({ ...s, mine: r.want?.includes(s.startsAt), t: `${dayLabel(s.startsAt)} ${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}` })) : (ways.get(r.id) ?? []).map((w, i) => ({ startsAt: i + 1, t: w.title })), pick: was?.pick ?? (r.kind === "move" && r.want?.length && e ? moveSlots(e, all, t, r.note, r.want)[0]?.startsAt : 0), own: was?.own ?? "", at: [0, 28],
         tiered, tier, tierT: TIER_TEXT[tier] ?? "", tierAt: Math.max(0, (CANCEL_TIERS as readonly string[]).indexOf(tier)), reply: was?.reply ?? "", bad: was?.bad ?? "", stop: false, gone: false, warned: false };
     }) });
   },
@@ -130,13 +130,15 @@ Page({
   reply(e: any) { this.patch(e.currentTarget.dataset.r, { reply: e.detail.value }); },
   async resolve(ev: any) {
     const { r: id, s: status } = ev.currentTarget.dataset, x = this.data.todo.find((y: any) => y.id === id), r = (this.asks as Asked[]).find((y) => y.id === id)!, e = r.entry;
+    // 刚办完一条，下一条滑上来：连点不能落到它身上
+    if (Date.now() - (this.last ?? 0) < 900) return;
     if (status === "rejected" && !x.reply.trim()) { this.patch(id, { bad: "不同意要写一句为什么，对方会看到" }); tap("medium"); return; }
     const way = x.cover ? this.ways.get(id)?.[x.pick - 1] : undefined;
     const next = x.direct && e && status === "done" ? (way ? { ...way.entry, id: e.id } : x.move ? { ...e, startsAt: x.pick, endsAt: x.pick + e.endsAt - e.startsAt } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: x.tier || "提前取消-0%" } : s)) }) : null;
     this.setData({ busy: true });
     try {
       const { logs, closed } = await call<{ logs: string[]; closed?: string[] }>("POST", "/requests/resolve", { id, status, reply: x.reply, requestId: requestId(), allowWarn: x.warned, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
-      tap("medium"); this.patch(id, { gone: true });
+      tap("medium"); this.last = Date.now(); this.patch(id, { gone: true });
       this.done(status === "rejected" ? "已回复，课表没动" : !x.direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", logs, { requests: closed ?? [id] });
       setTimeout(() => void this.load(), 320);
     } catch (err: any) { if (err.confirm) this.patch(id, { warned: true, bad: err.conflicts?.[0] ? conflictText(err.conflicts[0], (y) => this.name(y)) : err.message }); else this.say(err.message, true); if (err.stale) void this.load(); }

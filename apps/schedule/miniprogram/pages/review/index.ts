@@ -1,10 +1,10 @@
 import { groupPlan } from "../../../src/domain/agenda";
 import type { PlanGroup } from "../../../src/domain/agenda";
-import { dayLabel } from "../../../src/domain/time";
+import { WEEKDAYS, clock, dayLabel, weekday } from "../../../src/domain/time";
 import { app, bar, call, tap } from "../../lib";
 
 Page({
-  data: { bar: {}, still: "", steps: [], i: 0, g: null, asking: false, dir: "", out: "", count: 0, message: "", note: "", err: "", busy: false, done: false, doneText: "", doneSub: "" },
+  data: { bar: {}, still: "", steps: [], i: 0, g: null, asking: false, dir: "", out: "", count: 0, message: "", note: "", err: "", busy: false, changes: [], done: false, doneText: "", doneSub: "" },
   onLoad(q: any) {
     const plan = app().hand;
     if (!plan) { wx.reLaunch({ url: "/pages/index/index" }); return; }
@@ -24,8 +24,11 @@ Page({
       i, dir, asking: asking ?? picked.length > 0, count: Object.keys(this.no).length,
       g: g ? { day: g.items.length > 1 ? g.when.split(" ")[0].replace("周", "每周") : dayLabel(g.items[0].startsAt), time: g.when.split(" ")[1], title: g.title, teachers: g.teachers.join("、"), place: g.place === "网课" ? "线上" : `${g.place}校区`, items: g.items.map((x) => ({ id: x.id, t: dayLabel(x.startsAt), no: x.id in this.no })), picked: picked.length, why: picked[0] ? this.no[picked[0].id] : "" } : null,
     });
+    // 最后一页把要改的都列出来，点一条回去改
+    if (!g) this.setData({ changes: (this.groups as PlanGroup[]).flatMap((x, at) => x.items.filter((y) => y.id in this.no).map((y) => ({ id: y.id, at, t: `${dayLabel(y.startsAt)} ${WEEKDAYS[weekday(y.startsAt)]} ${clock(y.startsAt)}`, sub: [y.title, this.no[y.id]].filter(Boolean).join("，") }))) });
     this.keep();
   },
+  goto(e: any) { tap(); this.step(e.currentTarget.dataset.i, "prev"); },
   /** 旧的一题先退场，再换下一题 */
   step(i: number, dir: string) { if (this.data.out) return; if (this.data.still) { this.show(i, dir); return; } this.setData({ out: dir === "prev" ? "out-down" : "out-up" }); setTimeout(() => { this.setData({ out: "" }); this.show(i, dir); }, 130); },
   keep() { wx.setStorageSync(this.key, { i: this.data.i, no: this.no, message: this.data.message }); },

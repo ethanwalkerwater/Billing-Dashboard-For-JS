@@ -37,6 +37,8 @@ export async function assist(text: string, ctx: Ctx): Promise<Proposal> {
   const recent = await ctx.load(now - 45 * DAY, now + 45 * DAY);
   const subjects = [...new Set(recent.filter((e) => familyOf(e.kind) === "lesson").flatMap((e) => e.seats.flatMap((s) => s.types)))];
   let intent = readCommand(text, people, now, subjects);
+  const lost = intent.students.length || intent.teachers.length ? "" : strangerIn(text, people);
+  if (lost) { const near = people.filter((p) => p.active && [...lost].filter((c) => p.name.includes(c)).length >= Math.max(1, lost.length - 1)).slice(0, 3).map((p) => p.name); return { groups: [], by: "rules", heard: "", ask: `没找到「${lost}」${near.length ? `，是不是${near.join("、")}？` : "，请核对名字。"}` }; }
   let by: Proposal["by"] = "rules";
   if (intent.type === "unknown" && ctx.llm) {
     const { masked, names } = mask(text, people);
@@ -61,6 +63,11 @@ export async function assist(text: string, ctx: Ctx): Promise<Proposal> {
   }
 }
 
+/** 说了一个名单里没有的名字：直说没找到，不要答「没听懂」 */
+function strangerIn(text: string, people: Person[]): string {
+  const m = /(?:给|帮|把|取消|挪)([\u4e00-\u9fa5]{2,3}?)(?=老师|同学|明天|后天|今天|下|这|周|每|排|安排|加|的|请假|[\d０-９]|$)/.exec(text.replace(/\s/g, ""));
+  return m && !/老师|学生|同学|大家|所有|全部|全体|每|剩|其余|其他|他|她|我|这|那|一节|课/.test(m[1]) && !people.some((p) => p.name.includes(m[1])) ? m[1] : "";
+}
 type Part = Omit<Proposal, "by">;
 const days = (ds: number[]) => ds.map((d) => WEEKDAYS[d]).join("、");
 
@@ -85,7 +92,11 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   const perWeek = single ? 1 : i.perWeek ?? Math.max(1, past.filter((p) => p.types.includes(subject)).length);
   const entries = [...(await ctx.load(from - DAY, to + DAY)), ...((await ctx.drafts?.(from - DAY, to + DAY)) ?? [])];
   const options = propose({ students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window }, entries, ctx.now);
-  const heard = `给${i.students.map(name).join("、")}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，每周 ${perWeek} 次`}，每次 ${minutes / 60} 小时${i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}`;
+  // 已经固定在上的先说出来，免得加完才发现一周三节
+  const had = new Map<string, number>();
+  if (!single) for (const e of [...entries].sort((x, y) => weekday(x.startsAt) - weekday(y.startsAt) || minuteOfDay(x.startsAt) - minuteOfDay(y.startsAt))) if (e.startsAt >= from && e.startsAt < to && familyOf(e.kind) === "lesson" && !isCancelled(e) && studentsOf(e).includes(student)) { const k = `${WEEKDAYS[weekday(e.startsAt)]} ${clock(e.startsAt)} ${e.title}`; had.set(k, (had.get(k) ?? 0) + 1); }
+  const has = [...had].filter(([, n]) => n > 1).map(([k]) => k).slice(0, 4);
+  const heard = `给${i.students.map(name).join("、")}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，每周 ${perWeek} 次`}，每次 ${minutes / 60} 小时${i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}${has.length ? `。${name(student)}这段时间已有${has.join("、")}` : ""}`;
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
   const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
   return {
@@ -115,7 +126,7 @@ async function leave(i: Intent, ctx: Ctx, name: (id: string) => string): Promise
     const rest = world.filter((x) => x.id !== e.id);
     return { title, options: ways.map((w) => ({ title: w.title, detail: w.detail, changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: w.entry }], warnings: w.kind === "sub" || w.kind === "move" ? findConflicts({ ...w.entry, id: e.id }, rest) : [] })) };
   });
-  return { heard, groups, ...(hit.length ? {} : { ask: "这段时间没有课，不用处理。" }) };
+  return hit.length ? { heard, groups } : { heard: "", groups, ask: `${name(teacher)}${dayLabel(from)}${to - from > DAY ? `到${dayLabel(to - 1)}` : ""}没有课，不用处理。` };
 }
 
 async function move(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<Part> {
@@ -173,7 +184,7 @@ async function cancel(i: Intent, ctx: Ctx, name: (id: string) => string, sick: b
     const opts = e.kind === "evening" ? ["提前取消-0%"] : [...new Set([tier, "提前取消-0%"])];
     return { title: `${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)} ${e.title}`, options: opts.map((t) => ({ title: `取消，${text(t)}`, detail: "", changes: make(t), warnings: [] })) };
   });
-  return { heard, groups, ...(hit.length ? {} : { ask: "这段时间没有要取消的课。" }) };
+  return hit.length ? { heard, groups } : { heard: "", groups, ask: `${who.map(name).join("、")}${dayLabel(from)}${to - from > DAY ? `到${dayLabel(to - 1)}` : ""}没有要取消的课。` };
 }
 
 /** 某个时间段哪些老师能上：没有课和会的都列出来，有占用或要赶校区的注明 */

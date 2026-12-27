@@ -64,7 +64,9 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     for (const c of changes) if (c.op !== "remove") { const hit = findConflicts({ ...c.entry, id: undefined }, all, skip); if (hit.length) out.set(dayStart(c.entry.startsAt), [...(out.get(dayStart(c.entry.startsAt)) ?? []), ...hit]); }
     return out;
   }, [changes, near.entries, ahead.entries, mine, follow, later]);
-  const clash = [...bad.values()].flat(), stop = clash.some((c) => c.level === "stop"), badDays = [...bad].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
+  // 打开一节本来就撞着的课：还没改也要先说出来
+  const held = useMemo(() => (entry && !base.length && !missing ? was.flatMap((e) => findConflicts({ ...e, id: undefined }, near.entries ?? [], mine)) : []), [entry, base, missing, was, near.entries, mine]);
+  const clash = [...bad.values()].flat().concat(held), stop = clash.some((c) => c.level === "stop"), badDays = [...bad].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
 
   const free = f.kind === "one" || f.kind === "group" ? f.students.filter((s) => !full.prices[s] && !f.cancels[s]) : [];
   const gaps = missing ? [] : uncovered(f);
@@ -73,7 +75,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const soft = say(clash.filter((c) => c.level !== "stop")).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
   const notes = [...hard, ...soft];
   // 只排一次又撞了：当天还有哪几个时间不撞，直接给出来
-  const other = useMemo(() => (stop && dates.length === 1 && changes.length === 1 && changes[0].op !== "remove" ? freeStarts(changes[0].entry, near.entries ?? [], now, mine) : []), [stop, dates.length, changes, near.entries, now, mine]);
+  const other = useMemo(() => { const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, near.entries ?? [], now, mine) : []; }, [stop, dates.length, changes, near.entries, now, mine, was]);
   const month = monthKey(now), toDraft = !entry && draft && draftable(f.kind) ? dates.filter((d) => monthKey(d) > month) : [], months = [...new Set(dates.filter((d) => monthKey(d) > month).map(monthKey))];
   const dirty = JSON.stringify(f) !== JSON.stringify(first) || rep.every !== "none";
   const many = all ? 99 : dates.length > 1 ? 1 : 3, tooMany = changes.length > MAX_TIMES;
@@ -118,7 +120,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 
   return (
     <Sheet title={entry ? "修改日程" : "新建日程"} onClose={onClose} dirty={dirty} footer={<>
-      {notes.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div>{hard.length > 0 && <><b>撞课，不能保存</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul></>}{soft.length > 0 && (all || !hard.length) && <><b className="soft">请留意</b><ul>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul></>}{!all && notes.length > (hard.length ? Math.min(hard.length, many) : many) && <button type="button" className="link" onClick={() => setAll(true)}>还有 {notes.length - (hard.length ? Math.min(hard.length, many) : many)} 处</button>}
+      {notes.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div>{hard.length > 0 && <><b>{changes.length ? "撞课，不能保存" : "这节课现在撞着"}</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul></>}{!all && hard.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {hard.length - many} 处撞课</button>}{soft.length > 0 && <>{!hard.length && <b className="soft">请留意</b>}<ul className={hard.length ? "also" : ""}>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</>}
         {other.length > 0 && <div className="chips"><span>当天不撞的时间</span>{other.map((t) => <button type="button" key={t} onClick={() => shift(minuteOfDay(t))}>{clock(t)}</button>)}</div>}{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
       {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{follow ? `删除这 ${later.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
@@ -134,10 +136,10 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
         {!entry && <RepeatRows rep={rep} setRep={setRep} day={day} now={now} bad={bad} />}
         {rule.place && <Row label="地点"><div className="tiles" role="radiogroup" aria-label="地点" onKeyDown={(e) => arrow(e, PLACES, f.place, (place) => set({ place }))}>{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === f.place} tabIndex={p === f.place ? 0 : -1} onClick={() => set({ place: p })}>{p}</button>)}</div></Row>}
 
-        {rule.students !== "none" && <Row label="学生"><PeoplePicker people={rule.students === "one" ? kids : kids.filter((k) => !f.students.includes(k.id))} value={rule.students === "one" ? f.students : []} onChange={(v) => set({ students: rule.students === "one" ? v : [...new Set([...f.students, ...v])] })} label="学生" keep={rule.students !== "one"} placeholder={f.students.length && rule.students !== "one" ? "再加一位" : "名字或学号尾号"} /></Row>}
+        {rule.students !== "none" && <Row label="学生"><PeoplePicker people={kids} picked={rule.students === "one" ? undefined : f.students} value={rule.students === "one" ? f.students : []} onChange={(v) => set({ students: rule.students === "one" ? v : [...new Set([...f.students, ...v])] })} label="学生" keep={rule.students !== "one"} placeholder={f.students.length && rule.students !== "one" ? "再加一位" : "名字或学号尾号"} /></Row>}
         {classes.length > 0 && <Row label="" top><div className="classes">{classes.map((c) => <button type="button" key={c.id} onClick={() => { const g = formOf(c); set({ title: g.title, students: g.students, teachers: g.teachers, prices: g.prices, place: g.place, endsAt: f.startsAt + c.endsAt - c.startsAt }); }}><b>{c.title}</b><span>{teachersOf(c).join("、")}，{studentsOf(c).length} 人</span></button>)}</div></Row>}
         {f.students.length > 0 && (rule.price || rule.students !== "one") && <ul className="ppl">{f.students.map((s) => person(s, false))}</ul>}
-        {(f.kind === "evening" || rule.teachers === "maybe") && <Row label={rule.teacher}><PeoplePicker people={staff.filter((t) => !f.teachers.includes(t.id))} value={[]} onChange={(v) => setTeachers([...f.teachers, ...v])} keep label={rule.teacher} placeholder={f.teachers.length ? "再加一位" : f.kind === "evening" ? "可以几个人分段值" : "可以不填"} /></Row>}
+        {(f.kind === "evening" || rule.teachers === "maybe") && <Row label={rule.teacher}><PeoplePicker people={staff} picked={f.teachers} value={[]} onChange={(v) => setTeachers([...f.teachers, ...v])} keep label={rule.teacher} placeholder={f.teachers.length ? "再加一位" : f.kind === "evening" ? "可以几个人分段值" : "可以不填"} /></Row>}
         {f.teachers.length > 0 && rule.teachers === "maybe" && (f.kind === "evening" ? <ul className="ppl">{f.teachers.map((t) => person(t, true))}</ul> : <div className="tokens">{f.teachers.map((t) => <span className="token" key={t}>{name(t)}<button type="button" aria-label={`去掉${name(t)}`} onClick={() => drop(t)}><X size={11} strokeWidth={2.6} /></button></span>)}</div>)}
         {f.kind === "evening" && f.students.length > 0 && <Cover f={f} name={name} />}
         {rule.info && <Row label={rule.info.length > 5 ? "内容" : rule.info} top><textarea rows={3} value={f.info} onChange={(e) => set({ info: e.target.value })} aria-label={rule.info} placeholder={rule.info.length > 5 ? rule.info : ""} /></Row>}

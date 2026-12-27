@@ -40,7 +40,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, w
 }
 
 /** 从某个按钮长出来的浮层。放在最顶层，不会被面板裁掉；点外面、按 Esc 就收 */
-export function Pop({ at, onClose, children, className = "", side = "below", label, list, focus }: { focus?: boolean; at: RefObject<HTMLElement | null> | HTMLElement; onClose: () => void; children: ReactNode; className?: string; side?: "below" | "beside"; label?: string; list?: boolean }) {
+export function Pop({ at, onClose, children, className = "", side = "below", label, list, focus }: { focus?: boolean; at: RefObject<HTMLElement | null> | HTMLElement; onClose: (esc?: boolean) => void; children: ReactNode; className?: string; side?: "below" | "beside"; label?: string; list?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const shut = useRef(onClose); shut.current = onClose;
   const anchor = () => (at instanceof HTMLElement ? at : at.current);
@@ -64,7 +64,7 @@ export function Pop({ at, onClose, children, className = "", side = "below", lab
     place();
     const o = new ResizeObserver(place); o.observe(el);
     const out = (e: PointerEvent) => { const t = e.target as Node; if (!el.contains(t) && !anchor()?.contains(t)) shut.current(); };
-    const esc = (e: globalThis.KeyboardEvent) => { if (e.key !== "Escape" || el.querySelector("[popover]:popover-open")) return; e.preventDefault(); e.stopPropagation(); shut.current(); };
+    const esc = (e: globalThis.KeyboardEvent) => { if (e.key !== "Escape" || el.querySelector("[popover]:popover-open")) return; e.preventDefault(); e.stopPropagation(); shut.current(true); };
     const roll = (e: Event) => { if (!el.contains(e.target as Node)) place(); };
     document.addEventListener("pointerdown", out, true); document.addEventListener("keydown", esc, true); addEventListener("scroll", roll, true); addEventListener("resize", place);
     return () => { if (focus && (el.contains(document.activeElement) || document.activeElement === document.body)) (anchor()?.isConnected ? anchor() : from)?.focus({ preventScroll: true }); o.disconnect(); document.removeEventListener("pointerdown", out, true); document.removeEventListener("keydown", esc, true); removeEventListener("scroll", roll, true); removeEventListener("resize", place); };
@@ -156,10 +156,12 @@ export function TimePick({ value, onChange, label, from }: { value: number; onCh
   const steps = Array.from({ length: Math.max(0, Math.floor((23 * 60 + 45 - base) / 15) + 1) }, (_, i) => base + i * 15);
   useLayoutEffect(() => { if (open) list.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "center" }); }, [open]);
   const len = (m: number) => { const d = m - from!; return d < 60 ? `${d} 分钟` : `${Math.round((d / 60) * 100) / 100} 小时`; };
-  const done = () => { const n = q ? readTime(q) : null; if (n !== null && n !== value) onChange(n); setQ(null); };
+  const toast = useToast(), off = useRef(false);
+  // 打完点别处也算数；认不出来就说一声，不要悄悄跳回原来的
+  const done = () => { if (off.current) { off.current = false; return; } const n = q ? readTime(q) : null; if (n !== null && n !== value) onChange(n); else if (q && n === null) toast({ text: `「${q}」不是时间，还是 ${fromMinutes(value)}`, bad: true }); setQ(null); };
   return <><input ref={box} className="popup time" inputMode="numeric" aria-label={label} value={q ?? fromMinutes(value)} onFocus={(e) => e.target.select()} onClick={() => { if (!open) setQ(fromMinutes(value)); }} onChange={(e) => setQ(e.target.value)} onBlur={done}
-    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(); box.current?.blur(); } const d = e.key === "ArrowDown" ? 15 : e.key === "ArrowUp" ? -15 : 0; if (d) { e.preventDefault(); const n = Math.max(0, Math.min(23 * 60 + 45, (q !== null ? readTime(q) ?? value : value) + d)); setQ(q === null ? null : fromMinutes(n)); onChange(n); } }} />
-    {open && steps.length > 0 && <Pop at={box} onClose={() => setQ(null)} className="list times"><ul role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>{steps.map((m) => <li key={m} role="option" aria-selected={m === value} data-on={m === value} onClick={() => { onChange(m); setQ(null); box.current?.blur(); }}><b>{fromMinutes(m)}</b>{from !== undefined && <span>{len(m)}</span>}</li>)}</ul></Pop>}</>;
+    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(); } if (e.key === "Escape" && open) setQ(null); const d = e.key === "ArrowDown" ? 15 : e.key === "ArrowUp" ? -15 : 0; if (d) { e.preventDefault(); const n = Math.max(0, Math.min(23 * 60 + 45, (q !== null ? readTime(q) ?? value : value) + d)); setQ(q === null ? null : fromMinutes(n)); onChange(n); } }} />
+    {open && steps.length > 0 && <Pop at={box} onClose={(esc) => (esc ? setQ(null) : done())} className="list times"><ul role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>{steps.map((m) => <li key={m} role="option" aria-selected={m === value} data-on={m === value} onClick={() => { onChange(m); setQ(null); }}><b>{fromMinutes(m)}</b>{from !== undefined && <span>{len(m)}</span>}</li>)}</ul></Pop>}</>;
 }
 export const Switch = ({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) => <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}><i /></button>;
 export const Stepper = ({ value, onChange, min = 1, max = 60, label }: { value: number; onChange: (v: number) => void; min?: number; max?: number; label: string }) => <span className="stepper" role="group" aria-label={label}><button type="button" aria-label="减一" disabled={value <= min} onClick={() => onChange(value - 1)}><Minus size={14} strokeWidth={2.4} /></button><b aria-live="polite">{value}</b><button type="button" aria-label="加一" disabled={value >= max} onClick={() => onChange(value + 1)}><Plus size={14} strokeWidth={2.4} /></button></span>;
@@ -186,7 +188,7 @@ export function Sheet({ title, onClose, children, footer, dirty, head }: { dirty
     </dialog>, document.body);
 }
 
-interface ToastItem { id: number; text: string; action?: { label: string; run: () => void }; bad?: boolean }
+interface ToastItem { id: number; text: string; action?: { label: string; run: () => void }; bad?: boolean; back?: boolean }
 const ToastCtx = createContext<(t: Omit<ToastItem, "id">) => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
 export function Toasts({ children }: { children: ReactNode }) {
@@ -195,11 +197,20 @@ export function Toasts({ children }: { children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   // 弹窗在浏览器最顶层，提示也要升上去才不会被盖住
   useEffect(() => { const el = box.current; if (!el?.showPopover) return; if (el.matches(":popover-open")) el.hidePopover(); if (items.length) el.showPopover(); }, [items]);
+  // 能撤回的一步步记着：⌘Z 从最近的往回退；提示条没了也还能退
+  const steps = useRef<{ run: () => void }[]>([]), after = useRef(false);
+  const undo = useCallback((x = steps.current.at(-1)) => { if (!x) return; steps.current = steps.current.filter((y) => y !== x); after.current = true; x.run(); }, []);
   const push = useCallback((t: Omit<ToastItem, "id">) => {
-    const id = ++n.current;
-    set([{ ...t, id }]); // 只留最新一条，叠起来会盖住课表
+    const id = ++n.current, back = !!t.action && /^(撤回|收回)$/.test(t.action.label);
+    let item: ToastItem = { ...t, id };
+    if (back) { const step = { run: t.action!.run }; steps.current = [...steps.current, step].slice(-20); item = { ...item, back, action: { label: t.action!.label, run: () => undo(step) } }; }
+    else if (after.current && !t.bad && steps.current.length) item = { ...item, back: true, action: { label: "再撤一步", run: () => undo() } };
+    after.current = false;
+    // 只留最新一条，叠起来会盖住课表；没做成的提示不能把上一次的「撤回」盖掉
+    set((x) => [...(t.bad ? x.filter((i) => i.back).slice(-1) : []), item]);
     setTimeout(() => set((x) => x.filter((i) => i.id !== id)), t.action ? 8000 : 4000);
-  }, []);
+  }, [undo]);
+  useEffect(() => { const f = (e: globalThis.KeyboardEvent) => { if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== "z" || !steps.current.length || (e.target as Element).closest?.("input, textarea, dialog")) return; e.preventDefault(); undo(); }; addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, [undo]);
   return <ToastCtx.Provider value={push}>{children}
     <div className="toasts" role="status" popover="manual" ref={box}>{items.map((t) => (
       <div key={t.id} className={`toast${t.bad ? " bad" : ""}`}>{t.bad ? <TriangleAlert size={16} /> : <Check size={16} strokeWidth={2.6} />}<span>{t.text}</span>
@@ -208,7 +219,7 @@ export function Toasts({ children }: { children: ReactNode }) {
 }
 
 /** 选人：输入几个字就筛，回车选第一个。multi 时已选的变成可删的小块 */
-export function PeoplePicker({ people, value, onChange, multi, placeholder, label, compact, max, quick, keep }: { /** 一次加好几位：选完名单不收，接着打下一个 */ keep?: boolean; people: Person[]; value: string[]; onChange: (v: string[]) => void; multi?: boolean; placeholder: string; label: string; compact?: boolean; max?: number; quick?: { label: string; run: () => void } }) {
+export function PeoplePicker({ people, value, onChange, multi, placeholder, label, compact, max, quick, keep, picked }: { /** 选过的不在这里显示时，打开名单时在框里提示 */ picked?: string[]; /** 一次加好几位：选完名单不收，接着打下一个 */ keep?: boolean; people: Person[]; value: string[]; onChange: (v: string[]) => void; multi?: boolean; placeholder: string; label: string; compact?: boolean; max?: number; quick?: { label: string; run: () => void } }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [i, setI] = useState(0);
@@ -218,8 +229,8 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
   const byId = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const hits = useMemo(() => {
     const k = q.trim().toLowerCase();
-    return people.filter((p) => p.active && !(multi && value.includes(p.id)) && (!k || `${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`.toLowerCase().includes(k))).slice(0, 60);
-  }, [q, people, value, multi]);
+    return people.filter((p) => p.active && !(multi && value.includes(p.id)) && !picked?.includes(p.id) && (!k || `${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`.toLowerCase().includes(k))).slice(0, 60);
+  }, [q, people, value, multi, picked]);
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { if (open) list.current?.querySelector("[data-on=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);
   const choose = (p: Person) => { onChange(multi ? [...value, p.id] : [p.id]); setQ(""); setI(0); if ((!multi && !keep) || (max && value.length + 1 >= max)) setOpen(false); };
@@ -229,13 +240,13 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
       <div className="picker-box" onClick={() => input.current?.focus()}>
         {compact && <Search size={14} strokeWidth={2.4} aria-hidden />}
         {multi && value.map((v) => <span className="token" key={v}>{byId.get(v)?.name ?? v}<button type="button" aria-label={`去掉${byId.get(v)?.name ?? v}`} onClick={(e) => { e.stopPropagation(); onChange(value.filter((x) => x !== v)); }}><X size={11} strokeWidth={2.6} /></button></span>)}
-        {!full && <input ref={input} role="combobox" aria-expanded={open} aria-controls={id} aria-label={label} autoComplete="off" value={open ? q : multi ? q : single} placeholder={open && single ? single : multi && value.length ? "再加一位" : placeholder}
+        {!full && <input ref={input} role="combobox" aria-expanded={open} aria-controls={id} aria-label={label} autoComplete="off" value={open ? q : multi ? q : single} placeholder={open && single ? single : multi && value.length ? "再加一位" : open && picked?.length ? `已选 ${picked.map((v) => byId.get(v)?.name.split(" ")[0] ?? v).join("、")}` : placeholder}
           onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => { setOpen(false); setQ(""); }} onChange={(e) => { setQ(e.target.value); setOpen(true); setI(0); }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setI((x) => Math.min(x + 1, hits.length - 1)); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setI((x) => Math.max(x - 1, 0)); }
-            else if (e.key === "Enter" && open && keep && !q && i === 0 && value.length) { e.preventDefault(); setOpen(false); } // 选完再按回车是「好了」，不是再加排第一的那位
+            else if (e.key === "Enter" && open && keep && !q && i === 0 && (picked ?? value).length) { e.preventDefault(); setOpen(false); } // 选完再按回车是「好了」，不是再加排第一的那位
             else if (e.key === "Enter" && open && hits[i]) { e.preventDefault(); choose(hits[i]); }
             else if (e.key === "Backspace" && !q && multi && value.length) onChange(value.slice(0, -1));
           }} />}
@@ -252,9 +263,9 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
 
 /** 删了找不回来的操作：点一下先变成确认，4 秒不点就变回去 */
 export function SureButton({ className = "btn sm", label, sure, disabled, onSure, children }: { className?: string; label?: string; sure: string; disabled?: boolean; onSure: () => void; children: ReactNode }) {
-  const [armed, setArmed] = useState(false);
+  const [armed, setArmed] = useState(false), at = useRef(0);
   useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); }, [armed]);
-  return <button type="button" className={armed ? `${className.replace("ghost", "")} danger` : className} aria-label={armed ? sure : label} disabled={disabled} onBlur={() => setArmed(false)} onClick={() => { if (armed) { setArmed(false); onSure(); } else setArmed(true); }}>{armed ? sure : children}</button>;
+  return <button type="button" className={armed ? `${className.replace("ghost", "")} danger` : className} aria-label={armed ? sure : label} disabled={disabled} onBlur={() => setArmed(false)} onClick={() => { if (!armed) { at.current = Date.now(); setArmed(true); } else if (Date.now() - at.current > 500) { setArmed(false); onSure(); } }}>{armed ? sure : children}</button>;
 }
 
 export const Skeleton = ({ rows = 6 }: { rows?: number }) => <div className="skeleton" aria-label="加载中">{Array.from({ length: rows }, (_, i) => <i key={i} style={{ width: `${92 - ((i * 17) % 38)}%` } as CSSProperties} />)}</div>;

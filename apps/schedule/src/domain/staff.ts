@@ -234,7 +234,7 @@ export function settledBy(r: Pick<ChangeRequest, "kind" | "role" | "personId">, 
 }
 
 /** 换时间：同一位老师、同样长，三周内师生都空的前几个，每天最多一个 */
-export function moveSlots(e: Entry, all: Entry[], now: number, note: string) {
+export function moveSlots(e: Entry, all: Entry[], now: number, note: string, picked: number[] = []) {
   // 对方写了「周日下午」就先找周日下午，找不到再看别的时间
   const { window } = readCommand(note, [], now, []);
   const days = [...note.matchAll(/(?:周|星期|礼拜)([一二三四五六日天])/g)].map((m) => "一二三四五六日".indexOf(m[1].replace("天", "日")));
@@ -249,6 +249,8 @@ export function moveSlots(e: Entry, all: Entry[], now: number, note: string) {
   const same = later || earlier ? propose(ask(dayStart(e.startsAt), dayStart(e.startsAt) + DAY, [], later ? [begin + 30, 1290] : [540, end - 30]), rest, now) : [];
   const wanted = want.weekdays.length || want.window ? search(want.weekdays, want.window ?? [540, 1290]) : [];
   const found = [...same, ...(wanted.length ? wanted : search([], [540, 1290]))];
-  const seen = new Set<number>();
-  return found.flatMap((o) => o.slots).filter((x) => { const d = dayStart(x.startsAt); return !seen.has(d) && !!seen.add(d); }).sort((a, b) => a.startsAt - b.startsAt).slice(0, 5).map(({ startsAt, endsAt }) => ({ startsAt, endsAt }));
+  // 对方自己挑过的先列，中间被人占了的不列
+  const own = picked.filter((t) => t > now && !findConflicts({ ...e, startsAt: t, endsAt: t + e.endsAt - e.startsAt }, rest).some((c) => c.level === "stop")).map((startsAt) => ({ startsAt, endsAt: startsAt + e.endsAt - e.startsAt }));
+  const seen = new Set<number>(own.map((x) => dayStart(x.startsAt)));
+  return own.concat(found.flatMap((o) => o.slots).filter((x) => { const d = dayStart(x.startsAt); return !seen.has(d) && !!seen.add(d); }).sort((a, b) => a.startsAt - b.startsAt).slice(0, 5).map(({ startsAt, endsAt }) => ({ startsAt, endsAt }))).slice(0, 6);
 }

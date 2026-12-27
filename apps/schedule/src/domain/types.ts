@@ -125,6 +125,8 @@ export interface Plan {
   /** 发布前是什么状态，撤回发布时用 */
   publishedFrom?: PlanStatus;
   /** 上一次发给家长之前的样子：发错了能撤回，家长上次说了什么也还查得到 */
+  /** 刚加进来的几节和加之前的状态，撤回时用；null = 加之前没有这份草稿 */
+  added?: { ids: string[]; status: PlanStatus | null };
   before?: Pick<Plan, "status" | "items" | "message" | "note" | "sentAt" | "repliedAt">;
   rev: number;
 }
@@ -145,6 +147,8 @@ export interface ChangeRequest {
   createdAt: number;
   /** 提交时那节课是什么样。课后来又改了，记录里还是当时的 */
   about?: string;
+  /** 对方自己挑的几个开始时间，按先后 */
+  want?: number[];
   status: RequestStatus;
   reply: string;
   /** 处理完课表变成了什么样 */

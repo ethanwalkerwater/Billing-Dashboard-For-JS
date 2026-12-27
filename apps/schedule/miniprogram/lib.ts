@@ -46,10 +46,10 @@ export async function people(): Promise<Person[]> { const a = app(); return (a.p
 
 export const WEEKS = 14, THIS_WEEK = 4;
 export const weekAt = (i: number, t: number) => weekStart(t) + (i - THIS_WEEK) * 7 * DAY;
-export function strip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null) {
-  const n = new Map<number, number>();
+export function strip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null, soft: { startsAt: number }[] = []) {
+  const n = new Map<number, number>(), wait = new Set(soft.map((l) => dayStart(l.startsAt)));
   for (const l of list) if (!l.cancelled) n.set(dayStart(l.startsAt), (n.get(dayStart(l.startsAt)) ?? 0) + 1);
-  return Array.from({ length: WEEKS }, (_, i) => ({ id: i, days: WEEKDAYS.map((w, k) => { const d = weekAt(i, t) + k * DAY, c = n.get(d) ?? 0; return { d, w: w.slice(1), n: Number(dateKey(d).slice(8)), dots: Math.min(c, 3), count: c, today: d === dayStart(t), sel: d === sel, gone: d < dayStart(t) && d >= weekStart(t) }; }) }));
+  return Array.from({ length: WEEKS }, (_, i) => ({ id: i, days: WEEKDAYS.map((w, k) => { const d = weekAt(i, t) + k * DAY, c = n.get(d) ?? 0; return { d, w: w.slice(1), n: Number(dateKey(d).slice(8)), dots: Math.min(c, 3), count: c, wait: !c && wait.has(d), today: d === dayStart(t), sel: d === sel, gone: d < dayStart(t) && d >= weekStart(t) }; }) }));
 }
 /** 月视图：前后各三个月，家长和老师也只能看到这么远 */
 export const THIS_MONTH = 3;

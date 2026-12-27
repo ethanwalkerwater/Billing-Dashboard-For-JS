@@ -7,6 +7,7 @@ import type { Account, Deps } from "../src/server/ports";
 import { hash, sign, verify } from "../src/server/token";
 import { at } from "../src/domain/time";
 import { itemsOf } from "../src/domain/plan";
+import { moveSlots } from "../src/domain/staff";
 import { planLabel } from "../src/domain/types";
 import type { Entry, Person } from "../src/domain/types";
 
@@ -382,4 +383,38 @@ test("AI 挪课：说了下午就只给下午，班课先说会带上谁", async
   type A = { proposal: { heard: string; groups: { options: { title: string; detail: string }[] }[] } };
   const r = (await call("教务", "POST", "/ai", { text: "把12月30日陈一诺的课挪到12月31日下午" })).body as A, o = r.proposal.groups[0].options;
   assert.ok(o.length > 0); for (const x of o) { assert.match(x.title, /1[2-7]:\d\d–/); assert.match(x.detail, /林知夏也会一起改/); }
+});
+
+test("家长换时间：给出师生都空的时间，挑过的排在教务那边最前面；不带别人的课", async () => {
+  const { call, month } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  const { slots } = (await call("家长", "GET", `/slots?entryId=${e.id}&month=2026-12`)).body as { slots: number[] };
+  assert.ok(slots.length >= 3 && slots.every((t) => typeof t === "number" && t > T0));
+  assert.equal((await call("别家", "GET", `/slots?entryId=${e.id}&month=2026-12`)).status, 404);
+  await call("家长", "POST", "/requests", { entryId: e.id, kind: "move", want: [slots[2], T0 - 1, "x"] });
+  const [r] = ((await call("教务", "GET", "/requests")).body as { requests: { want: number[] }[] }).requests;
+  assert.deepEqual(r.want, [slots[2]]);
+  assert.equal(moveSlots(e, await month(), T0, "", r.want)[0].startsAt, slots[2]);
+});
+
+test("往草稿里加了几节能撤回，草稿回到加之前的状态；起草也能整批退掉", async () => {
+  const { call } = await setup();
+  type P = { id: string; rev: number; status: string; items: { id: string }[] };
+  const plans = async () => ((await call("教务", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans;
+  const made = ((await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] })).body as { plans: { id: string; rev: number }[] }).plans;
+  await call("教务", "POST", "/plans/send", made[0]);
+  const [p] = await plans(), item = { ...p.items[0], startsAt: at("2027-01-09", "10:00"), endsAt: at("2027-01-09", "12:00") };
+  const added = ((await call("教务", "POST", "/plans/add", { month: "2027-01", items: ["s1", "s2"].map((student) => ({ ...item, student })) })).body as { plans: P[] }).plans;
+  assert.equal((await plans()).length, 2);
+  for (const x of added) assert.equal((await call("教务", "POST", "/plans/unadd", { id: x.id, rev: x.rev })).status, 200);
+  const [back, ...none] = await plans();
+  assert.equal(none.length, 0); assert.equal(back.status, "sent"); assert.equal(back.items.length, p.items.length);
+});
+
+test("AI：名单里没有的人直说没找到；没有课就说没有课", async () => {
+  const { call } = await setup();
+  const ask = async (text: string) => ((await call("教务", "POST", "/ai", { text })).body as { proposal: { ask: string; heard: string } }).proposal;
+  assert.match((await ask("给张三明天排课")).ask, /没找到「张三」/);
+  assert.match((await ask("给林知春明天排课")).ask, /是不是林知夏/);
+  assert.match((await ask("取消林知夏明天的课")).ask, /^林知夏.*没有要取消的课/);
 });

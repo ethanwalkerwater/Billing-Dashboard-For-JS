@@ -39,8 +39,15 @@ export function draftItems(patterns: Pattern[], month: string, studentId: string
   return out;
 }
 
-/** AI 排的下月课先进草稿，不直接进正式课表 */
-/** 一起上的课拆成每人一份，单价各是各的 */
+/** 家长说不行的那几节里，教务还没动过的。日期、时间、老师变了就算改过 */
+export const stillAsked = <T extends Pick<PlanItem, "id" | "startsAt" | "endsAt" | "teachers" | "reply">>(items: T[], saved: T[]): T[] => items.filter((x) => x.reply && !x.reply.ok && !changedFrom(x, saved));
+export function changedFrom<T extends Pick<PlanItem, "id" | "startsAt" | "endsAt" | "teachers">>(x: T, saved: T[]): boolean {
+  const was = saved.find((s) => s.id === x.id);
+  return !!was && (was.startsAt !== x.startsAt || was.endsAt !== x.endsAt || was.teachers.join() !== x.teachers.join());
+}
+
+/** AI 排的下月课先进草稿，不直接进正式课表。
+ * 一起上的课拆成每人一份，单价各是各的 */
 export const itemsOf = (e: Omit<Entry, "id" | "rev">): (PlanItem & { student: string })[] => e.seats.flatMap((s) => s.students.map((student) => ({ student, id: "", kind: e.kind, title: e.title, startsAt: e.startsAt, endsAt: e.endsAt, place: e.place, teachers: s.teachers, types: s.types, method: s.method, price: s.price })));
 
 export const itemSlot = (item: PlanItem, studentId: string) => ({

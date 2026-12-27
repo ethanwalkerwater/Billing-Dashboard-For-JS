@@ -1,5 +1,6 @@
 import { Copy, Pencil, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { cancellationTier } from "../../../../course-feedback-tracker/src/cancellation/rules";
 import { conflictMap } from "@/domain/conflict";
 import { isAllDay, sessionOf } from "@/domain/staff";
 import { WEEKDAYS, dayLabel, monthKey, span, weekday, DAY } from "@/domain/time";
@@ -20,6 +21,8 @@ export function Peek({ e, at, onClose }: { e: Entry; at: HTMLElement; onClose: (
   const hits = draft ? [] : conflictMap(entries).get(e.id) ?? [];
   const run = async (f: Promise<boolean>) => { setBusy(true); const ok = await f; setBusy(false); if (ok) onClose(); };
   const cancel = (tier: string) => run(apply({ changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: tier })) } }], done: tier ? "已取消这节" : "已恢复上课" }));
+  // 按现在的时间该收多少放第一个，省得一上来就指着最贵的
+  const fit = cancellationTier({ startMs: e.startsAt }, now, "personal").tier, tiers = [fit, ...CANCEL_TIERS.filter((t) => t !== fit)];
   const lesson = familyOf(e.kind) === "lesson", single = lesson && e.kind !== "evening";
   useEffect(() => { const f = (k: KeyboardEvent) => { if (k.key === "Enter" && can && !(k.target as Element).closest(".pop button, input, textarea")) { k.preventDefault(); edit(night[0]); } }; addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, [can, e, edit]);
   const students = night.flatMap((x) => x.seats.flatMap((s) => s.students.map((id) => ({ id, s, x })))), shifts = night.length > 1 ? night.filter((x) => !studentsOf(x).length) : [];
@@ -37,7 +40,7 @@ export function Peek({ e, at, onClose }: { e: Entry; at: HTMLElement; onClose: (
       {can ? <footer>
         {ask ? <><span className="quiet">删掉后可以马上撤回</span><div className="grow" /><button className="btn sm" onClick={() => setAsk(false)}>留着</button><button className="btn sm danger" disabled={busy} onClick={() => void run(apply({ changes: night.map((x) => ({ op: "remove", id: x.id, rev: x.rev })), done: night.length > 1 ? "这一晚已删除" : "已删除" }))}>{night.length > 1 ? "删除整晚" : "删除"}</button></>
           : <><button className="btn sm primary" onClick={() => edit(night[0])}><Pencil size={14} />修改</button>
-            {single && e.seats.length === 1 && <Select className="btn sm" label="取消这节" text={off ? undefined : "取消这节"} value={e.seats[0].cancel} disabled={busy} onChange={(v) => { if (v !== e.seats[0].cancel) void cancel(v); }} options={(off ? ["", ...CANCEL_TIERS] : [...CANCEL_TIERS]).map((id) => ({ id: id as string, label: id ? TIER_TEXT[id] : "恢复上课" }))} />}
+            {single && e.seats.length === 1 && <Select className="btn sm" label="取消这节" text={off ? undefined : "取消这节"} value={e.seats[0].cancel} disabled={busy} onChange={(v) => { if (v !== e.seats[0].cancel) void cancel(v); }} options={(off ? ["", ...tiers] : tiers).map((id) => ({ id: id as string, label: id ? `${TIER_TEXT[id]}${id === fit && !off ? "（按现在算）" : ""}` : "恢复上课" }))} />}
             <div className="grow" /><button className="icon" title="照着再排一个" aria-label="照着再排一个" onClick={() => create({ startsAt: e.startsAt }, e)}><Copy size={16} /></button>
             {e.startsAt > now && <button className="icon" title="删除" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={16} /></button>}</>}
       </footer> : <footer><span className="quiet">{draft ? `到「下月排课」里改 ${Number(monthKey(e.startsAt).slice(5))} 月的草稿` : "现在以飞书为准，要改请到飞书"}</span></footer>}
