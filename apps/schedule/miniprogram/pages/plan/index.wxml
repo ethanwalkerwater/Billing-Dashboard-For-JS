@@ -22,7 +22,7 @@
       <view class="row" bindtap="teacher" aria-role="button"><text class="lb">老师</text><text class="grow b">{{cur.teachers}}</text><view class="i s i-chevron-right"></view></view>
       <picker range="{{places}}" value="{{cur.placeAt}}" bindchange="place"><view class="row"><text class="lb">地点</text><text class="grow b">{{cur.place}}</text><view class="i s i-chevron-right"></view></view></picker>
       <view wx:for="{{cur.bad}}" wx:key="*this" class="why gap">{{item}}</view>
-      <view class="del" bindtap="cut" aria-role="button">去掉这一节</view>
+      <view class="del" bindtap="cut" aria-role="button">去掉这节</view>
     </block>
     <view slot="foot"><button class="btn primary full" hover-class="down" bindtap="shut">好了</button></view>
   </x-sheet>

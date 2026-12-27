@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { findConflicts } from "@/domain/conflict";
 import { DAY, HOUR, WEEKDAYS, clock, dateKey, dayLabel, dayStart, weekday } from "@/domain/time";
-import { moveSlots } from "@/domain/staff";
+import { leaveWays, moveSlots } from "@/domain/staff";
 import { CANCEL_TIERS } from "@/domain/types";
 import type { ChangeRequest, Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
@@ -28,7 +28,7 @@ export function Requests() {
 const ago = (ms: number) => (ms < HOUR ? `${Math.max(1, Math.round(ms / 60000))} 分钟前` : ms < DAY ? `${Math.round(ms / HOUR)} 小时前` : `${Math.round(ms / DAY)} 天前`);
 
 function Row({ r }: { r: RequestRow }) {
-  const { now, me, open, name } = useStaff();
+  const { now, me, open, name, people } = useStaff();
   const toast = useToast();
   const [tier, setTier] = useState(r.tier || (r.role === "student" && r.entry?.kind !== "evening" ? "提前取消-0%" : ""));
   const [pick, setPick] = useState(-1);
@@ -40,9 +40,13 @@ function Row({ r }: { r: RequestRow }) {
   const [warn, setWarn] = useState(false);
   const [why, setWhy] = useState("");
   const e = r.entry;
-  const near = useEntries(dayStart(now), dayStart(now) + 21 * DAY);
+  const cover = r.kind === "leave" && r.role === "teacher" && r.status === "open" && !!e;
+  const near = useEntries(dayStart(now), Math.max(dayStart(now) + 21 * DAY, cover ? e.startsAt + 16 * DAY : 0));
   const slots = r.kind === "move" && e && r.status === "open" && near.entries ? moveSlots(e, near.entries, now, r.note) : [];
 
+  // 老师来不了：先找人代，再挪时间，最后才是取消
+  const ways = useMemo(() => (cover && near.entries ? leaveWays(e, r.personId, near.entries, now, dayStart(e.startsAt) + DAY, people) : []), [cover, near.entries, people]); // eslint-disable-line react-hooks/exhaustive-deps
+  const way = ways[pick];
   const chosen = own ? (() => { const s = Date.parse(`${own.day}T${own.start}:00+08:00`); return e && s > now && s !== e.startsAt ? { startsAt: s, endsAt: s + e.endsAt - e.startsAt } : null; })() : slots[pick] ?? null;
   // 第 3 步之前课表在飞书里改，这里只把申请关掉；课已经被删的也一样
   const direct = me.phase >= 3 && !!e;
@@ -50,12 +54,12 @@ function Row({ r }: { r: RequestRow }) {
 
   const finish = async (status: "done" | "rejected") => {
     if (status === "rejected" && !reply.trim()) { setWhy("不同意要写一句为什么，对方会看到"); back.current?.focus(); return; }
-    const next = direct && status === "done" ? (r.kind === "move" ? { ...e, ...chosen! } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: tier || "提前取消-0%" } : s)) }) : null;
+    const next = direct && status === "done" ? (way ? { ...way.entry, id: e.id } : r.kind === "move" ? { ...e, ...chosen! } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: tier || "提前取消-0%" } : s)) }) : null;
     setBusy(true);
     try {
       const { logs } = await call<{ logs?: string[] }>("POST", "/requests/resolve", { id: r.id, status, reply, requestId: requestId(), allowWarn: warn, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
       setGone(true);
-      toast({ text: status === "rejected" ? "已回复，课表没动" : !direct ? "已告诉对方" : r.kind === "move" ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", action: logs?.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids: logs, request: r.id }).then(() => { invalidate("/requests"); invalidate("/entries"); toast({ text: "已撤回，申请回到待处理" }); }, (x: Error) => toast({ text: x.message, bad: true })) } : undefined });
+      toast({ text: status === "rejected" ? "已回复，课表没动" : !direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : r.kind === "move" ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", action: logs?.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids: logs, requests: [r.id] }).then(() => { invalidate("/requests"); invalidate("/entries"); toast({ text: "已撤回，申请回到待处理" }); }, (x: Error) => toast({ text: x.message, bad: true })) } : undefined });
       setTimeout(() => { invalidate("/requests"); invalidate("/entries"); }, 260);
     } catch (x) { if (x instanceof ApiError && x.extra.confirm) setWarn(true); if (x instanceof ApiError && x.extra.stale) invalidate("/"); toast({ text: (x as Error).message, bad: true }); }
     setBusy(false);
@@ -70,10 +74,10 @@ function Row({ r }: { r: RequestRow }) {
         {r.status !== "open" && <p className="quiet">{r.status === "done" ? "已同意" : r.status === "withdrawn" ? "对方撤回了" : "没同意"}{r.result && `，${r.result}`}{r.reply && `：${r.reply}`}</p>}
       </div>
       {r.status === "open" && <div className="req-act">
-        {r.kind === "move" ? near.entries && (<div className="chips" role="radiogroup" aria-label="改到">{slots.map((s, i) => <button key={s.startsAt} role="radio" aria-checked={!own && i === pick} onClick={() => { setOwn(null); setPick(i); }}>{dayLabel(s.startsAt)} {WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</button>)}{e && <button role="radio" aria-checked={!!own} onClick={() => setOwn({ day: "", start: "" })}>自选时间</button>}{own && <span className="own"><input type="date" aria-label="日期" min={dateKey(now)} value={own.day} onChange={(x) => setOwn({ ...own, day: x.target.value })} /><input type="time" step={900} aria-label="开始" value={own.start} onChange={(x) => setOwn({ ...own, start: x.target.value })} />{!chosen ? <span className="quiet">{own.day && own.start ? "选一个以后的、和原来不同的时间" : "选日期和时间"}</span> : bad[0] && <span className="why">{conflictText(bad[0], name)}</span>}</span>}</div>) : r.role === "student" && e?.kind !== "evening" && <label className="tier"><span>收费</span><select value={tier} onChange={(x) => setTier(x.target.value)}>{CANCEL_TIERS.map((t) => <option key={t}>{t}</option>)}</select></label>}
+        {r.kind === "move" ? near.entries && (<div className="chips" role="radiogroup" aria-label="改到">{slots.map((s, i) => <button key={s.startsAt} role="radio" aria-checked={!own && i === pick} onClick={() => { setOwn(null); setPick(i); }}>{dayLabel(s.startsAt)} {WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</button>)}{e && <button role="radio" aria-checked={!!own} onClick={() => setOwn({ day: "", start: "" })}>自选时间</button>}{own && <span className="own"><input type="date" aria-label="日期" min={dateKey(now)} value={own.day} onChange={(x) => setOwn({ ...own, day: x.target.value })} /><input type="time" step={900} aria-label="开始" value={own.start} onChange={(x) => setOwn({ ...own, start: x.target.value })} />{!chosen ? <span className="quiet">{own.day && own.start ? "选一个以后的、和原来不同的时间" : "选日期和时间"}</span> : bad[0] && <span className="why">{conflictText(bad[0], name)}</span>}</span>}</div>) : cover && direct ? <div className="chips" role="radiogroup" aria-label="怎么安排">{ways.map((w, i) => <button key={w.title} role="radio" aria-checked={i === pick} onClick={() => { setPick(i); setWarn(false); }}>{w.title}</button>)}</div> : r.role === "student" && e?.kind !== "evening" && <label className="tier"><span>收费</span><select value={tier} onChange={(x) => setTier(x.target.value)}>{CANCEL_TIERS.map((t) => <option key={t}>{t}</option>)}</select></label>}
         <input ref={back} value={reply} aria-invalid={!!why} onChange={(x) => { setReply(x.target.value); setWhy(""); }} placeholder="给对方回一句" aria-label="回复" />
         <button className="btn sm" disabled={busy} onClick={() => finish("rejected")}>不同意</button>
-        <button className="btn sm primary" disabled={busy || (direct && r.kind === "move" && (!chosen || bad.some((c) => c.level === "stop")))} onClick={() => finish("done")}>{!direct ? (e ? "已在飞书改好" : "知道了") : warn ? "仍然改" : r.kind === "move" ? "改时间" : "取消这节课"}</button>
+        <button className="btn sm primary" disabled={busy || (direct && cover && !way) || (direct && r.kind === "move" && (!chosen || bad.some((c) => c.level === "stop")))} onClick={() => finish("done")}>{!direct ? (e ? "已在飞书改好" : "知道了") : warn ? "仍然改" : r.kind === "move" ? "改时间" : cover && way?.kind !== "cancel" ? "就这样改" : "取消这节课"}</button>
         {why && <span className="why">{why}</span>}
       </div>}
     </div></li>

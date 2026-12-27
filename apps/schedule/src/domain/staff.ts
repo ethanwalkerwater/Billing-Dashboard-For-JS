@@ -1,10 +1,10 @@
 import { readCommand } from "./ai";
 import type { Conflict } from "./conflict";
 import { makeSeats, methodFor, reseat } from "./feishu";
-import { propose } from "./solver";
-import { DAY, clock, dayLabel, dayStart, span } from "./time";
-import { KINDS, familyOf, studentsOf, teachersOf } from "./types";
-import type { Entry, EntryInput, Kind, Person } from "./types";
+import { coverFor, propose } from "./solver";
+import { DAY, WEEKDAYS, clock, dayLabel, dayStart, span, weekday } from "./time";
+import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "./types";
+import type { ChangeRequest, Entry, EntryInput, Kind, Person } from "./types";
 
 /** 家长孩子的英文名留着太长，块里只写中文名 */
 export const short = (name: string) => (/^[\u4e00-\u9fa5]/.test(name) ? name.split(" ")[0] : name);
@@ -45,6 +45,24 @@ export const formOf = (e: Entry): EntryForm => ({
   cancels: Object.fromEntries(e.seats.flatMap((s) => (s.students.length ? s.students : [""]).map((x) => [x, s.cancel]))),
 });
 export const missingIn = (f: EntryForm) => (f.endsAt <= f.startsAt ? "结束要晚于开始" : familyOf(f.kind) !== "block" && !f.teachers.length ? "还没选老师" : familyOf(f.kind) === "lesson" && !f.students.length ? "还没选学生" : (f.kind === "one" || f.kind === "group") && !f.title.trim() ? "还没选科目" : "");
+
+export const withCalendar = (e: EntryInput, people: Person[]): EntryInput => ({ ...e, seats: e.seats.map((s) => ({ ...s, calendar: s.calendar || (people.find((p) => p.role === "teacher" && p.id === s.teachers[0])?.openId ?? "") })) });
+export interface Way { kind: "skip" | "sub" | "move" | "cancel"; title: string; detail: string; entry: EntryInput }
+/** 老师来不了的那一节怎么办：多人会议照开、同科老师代课、挪时间、取消。AI 和「待处理」共用 */
+export function leaveWays(e: Entry, teacher: string, all: Entry[], now: number, until: number, people: Person[]): Way[] {
+  if (familyOf(e.kind) === "meeting" && teachersOf(e).length > 1) return [{ kind: "skip", title: "会照开，不参加", detail: "", entry: { ...e, seats: e.seats.filter((s) => s.teachers.join() !== teacher).map((s) => ({ ...s, teachers: s.teachers.filter((t) => t !== teacher) })) } }];
+  return [...coverFor(e, all, now, until).map((f): Way => ({ kind: f.kind, title: f.kind === "sub" ? `${f.label}代课` : `挪到${dayLabel(f.entry.startsAt)} ${WEEKDAYS[weekday(f.entry.startsAt)]} ${clock(f.entry.startsAt)}`, detail: f.kind === "sub" ? "时间不变" : "老师不变", entry: withCalendar(f.entry, people) })),
+    { kind: "cancel", title: "取消这节", detail: "不收费", entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "提前取消-0%" })) } }];
+}
+/** 课表这样一改，这条申请算不算办好了；办好了就说改成了什么，没办好是 null */
+export function settledBy(r: Pick<ChangeRequest, "kind" | "role" | "personId">, was: Entry, is: Entry | undefined): string | null {
+  if (!is) return "已从课表删掉";
+  if (is.startsAt !== was.startsAt) return `${slotText(was)} 改到 ${slotText(is)}`;
+  if (r.kind === "move") return null;
+  if (r.role === "teacher") return !teachersOf(is).includes(r.personId) ? (teachersOf(is).length < teachersOf(was).length ? "不参加" : `${teachersOf(is).join("、")}代课`) : isCancelled(is) ? is.seats[0].cancel : null;
+  const seat = is.seats.find((s) => s.students.includes(r.personId));
+  return !seat ? "已移出这节课" : seat.cancel || null;
+}
 
 /** 换时间：同一位老师、同样长，三周内师生都空的前几个，每天最多一个 */
 export function moveSlots(e: Entry, all: Entry[], now: number, note: string) {

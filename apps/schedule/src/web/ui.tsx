@@ -45,7 +45,12 @@ export function Sheet({ title, onClose, children, footer, wide, dirty }: { dirty
   const [asking, setAsking] = useState(false);
   const close = useCallback(() => { setLeaving(true); setTimeout(onClose, document.documentElement.dataset.motion === "on" ? 180 : 0); }, [onClose]);
   const leave = () => (dirty ? setAsking(true) : close());
-  useEffect(() => { const d = ref.current!, from = document.activeElement as HTMLElement | null; if (!d.open) d.showModal(); return () => { const again = from?.dataset.flip ? document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(from.dataset.flip)}"]`) : from; again?.focus({ preventScroll: true }); }; }, []);
+  useEffect(() => { const d = ref.current!, from = document.activeElement as HTMLElement | null; if (!d.open) d.showModal();
+    // 有鼠标的先落在第一个能填的框上；手机上不自动弹键盘
+    if (matchMedia("(hover: hover)").matches) d.querySelector<HTMLElement>(".sheet-body :is(input, select, textarea):enabled")?.focus();
+    const back = () => { const id = from?.dataset.flip?.split("@")[0]; (id ? document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(from!.dataset.flip!)}"]`) ?? document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(id)}"], [data-flip^="${CSS.escape(id)}@"]`) : from)?.focus({ preventScroll: true }); };
+    // 改过时间的块会换地方重画，等它画好再找一次
+    return () => { back(); setTimeout(() => { if (document.activeElement === document.body) back(); }, 500); }; }, []);
   return createPortal(
     <dialog ref={ref} className={`sheet${wide ? " wide" : ""}${leaving ? " leaving" : ""}`} onCancel={(e) => { e.preventDefault(); leave(); }} onMouseDown={(e) => { if (e.target === ref.current) leave(); }}>
       <div className="sheet-in">
@@ -62,13 +67,16 @@ export const useToast = () => useContext(ToastCtx);
 export function Toasts({ children }: { children: ReactNode }) {
   const [items, set] = useState<ToastItem[]>([]);
   const n = useRef(0);
+  const box = useRef<HTMLDivElement>(null);
+  // 弹窗在浏览器最顶层，提示也要升上去才不会被盖住
+  useEffect(() => { const el = box.current; if (!el?.showPopover) return; if (el.matches(":popover-open")) el.hidePopover(); if (items.length) el.showPopover(); }, [items]);
   const push = useCallback((t: Omit<ToastItem, "id">) => {
     const id = ++n.current;
     set([{ ...t, id }]); // 只留最新一条，叠起来会盖住课表
     setTimeout(() => set((x) => x.filter((i) => i.id !== id)), t.action ? 8000 : 4000);
   }, []);
   return <ToastCtx.Provider value={push}>{children}
-    <div className="toasts" role="status">{items.map((t) => (
+    <div className="toasts" role="status" popover="manual" ref={box}>{items.map((t) => (
       <div key={t.id} className={`toast${t.bad ? " bad" : ""}`}>{t.bad ? <TriangleAlert size={16} /> : <Check size={16} />}<span>{t.text}</span>
         {t.action && <button onClick={() => { t.action!.run(); set((x) => x.filter((i) => i.id !== t.id)); }}>{t.action.label}</button>}</div>))}
     </div></ToastCtx.Provider>;
@@ -88,6 +96,8 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
     return people.filter((p) => p.active && !(multi && value.includes(p.id)) && (!k || `${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`.toLowerCase().includes(k))).slice(0, 60);
   }, [q, people, value, multi]);
   useEffect(() => { const f = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); }; document.addEventListener("mousedown", f); return () => document.removeEventListener("mousedown", f); }, []);
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => { if (open) list.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);
   const choose = (p: Person) => { onChange(multi ? [...value, p.id] : [p.id]); setQ(""); setI(0); setOpen(false); if (!multi) input.current?.blur(); };
   const single = !multi && value[0] ? byId.get(value[0])?.name ?? value[0] : "";
   return (
@@ -107,7 +117,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
           }} />
         {compact && value.length > 0 ? <button className="clear" aria-label="看全部" onClick={(e) => { e.stopPropagation(); onChange([]); }}><X size={14} /></button> : !multi && <ChevronDown size={15} aria-hidden />}
       </div>
-      {open && <ul className="menu" id={id} role="listbox">
+      {open && <ul className="menu" id={id} role="listbox" ref={list}>
         {hits.map((p, k) => <li key={p.id} role="option" aria-selected={k === i} onMouseEnter={() => setI(k)} onMouseDown={(e) => { e.preventDefault(); choose(p); }}><b>{p.name}</b><span>{p.role === "teacher" ? p.subjects?.slice(0, 2).join("、") : p.code}</span></li>)}
         {!hits.length && <li className="none">没有找到「{q}」</li>}
       </ul>}

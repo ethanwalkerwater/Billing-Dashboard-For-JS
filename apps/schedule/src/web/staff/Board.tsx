@@ -72,6 +72,15 @@ export function Board({ state, set, ghosts, moving, fresh }: { moving: ReadonlyS
     el?.classList.remove("look"); void el?.offsetWidth; el?.classList.add("look");
   };
 
+  // 关掉草稿回到原来那一周
+  const before = useRef<number | null>(null);
+  const showDrafts = () => {
+    if (drafts) { set({ drafts: false, ...(before.current !== null ? { day: before.current } : {}) }); before.current = null; return; }
+    const first = monthRange(addMonths(monthKey(now), 1))[0], jump = to <= first;
+    before.current = jump ? day : null;
+    set({ drafts: true, ...(jump ? { day: view === "month" ? first : first + ((7 - weekday(first)) % 7) * DAY } : {}) });
+  };
+
   const n = useRef({ from, view });
   const dir = n.current.view !== view ? "fade" : from > n.current.from ? "next" : from < n.current.from ? "prev" : "";
   useEffect(() => { n.current = { from, view }; });
@@ -92,7 +101,7 @@ export function Board({ state, set, ghosts, moving, fresh }: { moving: ReadonlyS
       </div>
       <div className="layers" role="group" aria-label="显示哪些">
         {(Object.keys(FAMILIES) as Family[]).map((f) => <button key={f} className={`layer ${f}`} aria-pressed={!hide.includes(f)} onClick={() => set({ hide: hide.includes(f) ? hide.filter((x) => x !== f) : [...hide, f] })}><i />{FAMILIES[f]}<span>{entries ? counts[f] : ""}</span></button>)}
-        <button className="layer draft" aria-pressed={drafts} onClick={() => { const first = monthRange(addMonths(monthKey(now), 1))[0]; set({ drafts: !drafts, ...(!drafts && to <= first ? { day: view === "month" ? first : first + ((7 - weekday(first)) % 7) * DAY } : {}) }); }}><i />下月草稿</button>
+        <button className="layer draft" aria-pressed={drafts} onClick={showDrafts}><i />下月草稿</button>
         {view === "day" && !person && <button className="layer free" aria-pressed={!!free} onClick={() => setFree(free ? null : ["15:00", "17:00"])}><UserCheck size={14} />谁有空</button>}
         {view === "day" && !person && free && <span className="free-at"><input type="time" step={900} aria-label="从" value={free[0]} onChange={(e) => setFree([e.target.value, free[1]])} />至<input type="time" step={900} aria-label="到" value={free[1]} onChange={(e) => setFree([free[0], e.target.value])} />{idle && <b>{idle.length} 位</b>}</span>}
         {clashes.size > 0 && <button className="clash-count" title="逐个看" onClick={nextClash}><ConflictMark label={`${clashes.size} 个日程撞课`} /></button>}
@@ -126,7 +135,6 @@ function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { 
   );
 }
 
-/** 一天：横轴是时间，一位老师一行 */
 /** 手机上查谁有空 */
 function FreeList({ list, span }: { list: ReturnType<typeof freeTeachers>; span: readonly [number, number] }) {
   const { create } = useStaff();
@@ -134,6 +142,7 @@ function FreeList({ list, span }: { list: ReturnType<typeof freeTeachers>; span:
   return <ul className="free">{list.map((t) => <li key={t.id}><b>{t.id}</b><span>{t.note || t.subjects.slice(0, 2).join("、")}</span><button className="btn sm" onClick={() => create({ startsAt: span[0], endsAt: span[1], teachers: [t.id] })}>排课</button></li>)}</ul>;
 }
 
+/** 一天：横轴是时间，一位老师一行 */
 function DayLine({ blocks, clashes, day, drag, idle, span, fresh }: { fresh: ReadonlySet<string>; idle: ReturnType<typeof freeTeachers> | null; span: readonly [number, number] | null; blocks: Block[]; clashes: Clashes; day: number; drag: Drag }) {
   const { people, now, create } = useStaff();
   const { rows: all, every, off } = useRows(blocks);

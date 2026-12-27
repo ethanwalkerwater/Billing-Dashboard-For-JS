@@ -1,4 +1,4 @@
-import { buildEntry, formOf, lastPrice, missingIn, shortTitle } from "../src/domain/staff"; import { icsOf } from "../src/domain/agenda";
+import { buildEntry, formOf, lastPrice, leaveWays, missingIn, settledBy, shortTitle } from "../src/domain/staff"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -176,4 +176,25 @@ test("新课带出上次同科的单价；格子里的科目写短；日历文�
   assert.equal(lastPrice(all, "s1", "雅思", at("2026-12-26", "10:00")), "");
   assert.equal(shortTitle("A-Level经济"), "AL经济"); assert.equal(shortTitle("Alevel数学(M1)"), "AL数学(M1)");
   assert.match(icsOf({ ...e("2026-12-28", "IG数学", ""), teachers: ["甲", "乙"] }), /DTSTART:20261228T070000Z\r\n/);
+});
+
+test("名字后面紧跟数字也不读错", () => {
+  const now = at("2026-12-26", "10:00"), read = (s: string) => readCommand(s, people, now, ["IG数学"]);
+  assert.equal(read("明天给林知夏3点排两小时IG数学").toStart, 15 * 60);
+  const feb = read("给林知夏2月每周二晚上排两小时IG数学");
+  assert.deepEqual([dateKey(feb.from!), dateKey(feb.to! - DAY), feb.weekdays], ["2027-02-01", "2027-02-28", [1]]);
+  const two = read("给林知夏和陈一诺3月每周二晚上排两小时IG数学");
+  assert.deepEqual([two.students.length, dateKey(two.from!)], [2, "2027-03-01"]);
+  assert.equal(read("给林知夏23月排IG数学").from, null);
+  assert.match(mask("林知夏3点", people).masked, /S1 3点/);
+});
+
+test("老师来不了：有代课、挪时间、取消；申请办没办好看课表改成了什么", () => {
+  const [e] = assemble([row({ on: "2026-12-29", from: "15:00", to: "17:00" })]), [c] = assemble([row({ on: "2026-12-28", from: "09:00", to: "11:00", teachers: ["Chris"], students: ["s2"] })]);
+  const ways = leaveWays(e, "陈老师", [e, c], at("2026-12-26", "10:00"), at("2026-12-30", "00:00"), people);
+  assert.deepEqual(ways.map((w) => w.kind), ["sub", "move", "cancel"]);
+  const as = (w: (typeof ways)[number]) => settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, { ...e, ...w.entry, id: e.id, rev: 2 });
+  assert.equal(as(ways[0]), "Chris代课"); assert.match(as(ways[1])!, /改到/); assert.equal(as(ways[2]), "提前取消-0%");
+  assert.equal(settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, e), null);
+  assert.equal(settledBy({ kind: "leave", role: "student", personId: "s1" }, e, undefined), "已从课表删掉");
 });

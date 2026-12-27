@@ -39,7 +39,8 @@ export function mask(text: string, people: Person[]): { masked: string; names: M
     const old = [...names].find(([, x]) => x.id === p.id)?.[0];
     const token = old ?? (p.role === "student" ? `S${++s}` : `T${++t}`);
     names.set(token, p);
-    masked = masked.split(key).join(token);
+    // 前后空开，不然「林知夏3点」会变成「S13点」
+    masked = masked.split(key).join(` ${token} `);
   }
   return { masked, names };
 }
@@ -71,9 +72,10 @@ function readDay(s: string, now: number): number | null {
   if (rel) return today + { 今天: 0, 明天: 1, 后天: 2, 大后天: 3 }[rel]! * DAY;
   const md = new RegExp(`(?:${N}月)?${N}[号日]`).exec(s) ?? /(\d{1,2})[/.](\d{1,2})/.exec(s);
   if (md) {
-    const month = md[1] ? digit(md[1]) : Number(monthKey(now).slice(5));
+    const month = md[1] ? digit(md[1]) : Number(monthKey(now).slice(5)), date = digit(md[2]);
+    if (!(month >= 1 && month <= 12 && date >= 1 && date <= 31)) return null;
     const year = Number(monthKey(now).slice(0, 4)) + (month < Number(monthKey(now).slice(5)) ? 1 : 0);
-    return parseDate(`${year}-${String(month).padStart(2, "0")}-${String(digit(md[2])).padStart(2, "0")}`);
+    return parseDate(`${year}-${String(month).padStart(2, "0")}-${String(date).padStart(2, "0")}`);
   }
   const w = /(下下|下|这|本)?(?:个)?(?:周|星期|礼拜)([一二三四五六日天])/.exec(s);
   if (w) {
@@ -87,8 +89,8 @@ function readRange(s: string, now: number): [number, number] | null {
   const month = /下个?月/.test(s) ? addMonths(monthKey(now), 1) : /(这|本)个?月/.test(s) ? monthKey(now) : null;
   if (month) return monthRange(month);
   const m = new RegExp(`${N}月(?!${N}[号日])`).exec(s);
-  if (m) {
-    const n = digit(m[1]);
+  const n = m ? digit(m[1]) : 0;
+  if (n >= 1 && n <= 12) {
     const y = Number(monthKey(now).slice(0, 4)) + (n < Number(monthKey(now).slice(5)) ? 1 : 0);
     return monthRange(`${y}-${String(n).padStart(2, "0")}`);
   }
@@ -110,7 +112,7 @@ function readRange(s: string, now: number): [number, number] | null {
 export function readCommand(text: string, people: Person[], now: number, subjects: string[] = []): Intent {
   const { masked, names } = mask(text, people);
   // 「下午 3 点」中间的空格去掉再读
-  const s = masked.replace(/(\d)\s+(?=[点月号日个小])/g, "$1").replace(/(上午|早上|中午|下午|晚上|到|至)\s+(?=\d)/g, "$1");
+  const s = masked.replace(/ [ST]\d+ /g, "#").replace(/(\d)\s+(?=[点月号日个小])/g, "$1").replace(/(上午|早上|中午|下午|晚上|到|至)\s+(?=\d)/g, "$1");
   const out = blankIntent();
   for (const [, p] of names) (p.role === "student" ? out.students : out.teachers).push(p.id);
   out.subject = [...subjects].sort((a, b) => b.length - a.length).find((x) => x && s.toLowerCase().includes(x.toLowerCase())) ?? "";

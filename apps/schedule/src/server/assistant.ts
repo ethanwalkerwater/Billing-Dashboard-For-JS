@@ -5,9 +5,10 @@ import { mask, promptFor, readCommand, readModel } from "../domain/ai";
 import type { Intent } from "../domain/ai";
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { patternsOf } from "../domain/plan";
-import { coverFor, freeTeachers, propose } from "../domain/solver";
+import { leaveWays, withCalendar } from "../domain/staff";
+import { freeTeachers, propose } from "../domain/solver";
 import { familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
-import type { Change, Entry, EntryInput, Person } from "../domain/types";
+import type { Change, Entry, Person } from "../domain/types";
 
 export interface ProposalOption { title: string; detail: string; changes: Change[]; warnings: Conflict[] }
 export interface Proposal {
@@ -17,8 +18,8 @@ export interface Proposal {
   groups: { title: string; options: ProposalOption[] }[];
   /** 起草下月课表：交给草稿页去做 */
   draft?: { students: string[]; month: string };
-  /** 排的是以后月份的课：放进这位学生那个月的草稿，家长确认了才进课表 */
-  plan?: { studentId: string; month: string };
+  /** 排的是以后月份的课：放进学生那个月的草稿，家长确认了才进课表 */
+  plan?: { students: string[]; month: string };
   /** 某个时段有空的老师；mild = 有占用或要换校区 */
   who?: { from: number; to: number; list: { id: string; subjects: string[]; note: string }[] };
   free?: { teacher: string; days: { day: number; spans: [number, number][] }[] };
@@ -88,7 +89,7 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
   const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
   return {
-    heard, ...(i.students.length === 1 && months.size === 1 && month > monthKey(ctx.now) ? { plan: { studentId: student, month } } : {}),
+    heard, ...(months.size === 1 && month > monthKey(ctx.now) ? { plan: { students: i.students, month } } : {}),
     groups: [{
       title: "", options: options.map((o) => ({
         title: `${name(o.teacher)}，${o.pattern.map((p) => `${single ? dayLabel(o.slots[0].startsAt) : WEEKDAYS[p.weekday]} ${fromMinutes(p.start)}`).join("、")}`,
@@ -98,9 +99,6 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
     }],
   };
 }
-
-const openIdOf = (people: Person[], t?: string) => people.find((p) => p.role === "teacher" && p.id === t)?.openId ?? "";
-export const withCalendar = (e: EntryInput, people: Person[]): EntryInput => ({ ...e, seats: e.seats.map((s) => ({ ...s, calendar: s.calendar || openIdOf(people, s.teachers[0]) })) });
 
 async function leave(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<Part> {
   const teacher = i.teachers[0];
@@ -112,23 +110,10 @@ async function leave(i: Intent, ctx: Ctx, name: (id: string) => string): Promise
   let world = entries;
   const groups = hit.slice(0, 20).map((e) => {
     const title = `${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)} ${e.title}${studentsOf(e).length ? `，${studentsOf(e).map(name).join("、")}` : ""}`;
-    const edit = (seats: Entry["seats"]) => [{ op: "update" as const, id: e.id, rev: e.rev, entry: { ...e, seats } }];
-    // 多人会议少一个人照样开，不用改期
-    if (familyOf(e.kind) === "meeting" && teachersOf(e).length > 1) {
-      return { title, options: [{ title: "会照开，不参加", detail: "", changes: edit(e.seats.filter((s) => s.teachers.join() !== teacher).map((s) => ({ ...s, teachers: s.teachers.filter((t) => t !== teacher) }))), warnings: [] }] };
-    }
-    const fixes = coverFor(e, world, ctx.now, to);
-    if (fixes[0]) world = world.map((x) => (x.id === e.id ? { ...e, ...fixes[0].entry, id: e.id, rev: e.rev } : x));
+    const ways = leaveWays(e, teacher, world, ctx.now, to, ctx.people);
+    if (ways[0].kind === "sub" || ways[0].kind === "move") world = world.map((x) => (x.id === e.id ? { ...e, ...ways[0].entry, id: e.id, rev: e.rev } : x));
     const rest = world.filter((x) => x.id !== e.id);
-    return {
-      title,
-      options: [...fixes.map((f) => ({
-        title: f.kind === "sub" ? `${name(f.label)}代课` : `挪到${dayLabel(f.entry.startsAt)} ${WEEKDAYS[weekday(f.entry.startsAt)]} ${clock(f.entry.startsAt)}`,
-        detail: f.kind === "sub" ? "时间不变" : "老师不变",
-        changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: withCalendar(f.entry, ctx.people) }],
-        warnings: findConflicts({ ...f.entry, id: e.id }, rest),
-      })), { title: "取消这节", detail: "不收费", changes: edit(e.seats.map((s) => ({ ...s, cancel: "提前取消-0%" }))), warnings: [] }],
-    };
+    return { title, options: ways.map((w) => ({ title: w.title, detail: w.detail, changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: w.entry }], warnings: w.kind === "sub" || w.kind === "move" ? findConflicts({ ...w.entry, id: e.id }, rest) : [] })) };
   });
   return { heard, groups, ...(hit.length ? {} : { ask: "这段时间没有课，不用处理。" }) };
 }

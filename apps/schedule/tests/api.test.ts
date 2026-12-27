@@ -259,11 +259,11 @@ test("有撞课的草稿发不出去；不同意要写原因；申请可以自�
 test("AI 排下个月的课进草稿，不进正式课表；改过已发的草稿，家长看到的是在调整", async () => {
   const { call, feishu } = await setup();
   const size = feishu.rows.size;
-  const { proposal } = (await call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" })).body as { proposal: { plan?: { studentId: string; month: string }; groups: { options: { changes: { entry: Entry }[] }[] }[] } };
-  assert.deepEqual(proposal.plan, { studentId: "s1", month: "2027-01" });
+  const { proposal } = (await call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" })).body as { proposal: { plan?: { students: string[]; month: string }; groups: { options: { changes: { entry: Entry }[] }[] }[] } };
+  assert.deepEqual(proposal.plan, { students: ["s1"], month: "2027-01" });
   const items = proposal.groups[0].options[0].changes.map((c) => itemOf(c.entry));
   type P = { id: string; rev: number; status: string; sentAt: number | null; items: { id: string }[] };
-  const { plan } = (await call("教务", "POST", "/plans/add", { ...proposal.plan, items })).body as { plan: P };
+  const { plans: [plan] } = (await call("教务", "POST", "/plans/add", { ...proposal.plan, items })).body as { plans: P[] };
   assert.equal(plan.items.length, items.length); assert.equal(feishu.rows.size, size);
   const again = (await call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" })).body as { proposal: typeof proposal };
   assert.ok(!again.proposal.groups[0]?.options[0]?.changes.some((c) => items.some((i) => i.startsAt < c.entry.endsAt && i.endsAt > c.entry.startsAt)), "草稿占了的时间不再排");
@@ -297,6 +297,25 @@ test("发布草稿和处理申请都能撤回，回到动手之前的样子", as
   const changes = [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "学生病假-0%" })) } }];
   const done = (await call("教务", "POST", "/requests/resolve", { id: (await req()).id, status: "done", changes, requestId: "res-undo-01" })).body as { logs: string[] };
   assert.equal((await req()).result, "学生病假-0%");
-  assert.equal((await call("教务", "POST", "/undo", { ids: done.logs, request: (await req()).id })).status, 200);
+  assert.equal((await call("教务", "POST", "/undo", { ids: done.logs, requests: [(await req()).id] })).status, 200);
   assert.equal((await req()).status, "open"); assert.equal(feishu.rows.get("rA3")!["临时取消"], null);
+});
+
+test("课在别处改好了，对应的申请自动办结；撤回时一起回来", async () => {
+  const { call, month } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!, teacher = e.seats[0].teachers[0];
+  type R = { id: string; status: string; result?: string };
+  const req = async () => ((await call("教务", "GET", "/requests")).body as { requests: R[] }).requests[0];
+  await call("家长", "POST", "/requests", { entryId: e.id, kind: "move", note: "晚一天" });
+  const price = await call("教务", "POST", "/changes", { requestId: "settle-01", allowWarn: true, changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, price: "999" })) } }] });
+  assert.equal(price.status, 200, err(price)); assert.equal((await req()).status, "open", "没动时间，不算办好");
+  const now = (await month()).find((x) => x.id === e.id)!, day = 5 * 24 * 3600e3;
+  const r = await call("教务", "POST", "/changes", { requestId: "settle-02", via: "ai", allowWarn: true, changes: [{ op: "update", id: e.id, rev: now.rev, entry: { ...now, startsAt: now.startsAt + day, endsAt: now.endsAt + day } }] });
+  assert.equal(r.status, 200, err(r));
+  const { closed, logs } = r.body as { closed: string[]; logs: string[] };
+  assert.equal(closed.length, 1); assert.match((await req()).result!, /改到/);
+  const mine = ((await call("家长", "GET", "/requests")).body as { requests: R[] }).requests[0];
+  assert.equal(mine.status, "done"); assert.ok(!("result" in mine));
+  assert.equal((await call("教务", "POST", "/undo", { ids: logs, requests: closed })).status, 200);
+  assert.equal((await req()).status, "open"); assert.ok(teacher);
 });

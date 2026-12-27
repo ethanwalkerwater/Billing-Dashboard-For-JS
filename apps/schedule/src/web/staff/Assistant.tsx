@@ -5,15 +5,16 @@ import { itemOf } from "@/domain/plan";
 import type { Entry } from "@/domain/types";
 import type { Proposal, ProposalOption } from "@/server/assistant";
 import { call, invalidate } from "../client";
-import { ConflictMark } from "../ui";
+import { ConflictMark, useToast } from "../ui";
 import { conflictText, useStaff } from "./model";
 
 const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "周六下午 3 点到 5 点哪些老师有空", "取消林听澜明天的课", "按最近的规律起草下个月课表"];
 const ghostsOf = (o?: ProposalOption): Entry[] => (o?.changes ?? []).flatMap((c, i) => (c.op === "remove" ? [] : [{ ...c.entry, id: `ghost-${i}`, rev: 0 } as Entry]));
 
 /** 说一句话，AI 给方案；方案先以虚线落在课表上，点了才真的改 */
-export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: () => void; demo: boolean }) {
+export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: (month: string) => void; demo: boolean }) {
   const { apply, name, me, create } = useStaff();
+  const toast = useToast();
   const [text, setText] = useState("");
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,12 +42,12 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
     const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
     setBusy(true);
     // 以后月份的课先进草稿，家长确认了才进课表
-    if (p!.plan) { try { await call("POST", "/plans/add", { ...p!.plan, items: list.flatMap((c) => (c.op === "create" ? [itemOf(c.entry)] : [])) }); invalidate("/plans"); goPlans(); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
+    if (p!.plan) { try { await call("POST", "/plans/add", { ...p!.plan, items: list.flatMap((c) => (c.op === "create" ? [itemOf(c.entry)] : [])) }); invalidate("/plans"); toast({ text: `${list.length} 节放进了 ${Number(p!.plan.month.slice(5))} 月草稿` }); goPlans(p!.plan.month); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
     if (await apply({ changes: list, via: "ai", done: `已改 ${list.length} 个日程` })) { const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d); }
     setBusy(false);
   };
   const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
-  const plan = async () => { setBusy(true); try { await call("POST", "/plans/draft", p!.draft); invalidate("/plans"); goPlans(); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+  const plan = async () => { setBusy(true); try { await call("POST", "/plans/draft", p!.draft); invalidate("/plans"); goPlans(p!.draft!.month); } catch (e) { setErr((e as Error).message); } setBusy(false); };
 
   return (
     <aside className="ai" aria-label="AI 排课">

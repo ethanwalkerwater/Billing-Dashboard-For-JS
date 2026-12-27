@@ -1,4 +1,4 @@
-import { Copy, Search } from "lucide-react";
+import { Check, Copy, Search } from "lucide-react";
 import { useDeferredValue, useState } from "react";
 import type { Person } from "@/domain/types";
 import { call, invalidate, useGet } from "../client";
@@ -33,6 +33,7 @@ function Invite({ person, accounts, people, onClose }: { person: Person; account
   const toast = useToast();
   const [r, setR] = useState<{ code: string; until: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
   const family = person.role === "student";
   const make = async () => { setBusy(true); try { setR(await call("POST", "/invites", { role: family ? "family" : "teacher", people: accounts[0]?.people ?? [person.id], name: accounts[0]?.name })); invalidate("/people"); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(false); };
   const revoke = async (a: AccountRow) => { setBusy(true); try { await call("POST", "/accounts/revoke", { id: a.id }); invalidate("/people"); toast({ text: `${a.name}已经看不到课表了` }); onClose(); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(false); };
@@ -41,7 +42,7 @@ function Invite({ person, accounts, people, onClose }: { person: Person; account
   return (
     <Sheet title={person.name} onClose={onClose}>
       {accounts.map((a) => <div className="acct" key={a.id}><div><b>{a.name}</b><span className="quiet">{a.bound ? `绑了 ${a.bound} 个微信` : "还没绑微信"}{a.people.length > 1 && `，还能看${a.people.filter((x) => x !== person.id).map((x) => people.find((p) => p.id === x)?.name).join("、")}`}</span></div>{a.bound > 0 && <SureButton sure="确定解绑" disabled={busy} onSure={() => revoke(a)}>全部解绑</SureButton>}</div>)}
-      {r ? <div className="code"><b>{code}</b><p>{text}</p><button className="btn primary" onClick={() => navigator.clipboard.writeText(text!).then(() => toast({ text: "已复制，粘到微信发出去" }), () => toast({ text: "没复制成，请手动选中", bad: true }))}><Copy size={16} />复制这段话</button></div>
+      {r ? <div className="code"><b>{code}</b><p>{text}</p><button className="btn primary" onClick={() => navigator.clipboard.writeText(text!).then(() => setCopied(true), () => toast({ text: "没复制成，请手动选中", bad: true }))}>{copied ? <><Check size={16} />已复制，去微信粘贴</> : <><Copy size={16} />复制这段话</>}</button></div>
         : <button className="btn primary" disabled={busy} onClick={make}>{accounts.length ? "再发一个邀请码" : family ? "给家长发邀请码" : "给老师发邀请码"}</button>}
     </Sheet>
   );

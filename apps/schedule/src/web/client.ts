@@ -27,6 +27,8 @@ export interface PeopleData { people: Person[]; accounts: AccountRow[] }
 
 /** 页面级缓存：切页回来先给旧的，再悄悄更新。改动后按前缀作废 */
 const cache = new Map<string, unknown>();
+/** 换人登录前清掉，免得看到上一个人的数据 */
+export const forget = () => cache.clear();
 const listeners = new Set<(prefix: string) => void>();
 export function invalidate(prefix: string) { listeners.forEach((f) => f(prefix)); }
 export function patchCache<T>(path: string, fn: (v: T) => T) { if (cache.has(path)) { cache.set(path, fn(cache.get(path) as T)); listeners.forEach((f) => f(`!${path}`)); } }

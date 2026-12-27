@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { call, setTransport } from "./client";
+import { call, forget, setTransport } from "./client";
 import type { Me } from "./client";
 import { applyMotion } from "./motion";
 import { Skeleton, Toasts } from "./ui";
@@ -39,8 +39,8 @@ function App({ initial, setRole, feishu, consume }: { initial: string; setRole: 
   const load = useCallback(async () => { try { setMe(await call<Me>("GET", "/me")); setState("in"); } catch (e) { setErr(token.get() ? (e as Error).message : ""); setState("login"); } }, []);
   useEffect(() => { void (async () => { try { await consume?.(); } catch (e) { setErr((e as Error).message); setState("login"); return; } await load(); })(); }, [load, consume]);
   useEffect(() => { if (state !== "in") return; const t = setInterval(() => setMe((m) => m && { ...m, now: m.now + 60_000 }), 60_000); return () => clearInterval(t); }, [state]);
-  const logout = () => { if (DEMO) return; token.set(""); setMe(null); setErr(""); setState("login"); };
-  const swap = async (r: string) => { setRole(r); setAs(r); setMe(null); await load(); };
+  const logout = () => { if (DEMO) return; forget(); token.set(""); setMe(null); setErr(""); setState("login"); };
+  const swap = async (r: string) => { forget(); setRole(r); setAs(r); setMe(null); await load(); };
   return <>
     {state === "load" || (state === "in" && !me) ? <div className="page"><Skeleton /></div> : state === "login" ? <Login err={err} feishu={feishu} done={load} /> : me!.role === "staff" ? <StaffApp key="staff" me={me!} demo={DEMO} logout={logout} /> : <div className={DEMO ? "phone" : ""} key={as}><MeApp me={me!} logout={logout} /></div>}
     {DEMO && <div className="demo-as" role="group" aria-label="演示身份">{([["staff", "教务"], ["teacher", "老师"], ["family", "家长"]] as const).map(([r, t]) => <button key={r} aria-pressed={as === r} onClick={() => void swap(r)}>{t}</button>)}</div>}

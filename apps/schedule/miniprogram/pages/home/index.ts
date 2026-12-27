@@ -71,7 +71,7 @@ Page({
       kind: "", reason: "personal", note: "", busy: false, fee: this.data.child ? feeHint(l, t, "personal") : "",
       cur: { title: l.title, kind: l.kind, label: KINDS[l.kind as Kind].label, when: `${dayLabel(l.startsAt)} ${WEEKDAYS[weekday(l.startsAt)]} ${span(l.startsAt, l.endsAt)}`, local: localTime(l), teachers: l.teachers.join("、"), students: l.students?.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、"), place: where(l), info: l.info,
         meeting: familyOf(l.kind as Kind) === "meeting", future: !l.cancelled && l.startsAt > t, can: !l.cancelled && l.endsAt > t && !open && !["team", "duo"].includes(l.kind),
-        canBack: open, asked: !last ? "" : open ? (last.kind === "move" ? "换时间的申请教务正在看" : "请假教务正在处理") : `${last.status === "done" ? "教务已处理" : "没能改"}${last.reply ? `：${last.reply}` : ""}` },
+        canBack: open, asked: !last ? "" : open ? (last.kind === "move" ? "换时间的申请教务正在看" : "请假教务正在处理") : `${last.status === "done" ? "教务已处理" : last.kind === "move" ? "没能改" : "请假没同意"}${last.reply ? `：${last.reply}` : ""}` },
     });
   },
   shut() { this.setData({ cur: null, kind: "" }); },

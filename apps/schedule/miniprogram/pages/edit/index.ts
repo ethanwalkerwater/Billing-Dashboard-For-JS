@@ -82,8 +82,8 @@ Page({
   async write(changes: Change[], done: string) {
     this.setData({ busy: true });
     try {
-      const r = await call<{ logs: string[] }>("POST", "/changes", { changes, via: "manual", requestId: requestId(), allowWarn: true });
-      tap("medium"); app().hand = { done, logs: r.logs }; wx.navigateBack();
+      const r = await call<{ logs: string[]; closed?: string[] }>("POST", "/changes", { changes, via: "manual", requestId: requestId(), allowWarn: true });
+      tap("medium"); app().hand = { done: r.closed?.length ? `${done}，对应的申请也办结了` : done, logs: r.logs, undo: { requests: r.closed ?? [] } }; wx.navigateBack();
     } catch (e: any) { this.say(e.message, true); if (e.stale) { await months<Entry>(this.f.startsAt - DAY, this.f.endsAt + DAY); this.draw(); } }
     this.setData({ busy: false });
   },
