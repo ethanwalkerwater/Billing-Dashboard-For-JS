@@ -209,7 +209,7 @@ Page({
     this.setData({ said: text, text: "", thinking: true, aiErr: "", ans: null, aiEnd: "" });
     this.setData({ aiEnd: "now" });
     try {
-      const r = await call<{ proposal: Proposal; applied: boolean; logs?: string[]; closed?: string[] }>("POST", "/ai", { text, before });
+      const r = await call<{ proposal: Proposal; applied: boolean; logs?: string[]; closed?: string[] }>("POST", "/ai", { text, before, done: !!old?.groups.some((g: any) => g.done) });
       this.proposal = r.proposal; const p = r.proposal, name = (id: string) => this.name(id);
       const groups = p.groups.map((g, i) => ({ i, title: g.title, pick: g.options.length && !g.hold ? 0 : -1, done: r.applied, options: g.options.map((o, k) => ({ k, title: o.title, detail: o.detail, warn: o.warnings[0] ? `${conflictText(o.warnings[0], name)}${o.warnings.length > 1 ? `，还有 ${o.warnings.length - 1} 处` : ""}` : "" })) }));
       const rows = p.who ? p.who.list.map((x) => ({ a: x.id, b: x.note || x.subjects.slice(0, 3).join("、"), t: x.id, from: p.who!.from, to: p.who!.to })) : p.free ? p.free.days.map((d) => ({ a: `${dayLabel(d.day)} ${WEEKDAYS[weekday(d.day)]}`, b: d.spans.length ? d.spans.map(([x, y]) => span(x, y)).join("，") : "排满了" })) : [];

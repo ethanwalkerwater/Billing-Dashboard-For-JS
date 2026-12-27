@@ -448,12 +448,12 @@ export function createApi(deps: Deps) {
       const text = str(body.text, 300);
       if (!text) fail(400, "请说一句要做什么");
       const drafts = async (a: number, b: number) => (await Promise.all(monthsIn(a, b).map(plansOf))).flat().flatMap(planEntries).filter((e) => e.startsAt < b && e.endsAt > a);
-      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, drafts, llm: deps.llm }, (Array.isArray(body.before) ? body.before : [body.before]).map((x) => str(x, 300)).filter(Boolean).slice(-4));
+      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, drafts, llm: deps.llm }, (Array.isArray(body.before) ? body.before : [body.before]).map((x) => str(x, 300)).filter(Boolean).slice(-4), body.done === true);
       // 那个月的课已经发布过，就没有草稿可放，直接进课表
       if (proposal.plan && (await plansOf(proposal.plan.month)).some((p) => proposal.plan!.students.includes(p.studentId) && p.status === "published")) delete proposal.plan;
       // 自动执行只放行最稳的：一组、一个方案、没有任何提醒
       const only = proposal.groups.length === 1 && proposal.groups[0].options.length === 1 ? proposal.groups[0].options[0] : null;
-      if (me.core.settings.aiAuto && me.core.settings.phase >= 3 && !proposal.plan && only && !only.warnings.length && !proposal.ask && !proposal.next && !proposal.inPlan && !proposal.careful && only.changes.every((c) => c.op !== "remove")) {
+      if (me.core.settings.aiAuto && me.core.settings.phase >= 3 && !proposal.plan && only && !proposal.groups[0].hold && !only.warnings.length && !proposal.ask && !proposal.next && !proposal.inPlan && !proposal.careful && only.changes.every((c) => c.op !== "remove")) {
         const done = await settle(only.changes, true, () => apply(deps, me.account.name, only.changes, { requestId: `ai-direct-${newId()}`, via: "ai" }));
         return ok({ proposal, applied: true, logs: done.logs, closed: done.closed });
       }

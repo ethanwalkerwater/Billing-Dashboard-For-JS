@@ -1,6 +1,6 @@
 import { matches } from "../src/domain/pinyin";
 import { feeHint } from "../src/domain/agenda";
-import { redoChanges, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -9,7 +9,7 @@ import { clashSpots, conflictMap, findConflicts } from "../src/domain/conflict";
 import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, spreadPlan, stillAsked } from "../src/domain/plan";
 import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
-import { DAY, HOUR, at, clock, dateKey, weekday } from "../src/domain/time";
+import { DAY, HOUR, at, clock, dateKey, dayStart, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
 import type { Change, Entry, EntryInput, Kind, Person, Plan, PlanItem } from "../src/domain/types";
 
@@ -401,4 +401,21 @@ test("改重复：存完的日子和日历上勾的一样，点开的这节没�
   for (const want of [["2026-12-25"], ["2026-12-24", "2026-12-25", "2026-12-31"], ["2026-12-31"], ["2026-12-25", "2027-01-01"], ["2026-12-24"]]) assert.deepEqual(left(want), want);
   const r = { ...repeatFrom(d("2026-12-24"), "week"), end: "count" as const, count: 3, skip: [d("2026-12-31")] };
   assert.deepEqual(keptDates(r, d("2026-12-24")).map(dateKey), ["2026-12-24", "2027-01-07", "2027-01-14"]);
+});
+
+test("再点开重复课：认得出每天、每周几天、隔周；存完就是日历上勾的那几天", () => {
+  const people: Person[] = [{ id: "s1", role: "student", name: "林知夏", active: true }, { id: "陈老师", role: "teacher", name: "陈老师", active: true }];
+  const on = (key: string, id = key): Entry => ({ ...buildEntry({ ...blankForm("one", at(key, "20:00")), title: "雅思写作", teachers: ["陈老师"], students: ["s1"] }, undefined, people), id, rev: 1 }) as Entry;
+  const rule = (...keys: string[]) => { const l = keys.map((k) => on(k)), r = seriesOf(l[0], l).rule; return `${repeatText(r, dayStart(l[0].startsAt))}|${keptDates(r, dayStart(l[0].startsAt)).map(dateKey).join()}` === `${repeatText(r, dayStart(l[0].startsAt))}|${keys.join()}` ? repeatText(r, dayStart(l[0].startsAt)) : "日子对不上"; };
+  assert.equal(rule("2026-12-23"), "不重复");
+  assert.equal(rule("2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29", "2026-12-30"), "每天");
+  assert.equal(rule("2026-12-22", "2026-12-24", "2026-12-29", "2026-12-31"), "每周二、四");
+  assert.equal(rule("2026-12-02", "2026-12-16", "2026-12-30"), "每 2 周的周三");
+  assert.equal(rule("2026-12-15", "2027-01-15", "2027-02-15"), "每月15号");
+  // 每天 → 每周二、四：没勾的都删掉，一节不多一节不少
+  const all = ["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29"].map((k) => on(k)), want = ["2026-12-24", "2026-12-29", "2026-12-31"], r = redoChanges(formOf(all[0]), all[0], [all[0]], seriesOf(all[0], all).list, want.map((k) => at(k, "00:00")), people);
+  const left = new Map(all.map((e) => [e.id, dateKey(e.startsAt)])); let n = 0;
+  for (const c of r.changes) if (c.op === "remove") left.delete(c.id); else left.set(c.op === "update" ? c.id : `new${n++}`, dateKey(c.entry.startsAt));
+  assert.deepEqual([...left.values()].sort(), want);
+  assert.equal(draftsLike(all[0], [on("2027-01-06"), on("2027-01-13")]), "1 月草稿里 2 次");
 });

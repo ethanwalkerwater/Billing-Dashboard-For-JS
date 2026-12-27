@@ -8,7 +8,7 @@ import { patternsOf } from "../domain/plan";
 import { RULES, blankForm, buildEntry, changesOf, formOf, gapFor, lastPrice, leaveWays, sessionOf, unusual, withCalendar } from "../domain/staff";
 import { freeTeachers, propose } from "../domain/solver";
 import type { Ask } from "../domain/solver";
-import { familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
+import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
 import type { Change, Entry, Person } from "../domain/types";
 
 export interface ProposalOption { title: string; detail: string; changes: Change[]; warnings: Conflict[] }
@@ -40,7 +40,7 @@ export interface Proposal {
 
 interface Ctx { people: Person[]; now: number; load: (from: number, to: number) => Promise<Entry[]>; /** 还没发布的草稿，排课时也要躲开 */ drafts?: (from: number, to: number) => Promise<Entry[]>; llm?: (prompt: string) => Promise<string> }
 
-const DO = /排|补|(?:^|[^参])加|取消|改|挪|调|推迟|提前|请假|来不了|代课|约/;
+const DO = /排|补|(?:^|[^参])加|取消|改|挪|调|推迟|提前|请假|来不了|不来|不在|不上课|出差|没空|代课|约/;
 /** 「…取消，给某某再排一节」：第二件事从哪个半句开始 */
 function second(text: string, people: Person[]): number {
   const who = (t: string) => [...mask(t, people).names.values()].map((p) => p.id);
@@ -86,22 +86,31 @@ function follow(was: Intent, text: string, people: Person[], now: number, subjec
 }
 
 /** 一句话 → 可核对的改动清单。只提议，从不直接改课表。before 是前面说过的几句 */
-export async function assist(text: string, ctx: Ctx, before: string[] = []): Promise<Proposal> {
+export async function assist(text: string, ctx: Ctx, before: string[] = [], done = false): Promise<Proposal> {
   const { now, people } = ctx;
   // 「不要取消」「算了」：照动词做就全反了
   const but = strip(mask(tidy(text), people).masked);
+  const only = tidy(text);
+  if (!before.length && /(?:别|不要|不)(?:再)?(?:给[^，,。；;]{1,14}?)?安?排/.test(only) && /[号日周期天月]/.test(only) && !DO.test(only.replace(/(?:别|不要|不)(?:再)?(?:给[^，,。；;]{1,14}?)?安?排课?/g, "").replace(/避开/g, ""))) return { groups: [], by: "rules", heard: "", ask: "要把那段时间空出来，请在课表上新建「占用」，选好人和时间，之后排课都会避开。" };
   if (but.not.length && !DO.test(but.text) && !/谁|哪|有空|空闲|几节|吗/.test(but.text) && !before.length) return { groups: [], by: "rules", heard: "", ask: "好，什么都不改。" };
   if (REFUSE.test(but.text) && !but.not.length) {
     const parts = text.split(/[，,。；;]/), rest = parts.filter((x) => !REFUSE.test(x)).join("，");
     if (!DO.test(rest)) return { groups: [], by: "rules", heard: "", ask: "好，什么都不改。" };
     text = `${parts.filter((x) => REFUSE.test(x)).join("，").replace(REFUSE, "")}，${rest}`;
   }
+  if (/教室/.test(text)) return { groups: [], by: "rules", heard: "", ask: "课表里只记到校区，没有记教室，查不了哪间空着。" };
   if (/对调|互换/.test(text)) return { groups: [], by: "rules", heard: "", ask: "两节课对调要分两步：先把其中一节挪到空的时间，再挪另一节，最后挪回来。在课表上拖更快，也能随时撤回。" };
   const cut = second(text, people);
   if (cut > 0) {
     // 「再给他补一节」的他，说的是前半句那位
     const him = [...mask(text.slice(0, cut), people).names.values()][0]?.name, later = text.slice(cut).replace(/[，,。；;\s]+$/, "").replace(/^(?:然后|接着|另外|再|还有|顺便)/, "").replace(/[他她]|ta/i, (x) => him ?? x), r = await assist(text.slice(0, cut).replace(/[，,。；;\s]+$/, ""), ctx, before);
     return { ...r, next: later, ...(r.choices ? { choices: r.choices.map((c) => ({ ...c, say: `${c.say}，${later}` })) } : {}) };
+  }
+  // 「两个人各排一节」：是两件事，不是并成一节班课
+  const pair = /[分各]别|各|每人/.test(text) && /排|加|补/.test(text) ? /( S\d+ )(?:\s*[、和跟与,，]?\s*)( S\d+ )/.exec(mask(tidy(text), people).masked) : null;
+  if (pair) {
+    const { names, masked } = mask(tidy(text), people), back = (t: string) => t.replace(/两人|分别|每人|各/g, "").replace(/ ([ST]\d+) /g, (_, k: string) => gap(names.get(k)!.name)).trim();
+    return { ...(await assist(back(masked.replace(pair[0], pair[1])), ctx, before)), next: back(masked.replace(pair[0], pair[2])) };
   }
   const recent = await ctx.load(now - 45 * DAY, now + 45 * DAY);
   const subjects = [...new Set(recent.filter((e) => familyOf(e.kind) === "lesson").flatMap((e) => e.seats.flatMap((s) => s.types)))];
@@ -132,7 +141,12 @@ export async function assist(text: string, ctx: Ctx, before: string[] = []): Pro
     }
   }
   const base = { groups: [], by };
-  switch (intent.type) {
+  // 刚写进课表又说「换成周日」：不能再排一节，先退回去
+  if (done && before.length && !alone.students.length && !alone.teachers.length && ["arrange", "move", "meet", "join"].includes(intent.type)) return { ...base, heard: "", ask: "刚才的已经写进课表了，要换就先撤回。", choices: [{ label: "撤回刚才的", say: "撤回刚才的" }] };
+  const p = await propose1();
+  // 有词没用上：照样给方案，但不替人选，写明是哪个词
+  return intent.extra && by === "rules" && p.groups.length && !["meet", "arrange"].includes(intent.type) ? { ...p, heard: `${p.heard}\n「${intent.extra}」没用上，请核对后自己选`, groups: p.groups.map((g) => ({ ...g, hold: true })) } : p;
+  async function propose1(): Promise<Proposal> { switch (intent.type) {
     case "arrange": return { ...(await arrange(intent, ctx, recent, name, (x) => (text.toLowerCase().includes(intent.said.toLowerCase()) && (alone.students.length || !before.length) ? text.replace(new RegExp(intent.said.replace(/[-+.]/g, "\\$&"), "i"), x) : `换成${x}`))), by };
     case "meet": return { ...(await meet(intent, ctx, name, /全体|所有老师|大家|例会/.test(text))), by };
     case "join": return { ...(await join(intent, ctx, name)), by };
@@ -141,7 +155,7 @@ export async function assist(text: string, ctx: Ctx, before: string[] = []): Pro
     case "list": return { ...(await list(intent, ctx, name)), by };
     case "sub": case "leave": return { ...(await leave(intent, ctx, name)), by };
     case "move": return { ...(await move(intent, ctx, name, text)), by };
-    case "cancel": return { ...(await cancel(intent, ctx, name, /病|发烧|不舒服/.test(text))), by };
+    case "cancel": return { ...(await cancel(intent, ctx, name, /病|发烧|不舒服/.test(text), text)), by };
     case "who": return { ...(await whoIsFree(intent, ctx)), by };
     case "free": return { ...(await free(intent, ctx, name)), by };
     case "plan": {
@@ -153,7 +167,7 @@ export async function assist(text: string, ctx: Ctx, before: string[] = []): Pro
       if (/撞课|冲突/.test(text)) return { ...base, heard: "", ask: "课表顶上的「撞课」会写着有几处，点一下逐处跳过去看。" };
       if (intent.teachers.length && /排|安排|加|约/.test(text)) return { ...base, heard: "", ask: `${gap(intent.teachers.map(name).join("、"))}的课排给哪位学生？例如「给某某排${name(intent.teachers[0])}的课」。` };
       return { ...base, heard: "", ...unsure(intent, name) };
-  }
+  } }
 }
 
 /** 「别排 T1」换回真名再给人看 */
@@ -170,7 +184,7 @@ function unsure(i: Intent, name: (id: string) => string): Pick<Proposal, "ask" |
 /** 说了一个名单里没有的名字：直说没找到，不要答「没听懂」 */
 function strangerIn(text: string, people: Person[]): string {
   const t = text.replace(/\s/g, ""), m = /(?:给|帮|把|取消|挪)([\u4e00-\u9fa5]{2,3}?)(?=老师|同学|明天|后天|今天|下|这|周|每|排|安排|加|的|请假|[\d０-９]|$)/.exec(t) ?? /^([\u4e00-\u9fa5]{2,3}?)(?:老师|同学)?(?=(?:今天|明天|后天|下|这|周|星期|\d).*(?:请假|来不了|不在|的课)|请假|来不了)/.exec(t);
-  return m && !/老师|学生|同学|大家|所有|全部|全体|每|剩|其余|其他|不要|不用|除了|起草|生成|帮我|看看|查看|安排|他|她|我|这|那|一节|课|明天|今天|后天|^[一二两三四五六七八九十半]+(?:天|周|个|小|点|刻|分)/.test(m[1]) && !people.some((p) => p.name.includes(m[1])) ? m[1] : "";
+  return m && !/^(?:周|星期|礼拜)[一二三四五六日天末]|老师|学生|同学|大家|所有|全部|全体|每|剩|其余|其他|不要|不用|除了|起草|生成|帮我|看看|查看|安排|他|她|我|这|那|一节|课|明天|今天|后天|^[一二两三四五六七八九十半]+(?:天|周|个|小|点|刻|分)/.test(m[1]) && !people.some((p) => p.name.includes(m[1])) ? m[1] : "";
 }
 /** 英文名和后面的汉字之间空一格 */
 const gap = (s: string) => (/\w$/.test(s) ? `${s} ` : s);
@@ -190,9 +204,11 @@ const skipText = (i: Intent, name: (id: string) => string) => (i.skip.length ? `
 /** 「的数学课」「的课」 */
 const classOf = (i: Intent) => `的${i.subject || (i.maybe.length ? i.said : "")}课`;
 /** 说了科目就只动那一科：「周一的数学」不带上当天的晚托 */
-const about = (i: Intent, e: Entry) => { const want = i.subject ? [i.subject] : i.maybe; return !want.length || want.some((x) => e.title.includes(x) || e.seats.some((s) => s.types.includes(x))); };
+const about = (i: Intent, e: Entry) => { const want = i.subject ? [i.subject] : i.maybe; return (!i.kinds.length || i.kinds.includes(e.kind)) && (!want.length || want.some((x) => e.title.includes(x) || e.seats.some((s) => s.types.includes(x)))); };
+/** 「最后一节」「第一节」 */
+const nthOf = (i: Intent, l: Entry[]) => (i.nth && l.length ? [i.nth === "last" ? l.at(-1)! : l[0]] : l);
 /** 说的是不是这一节：点了哪几天、周几、几点 */
-const said = (i: Intent, e: Entry, starts = false) => (!i.days.length || i.days.includes(dayStart(e.startsAt))) && (!i.weekdays.length || i.weekdays.includes(weekday(e.startsAt)))
+const said = (i: Intent, e: Entry, starts = false) => !i.off.some(([a, b]) => e.startsAt >= a && e.startsAt < b) && (!i.days.length || i.days.includes(dayStart(e.startsAt))) && (!i.weekdays.length || i.weekdays.includes(weekday(e.startsAt)))
   && (!i.only.length || i.only.some(([a, b]) => minuteOfDay(e.startsAt) < b && (starts && b - a > 1 ? minuteOfDay(e.startsAt) >= a : minuteOfDay(e.startsAt) + (e.endsAt - e.startsAt) / MINUTE > a)));
 const daysOf = (i: Intent, from: number, to: number) => (i.days.length ? i.days.map(dayLabel).join("、") : `${dayLabel(from)}${to - from > DAY ? `到${dayLabel(to - 1)}` : ""}${i.weekdays.length ? `的${days(i.weekdays)}` : ""}`);
 /** 「18:00 之后」「下午」：取消、改期时把时段也复述出来 */
@@ -244,7 +260,7 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   const weeks = Math.max(1, Math.ceil((to - from) / (7 * DAY))), perWeek = single ? 1 : i.perWeek ?? (i.times ? Math.min(7, Math.ceil(i.times / weeks)) : null) ?? Math.max(1, past.filter((p) => p.types.includes(subject)).length);
   const drafts = (await ctx.drafts?.(from - DAY, to + DAY)) ?? [], entries = [...(await ctx.load(from - DAY, to + DAY)), ...drafts];
   const waiting = drafts.filter((e) => e.startsAt >= from && e.startsAt < to && studentsOf(e).includes(student)).length;
-  const base: Ask = { students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: i.place || (last?.place ?? "文定"), minutes, perWeek, from, to, weekdays: single ? [] : i.days.length ? [...new Set(i.days.map(weekday))] : i.weekdays, window };
+  const base: Ask = { students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: i.place || (last?.place ?? "文定"), minutes, perWeek, from, to, off: i.off, weekdays: single ? [] : i.days.length ? [...new Set(i.days.map(weekday))] : i.weekdays, window };
   let options = propose(base, entries, ctx.now), near = "";
   // 按说的排不开：先换一位教这科的老师，再放宽当天的时间，给最接近的
   if (!options.length && !i.teachers.length) { options = propose({ ...base, teachers: [...load].sort((a, b) => b[1] - a[1]).map(([t]) => t).filter((t) => !teachers.includes(t) && !i.skip.includes(t) && ctx.people.some((p) => p.id === t && p.active)) }, entries, ctx.now); near = "换一位老师排得开"; }
@@ -253,12 +269,12 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   if (i.times) options = options.map((o) => ({ ...o, slots: o.slots.slice(0, i.times!), missed: [] }));
   // 说了周几：哪几天没排上要点名，不能只说「有几次」
   const wanted: number[] = [];
-  if (!single && !i.times && i.weekdays.length && perWeek === i.weekdays.length) for (let d = dayStart(from); d < to; d += DAY) if (i.weekdays.includes(weekday(d))) wanted.push(d);
+  if (!single && !i.times && i.weekdays.length && perWeek === i.weekdays.length) for (let d = dayStart(from); d < to; d += DAY) if (i.weekdays.includes(weekday(d)) && !i.off.some(([a, b]) => d >= a && d < b)) wanted.push(d);
   // 已经固定在上的先说出来，免得加完才发现一周三节
   const had = new Map<string, number>();
   if (!single) for (const e of [...entries].sort((x, y) => weekday(x.startsAt) - weekday(y.startsAt) || minuteOfDay(x.startsAt) - minuteOfDay(y.startsAt))) if (e.startsAt >= from && e.startsAt < to && familyOf(e.kind) === "lesson" && !isCancelled(e) && studentsOf(e).includes(student)) { const k = `${WEEKDAYS[weekday(e.startsAt)]} ${clock(e.startsAt)} ${e.title}`; had.set(k, (had.get(k) ?? 0) + 1); }
   const has = [...had].filter(([, n]) => n > 1).map(([k]) => k).slice(0, 4);
-  const heard = `给${gap(i.students.map(name).join("、"))}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，${i.times || to - from <= 7 * DAY ? `一共 ${i.times ?? perWeek} 节` : `每周 ${perWeek} 次`}`}，每次 ${minutes / 60} 小时${i.place ? `，${i.place === "网课" ? "线上" : i.place}` : ""}${i.days.length ? `，只排${i.days.map(dayLabel).join("、")}` : i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}${i.skip.length ? `，不排${i.skip.map(name).join("、")}` : ""}${has.length ? `\n这段时间已经固定在上：\n${has.join("\n")}` : ""}${waiting ? `\n草稿里已有 ${waiting} 节` : ""}`;
+  const heard = `给${gap(i.students.map(name).join("、"))}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，${i.times || to - from <= 7 * DAY ? `一共 ${i.times ?? perWeek} 节` : `每周 ${perWeek} 次`}`}，每次 ${minutes / 60} 小时${i.place ? `，${i.place === "网课" ? "线上" : i.place}` : ""}${i.days.length ? `，只排${i.days.map(dayLabel).join("、")}` : i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}${i.skip.length ? `，不排${i.skip.map(name).join("、")}` : ""}${i.off.length ? `，避开${i.off.map(([a, b]) => `${dayLabel(a)}${b - a > DAY ? `到${dayLabel(b - DAY)}` : ""}`).join("、")}` : ""}${has.length ? `\n已经固定在上：${has.join("、")}` : ""}${waiting ? `\n草稿里已有 ${waiting} 节` : ""}`;
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
   const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
   return {
@@ -324,7 +340,7 @@ async function move(i: Intent, ctx: Ctx, name: (id: string) => string, text: str
   const found = entries.filter((e) => (!meets || familyOf(e.kind) === "meeting") && e.startsAt >= Math.max(from, ctx.now) && e.startsAt < to && said(i, e) && !isCancelled(e) && familyOf(e.kind) !== "block"
     && theirs(i, e) && about(i, e));
   // 「课改到周四」只动课：全体例会、整晚的晚托不跟着一个人走
-  const classes = !/会|晚托|值班/.test(text) ? found.filter((e) => familyOf(e.kind) === "lesson" && e.kind !== "evening") : [], hit = classes.length ? classes : found, rest0 = i.from ? found.length - hit.length : 0;
+  const classes = !/会|晚托|值班/.test(text) ? found.filter((e) => familyOf(e.kind) === "lesson" && e.kind !== "evening") : [], hit = nthOf(i, classes.length ? classes : found), rest0 = i.from && !i.nth && classes.length ? found.length - classes.length : 0;
   const who = [...i.students, ...i.teachers].map(name).join("、");
   if (!hit.length) { const { line, ...goto } = await inDrafts(i, ctx, from, to); return { heard: "", groups: [], ...goto, ask: line ? `${gap(who)}${daysOf(i, from, to)}的课还没进课表。${line}。` : `${daysOf(i, from, to)}没有找到${gap(who)}${meets ? "还没开的会" : `还没上${classOf(i)}`}。` }; }
   const list = i.from ? hit.slice(0, 20) : hit.slice(0, 1);
@@ -434,8 +450,8 @@ async function join(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<
 
 /** 只是问一句有哪些课 */
 async function list(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<Part> {
-  const from = Math.max(i.from ?? dayStart(ctx.now), dayStart(ctx.now)), to = i.to ?? dayStart(ctx.now) + 7 * DAY, role = i.students.length ? "student" as const : "teacher" as const, who = [...i.students, ...i.teachers].map(name).join("、");
-  const mine = (e: Entry) => said(i, e) && e.startsAt >= from && e.startsAt < to && !isCancelled(e) && familyOf(e.kind) !== "block" && theirs(i, e) && about(i, e);
+  const all = !i.students.length && !i.teachers.length, from = Math.max(i.from ?? dayStart(ctx.now), all ? ctx.now : dayStart(ctx.now)), to = i.to ?? dayStart(ctx.now) + 7 * DAY, role = i.students.length ? "student" as const : "teacher" as const, who = [...i.students, ...i.teachers].map(name).join("、");
+  const mine = (e: Entry) => said(i, e) && e.startsAt >= from && e.startsAt < to && !isCancelled(e) && familyOf(e.kind) !== "block" && (all || theirs(i, e)) && about(i, e);
   const hit = (await ctx.load(from, to)).filter(mine).sort((a, b) => a.startsAt - b.startsAt), soft = ((await ctx.drafts?.(from, to)) ?? []).filter(mine).sort((a, b) => a.startsAt - b.startsAt);
   if (!hit.length && !soft.length) return { heard: "", groups: [], ask: `${gap(who)}${daysOf(i, from, to)}没有课。` };
   const lines = [...hit.map((e) => lineOf(e, name, role)), ...soft.map((e) => `${lineOf(e, name, role)}（草稿）`)];
@@ -453,19 +469,25 @@ async function rehome(i: Intent, ctx: Ctx, name: (id: string) => string): Promis
 
 /** 放假停课：一天一条，取消当天所有课，会议和占用不动 */
 async function closed(i: Intent, ctx: Ctx): Promise<Part> {
-  const from = Math.max(i.from!, ctx.now), to = i.to!, live = (e: Entry) => e.startsAt >= from && e.startsAt < to && said(i, e, true) && !isCancelled(e) && familyOf(e.kind) === "lesson", hit = (await ctx.load(from, to)).filter(live).sort((a, b) => a.startsAt - b.startsAt), soft = ((await ctx.drafts?.(from, to)) ?? []).filter(live).length;
+  // 点名不动的人留着，同一节里别人的照取消
+  const keep = (s: Entry["seats"][number]) => !!s.cancel || i.skip.some((x) => s.students.includes(x) || s.teachers.includes(x) || s.types.includes(x));
+  const from = Math.max(i.from!, ctx.now), to = i.to!, live = (e: Entry) => !e.seats.every(keep) && e.startsAt >= from && e.startsAt < to && said(i, e, true) && !isCancelled(e) && familyOf(e.kind) === "lesson" && about(i, e), hit = (await ctx.load(from, to)).filter(live).sort((a, b) => a.startsAt - b.startsAt), soft = ((await ctx.drafts?.(from, to)) ?? []).filter(live).length;
   const by = new Map<number, Entry[]>(); for (const e of hit) by.set(dayStart(e.startsAt), [...(by.get(dayStart(e.startsAt)) ?? []), e]);
   const line = soft ? `下月草稿里还有 ${soft} 节，要在「下月排课」里拿掉。` : "";
   if (!hit.length) return { heard: "", groups: [], ask: `${daysOf(i, from, to)}${partOf(i)}课表里没有课。${line}` };
-  return { heard: `${daysOf(i, from, to)}${partOf(i)}${i.only.length ? "" : "停课，"}取消 ${hit.length} 节，会议和占用不动${line ? `\n${line}` : ""}`, careful: true, groups: [...by].slice(0, 14).map(([d, l]) => ({ title: `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`, options: [{ title: `取消这 ${l.length} 节，不收费`, detail: l.slice(0, 6).map((e) => `${clock(e.startsAt)} ${e.title}，${teachersOf(e).join("、")}`).join("\n") + (l.length > 6 ? `\n还有 ${l.length - 6} 节` : ""), changes: l.map((e) => ({ op: "update" as const, id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: s.cancel || "提前取消-0%" })) } })), warnings: [] }] })) };
+  return { heard: `${daysOf(i, from, to)}${partOf(i)}${i.only.length || i.kinds.length || i.skip.length ? "" : "停课，"}取消 ${hit.length} 节${i.kinds.map((k) => KINDS[k].label).join("、")}，会议和占用不动${i.skip.length ? `，${i.skip.map((x) => ctx.people.find((p) => p.id === x)?.name ?? x).join("、")} 的也不动` : ""}${line ? `\n${line}` : ""}`, careful: true, groups: [...by].slice(0, 14).map(([d, l]) => ({ title: `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`, options: [{ title: `取消这 ${l.length} 节，不收费`, detail: l.slice(0, 6).map((e) => `${clock(e.startsAt)} ${e.title}，${teachersOf(e).join("、")}`).join("\n") + (l.length > 6 ? `\n还有 ${l.length - 6} 节` : ""), changes: l.map((e) => ({ op: "update" as const, id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => (keep(s) ? s : { ...s, cancel: "提前取消-0%" as const })) } })), warnings: [] }] })) };
 }
 
 /** 取消一段时间里某个人的课。学生只取消自己的席位，同班别人照上 */
-async function cancel(i: Intent, ctx: Ctx, name: (id: string) => string, sick: boolean): Promise<Part> {
+async function cancel(i: Intent, ctx: Ctx, name: (id: string) => string, sick: boolean, text: string): Promise<Part> {
   const who = [...i.students, ...i.teachers];
-  const from = Math.max(i.from ?? dayStart(ctx.now), ctx.now), to = i.to ?? dayStart(ctx.now) + (i.weekdays.length ? 28 : 1) * DAY;
+  // 没说哪天：「都取消」是接下来四周，不然就是最近有课的那天
+  const all = i.from === null && !i.nth && /都|全|所有/.test(text), from = Math.max(i.from ?? dayStart(ctx.now), ctx.now);
+  let to = i.to ?? dayStart(ctx.now) + (i.weekdays.length || all ? 28 : 14) * DAY;
   const mine = (e: Entry, s: Entry["seats"][number]) => !s.cancel && (i.students.length ? i.students.some((x) => s.students.includes(x)) && (!i.teachers.length || i.teachers.some((t) => s.teachers.includes(t))) : i.teachers.some((t) => s.teachers.includes(t))) && familyOf(e.kind) === "lesson";
-  const hit = (await ctx.load(from - DAY, to)).filter((e) => e.startsAt >= from && e.startsAt < to && said(i, e, true) && !dodge(i, e) && e.seats.some((s) => mine(e, s)) && about(i, e));
+  let hit = (await ctx.load(from - DAY, to)).filter((e) => e.startsAt >= from && e.startsAt < to && said(i, e, true) && !dodge(i, e) && e.seats.some((s) => mine(e, s)) && about(i, e));
+  hit = nthOf(i, hit.sort((a, b) => a.startsAt - b.startsAt));
+  if (i.from === null && !all && !i.weekdays.length) { to = hit.length ? dayStart(hit[0].startsAt) + DAY : dayStart(ctx.now) + DAY; hit = hit.filter((e) => e.startsAt < to); }
   const heard = `取消${gap(who.map(name).join("、"))}${/\w$/.test(who.map(name).join("")) ? "" : " "}${daysOf(i, from, to)}${partOf(i)}${classOf(i)}，共 ${hit.length} 节${skipText(i, name)}`;
   const groups = hit.slice(0, 20).map((e) => {
     const tier = i.students.length ? cancellationTier({ startMs: e.startsAt }, ctx.now, sick ? "sick" : "personal").tier : "提前取消-0%";
@@ -475,7 +497,7 @@ async function cancel(i: Intent, ctx: Ctx, name: (id: string) => string, sick: b
     return { title: `${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)} ${e.title}`, options: opts.map((t) => ({ title: `取消，${text(t)}`, detail: "", changes: make(t), warnings: [] })) };
   });
   // 「取消甲周六的课，让乙休息」：乙不上甲的课，两边对不上，不能说「没有课」
-  if (!hit.length && i.students.length && i.teachers.length) { const r = await cancel({ ...i, teachers: [] }, ctx, name, sick); if (r.groups.length) return { ...r, heard: `${r.heard}\n${gap(i.teachers.map(name).join("、"))}不上这几节，只按学生算` }; }
+  if (!hit.length && i.students.length && i.teachers.length) { const r = await cancel({ ...i, teachers: [] }, ctx, name, sick, text); if (r.groups.length) return { ...r, heard: `${r.heard}\n${gap(i.teachers.map(name).join("、"))}不上这几节，只按学生算` }; }
   const { line, ...goto } = await inDrafts(i, ctx, from, to);
   return hit.length ? { heard: `${heard}${line ? `\n${line}` : ""}`, groups, careful: true, ...goto } : { heard: "", groups, ...goto, ask: `${gap(who.map(name).join("、"))}${daysOf(i, from, to)}${line ? `正式课表里没有课。${line}。` : `没有要取消${classOf(i)}。`}` };
 }
@@ -493,7 +515,7 @@ async function whoIsFree(i: Intent, ctx: Ctx): Promise<Part> {
 async function free(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<Part> {
   const teacher = i.teachers[0];
   const from = i.from ?? dayStart(ctx.now), to = Math.min(i.to ?? from + 7 * DAY, from + 31 * DAY);
-  const entries = (await ctx.load(from - DAY, to)).filter((e) => teachersOf(e).includes(teacher) && !isCancelled(e));
+  const entries = (await ctx.load(from - DAY, to)).filter((e) => i.teachers.some((t) => teachersOf(e).includes(t)) && !isCancelled(e));
   const [a, b] = i.window ?? [540, 1260];
   const out: { day: number; spans: [number, number][] }[] = [];
   for (let d = dayStart(from); d < to; d += DAY) {
@@ -507,5 +529,5 @@ async function free(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<
     if (d + b * MINUTE - cur >= (i.minutes ?? 60) * MINUTE) spans.push([cur, d + b * MINUTE]);
     out.push({ day: d, spans });
   }
-  return { heard: `${name(teacher)} ${daysOf(i, from, to)}的空档`, groups: [], free: { teacher, days: out } };
+  return { heard: `${gap(i.teachers.map(name).join("、"))}${i.teachers.length > 1 ? "都有空的时间，" : ""}${daysOf(i, from, to)}${i.window ? { 540: "上午", 720: "下午", 1080: "晚上" }[i.window[0]] ?? "" : ""}${i.teachers.length > 1 ? "" : "的空档"}`, groups: [], free: { teacher, days: out } };
 }

@@ -3,7 +3,7 @@ import type { Conflict } from "../../../src/domain/conflict";
 import { itemsOf, planEntries } from "../../../src/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel, untilOf } from "../../../src/domain/repeat";
 import type { Every, Repeat } from "../../../src/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, switchKind, timeOf, redoChanges, twinsOf, uncovered } from "../../../src/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, switchKind, timeOf, redoChanges, seriesOf, draftsLike, twinsOf, uncovered } from "../../../src/domain/staff";
 import type { EntryForm } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, parseDate, span, toMinutes, weekday } from "../../../src/domain/time";
 import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "../../../src/domain/types";
@@ -39,7 +39,7 @@ Page({
   /** 以后月份没发布的草稿也算有课，不然会排重 */
   async softs(dates: number[]) {
     this.soft ??= {};
-    const month = monthKey(now()), need = this.entry && !this.data.redo ? [] : [...new Set(dates.map(monthKey))].filter((m) => m > month && !this.soft[m]).slice(0, 4);
+    const month = monthKey(now()), need = this.entry && !this.data.redo ? (draftable(this.entry.kind) ? [addMonths(month, 1)] : []) : [...new Set(dates.map(monthKey))].filter((m) => m > month && !this.soft[m]).slice(0, 4);
     await Promise.all(need.map(async (m) => { this.soft[m] = (await call<{ plans: Plan[] }>("GET", `/plans?month=${m}`)).plans.flatMap(planEntries).map((e) => ({ ...e, title: `${e.title}（草稿）` })); }));
   },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
@@ -48,8 +48,9 @@ Page({
   draw() {
     const f = this.f as EntryForm, all = this.people as Person[], pool = [...held<Entry>(), ...(Object.values(this.soft ?? {}).flat() as Entry[])], name = (id: string) => all.find((p) => p.id === id)?.name ?? id, rule = RULES[f.kind], fam = familyOf(f.kind), t = now();
     const full: EntryForm = priced(f, pool), day = dayStart(f.startsAt), a = minuteOfDay(f.startsAt), b = Math.round((f.endsAt - day) / MINUTE), whole = isAllDay(f), dates = this.dates() as number[], rep = this.rep as Repeat;
-    const missing = missingIn(f) || (!dates.length ? "重复里一天都没选" : ""), base = missing ? [] : changesOf(full, this.was, all), later = this.entry ? followersOf(this.entry, pool) : [];
-    const redo = this.data.redo as boolean, twins = this.entry && !redo ? twinsOf(this.entry, pool) : [], along = (this.along = redo ? later : [...(this.data.follow ? later : []), ...(this.data.both ? twins : [])]) as Entry[];
+    const missing = missingIn(f) || (!dates.length ? "重复里一天都没选" : ""), base = missing ? [] : changesOf(full, this.was, all), redo = this.data.redo as boolean, live = held<Entry>(), series = this.entry ? seriesOf(this.entry, live) : null, later = !this.entry ? [] : redo ? series!.list : followersOf(this.entry, live);
+    this.series = series;
+    const twins = this.entry && !redo ? twinsOf(this.entry, live) : [], along = (this.along = redo ? later : [...(this.data.follow ? later : []), ...(this.data.both ? twins : [])]) as Entry[];
     const re = redo && !missing ? redoChanges(full, this.entry, this.was, later, dates, all) : null, fresh = re?.add ?? [], cut = re?.cut ?? 0, away = this.entry ? day - dayStart(this.entry.startsAt) : 0;
     this.later = later; this.added = fresh.length; this.cutN = cut;
     const carry = (x: Entry) => { const by = later.includes(x) ? 0 : away; return followChange({ ...full, startsAt: full.startsAt - by, endsAt: full.endsAt - by }, this.entry, x, all); };
@@ -80,7 +81,7 @@ Page({
       later: redo ? 0 : later.length, laterText: later.length ? `${WEEKDAYS[weekday(this.entry.startsAt)]} ${span(this.entry.startsAt, this.entry.endsAt)}，到${dayLabel(later[later.length - 1].startsAt)}` : "",
     });
     this.drawRepeat(rep, day, hits);
-    if (this.entry) this.setData(redo ? { repSum: [fresh.length && `加 ${fresh.length} 次`, cut && `去掉 ${cut} 次`].filter(Boolean).join("，") || this.data.repSum } : { repText: later.length ? `${dayStart(later[0].startsAt) - day === 7 * DAY ? `每${WEEKDAYS[weekday(day)]}，` : ""}后面还有 ${later.length} 次` : "不重复", repSum: "" });
+    if (this.entry) this.setData(redo ? { repSum: [fresh.length && `加 ${fresh.length} 次`, cut && `去掉 ${cut} 次`].filter(Boolean).join("，") || this.data.repSum } : { repText: ((soft) => [series!.list.length ? `${repeatText(series!.rule, dayStart(this.entry.startsAt))}，后面还有 ${series!.list.length} 次` : soft ? "" : "不重复", soft].filter(Boolean).join("，"))(draftsLike(this.entry, Object.values(this.soft ?? {}).flat().map((x: any) => ({ ...x, title: x.title.replace("（草稿）", "") })))) , repSum: "" });
     if (this.data.naming) this.drawNames();
   },
   drawRepeat(rep: Repeat, day: number, hits: Map<number, Conflict[]>) {
@@ -147,9 +148,7 @@ Page({
   repeatOn() {
     tap();
     if (this.entry && !this.data.redo) {
-      const day = dayStart(this.f.startsAt), l = this.later as Entry[], r = repeatFrom(day, "week"), at = new Set(l.map((x) => dayStart(x.startsAt)));
-      this.rep = l.length ? { ...r, until: dayStart(l[l.length - 1].startsAt) } : { ...r, every: "none" };
-      if (l.length) this.rep.skip = datesOf(this.rep, day).filter((d) => d !== day && !at.has(d));
+      const day = dayStart(this.f.startsAt); this.rep = this.series.rule;
       this.rep0 = JSON.stringify(this.rep); this.setData({ redo: true, follow: false, both: false, sure: false, calMonth: monthKey(day) }); this.draw();
     }
     this.setData({ repeating: true });

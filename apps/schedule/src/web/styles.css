@@ -286,3 +286,9 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
 .opt-row { cursor: pointer; } .chip.ghost { scroll-margin: 130px 24px 90px 130px; }
 @media (min-width: 901px) and (max-width: 1239px) { .shell.with-ai { grid-template-columns: 60px minmax(0, 1fr) 352px; width: calc(100% + 352px); } .with-ai .side { left: 0; z-index: 20; } .with-ai .matrix .who, .with-ai .m-head > span { position: sticky; left: 80px; z-index: 6; background: var(--paper); box-shadow: -20px 0 0 var(--paper); } .with-ai .chip.ghost { scroll-margin-right: 372px; scroll-margin-left: 180px; } .with-ai .ai { position: fixed; inset: 10px 10px 10px auto; height: auto; z-index: 30; border: 0; border-radius: 20px; box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 18px 50px rgb(0 0 0 / .18); } }
 /* 手机上开着面板时提示放顶上，不压面板底部的按钮 */ @media (max-width: 600px) { body:has(.sheet) .toasts { inset: calc(10px + env(safe-area-inset-top)) auto auto 50%; } }
+/* 标题留够最长的宽度：翻周、切天周月时后面的按钮不动 */
+@media (min-width: 901px) { .board .bar h1 { min-width: 11.6em; font-variant-numeric: tabular-nums; } }
+/* 笔记本屏幕矮：行高收一点，多露出几位老师 */
+@media (min-width: 901px) and (max-height: 920px) { .matrix .chip.one-line { height: 23px; } .matrix .cell { gap: 2px; min-height: 30px; padding-block: 3px; } }
+/* 窄屏开着 AI：表格横着滚，工具栏留在看得见的那一截里 */
+@media (min-width: 901px) and (max-width: 1239px) { .with-ai .board .bar { left: 60px; width: calc(100vw - 412px); padding-right: 0; } .with-ai .board .bar :is(.picker.compact, .ai-btn, .quietly, .new) { display: none; } .with-ai .board .bar h1 { font-size: 18px; } }

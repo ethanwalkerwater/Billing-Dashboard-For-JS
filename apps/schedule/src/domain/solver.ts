@@ -21,6 +21,8 @@ export interface Ask {
   weekdays: number[];
   /** 当天可排的时间（分钟） */
   window: [number, number];
+  /** 要避开的日子 */
+  off?: [number, number][];
 }
 export interface Option { teacher: string; slots: EntryInput[]; /** 固定的那天排不进去的日子 */
   missed: number[]; warnings: Conflict[]; pattern: { weekday: number; start: number }[] }
@@ -35,7 +37,7 @@ const USUAL = new Set([600, 780, 900, 1080, 1020]);
 export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Option[] {
   const busy = entries.filter((e) => e.endsAt > ask.from - DAY && e.startsAt < ask.to + DAY);
   const days: number[] = [];
-  for (let d = dayStart(ask.from); d < ask.to; d += DAY) days.push(d);
+  for (let d = dayStart(ask.from); d < ask.to; d += DAY) if (!ask.off?.some(([a, b]) => d >= a && d < b)) days.push(d);
   const weeks = new Map<number, number[]>();
   for (const d of days) weeks.set(weekStart(d), [...(weeks.get(weekStart(d)) ?? []), d]);
   const make = (teacher: string, start: number): EntryInput => ({

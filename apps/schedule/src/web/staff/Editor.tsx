@@ -6,7 +6,7 @@ import type { Conflict } from "@/domain/conflict";
 import { itemsOf, planEntries } from "@/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel } from "@/domain/repeat";
 import type { Every, Repeat } from "@/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, redoChanges, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, redoChanges, seriesOf, draftsLike, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
 import type { EntryForm } from "@/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, weekday } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "@/domain/types";
@@ -52,7 +52,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const last = dates[dates.length - 1] ?? day;
   const near = useEntries(day - DAY, last + 2 * DAY), past = useEntries(day - 35 * DAY, day), ahead = useEntries(start, start + 90 * DAY);
   // 以后月份还有没发布的草稿：也算有课，不然会排重
-  const nextOf = (n: number) => { const m = addMonths(monthKey(now), n); return dates.some((d) => monthKey(d) === m) && (!entry || redo) ? `/plans?month=${m}` : null; };
+  const nextOf = (n: number) => { const m = addMonths(monthKey(now), n); return dates.some((d) => monthKey(d) === m) && (!entry || redo) || (n === 1 && entry && draftable(f.kind)) ? `/plans?month=${m}` : null; };
   const p1 = useGet<{ plans: PlanRow[] }>(nextOf(1)).data, p2 = useGet<{ plans: PlanRow[] }>(nextOf(2)).data, p3 = useGet<{ plans: PlanRow[] }>(nextOf(3)).data;
   const soft0 = useMemo(() => [p1, p2, p3].flatMap((x) => x?.plans ?? []).flatMap(planEntries).map((e) => ({ ...e, title: `${e.title}（草稿）` })), [p1, p2, p3]);
   const staff = useMemo(() => people.filter((p) => p.role === "teacher"), [people]);
@@ -62,7 +62,8 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 
   const mine = useMemo(() => new Set(was.map((e) => e.id)), [was]);
   const base = useMemo(() => (missing ? [] : changesOf(full, was, people)), [full, was, people, missing]);
-  const later = useMemo(() => (entry ? followersOf(entry, ahead.entries ?? []) : []), [entry, ahead.entries]);
+  const series = useMemo(() => (entry ? seriesOf(entry, ahead.entries ?? []) : null), [entry, ahead.entries]), inDraft = useMemo(() => (entry ? draftsLike(entry, [p1, p2, p3].flatMap((x) => x?.plans ?? []).flatMap(planEntries)) : ""), [entry, p1, p2, p3]);
+  const later = useMemo(() => (entry ? (redo ? series!.list : followersOf(entry, ahead.entries ?? [])) : []), [entry, redo, series, ahead.entries]);
   // 每周二、四一起建的课：改周四时也能把周二的带上。只搬几点、老师这些，不搬到别的星期几
   const twins = useMemo(() => (entry && !redo ? twinsOf(entry, ahead.entries ?? []) : []), [entry, redo, ahead.entries]);
   const along = useMemo(() => [...(follow ? later : []), ...(both ? twins : [])], [follow, both, later, twins]);
@@ -150,7 +151,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
         {f.kind !== "evening" && rule.teachers !== "maybe" && <Row label={rule.teacher}><PeoplePicker people={staff} value={f.teachers} onChange={setTeachers} multi={rule.teachers !== "one"} max={f.kind === "duo" ? 2 : undefined} label={rule.teacher} keep={rule.teachers !== "one"} placeholder="选老师" quick={f.kind === "team" ? { label: `全体老师，${staff.filter((t) => t.active).length} 位`, run: () => set({ teachers: staff.filter((t) => t.active).map((t) => t.id) }) } : undefined} /></Row>}
         {rule.picks && <Row label={rule.title!}><Combo label={rule.title!} value={f.title} placeholder={rule.hint} free={rule.picks === "subject" ? "加一个新科目" : "用这个名称"} onChange={(title) => set({ title })} groups={rule.picks === "subject" ? subjects : [{ name: "", items: NAMES[f.kind] ?? [] }]} /></Row>}
         <Row label={f.kind === "evening" || f.kind === "drill" ? "默认时间" : "时间"}><div className="when"><DatePick now={now} value={day} onChange={move} />{!whole && <span className="tt"><TimePick label="开始" value={a} onChange={shift} />–<TimePick label="结束" from={a} value={b} onChange={(m) => set({ endsAt: day + m * MINUTE })} /></span>}{b > a && !whole && !rule.allDay && <span className="quiet len">{lengthOf(b - a)}</span>}{rule.allDay && <label className="whole">整天<Switch label="整天" on={whole} onChange={(v) => set(v ? { startsAt: day, endsAt: day + 23.5 * HOUR } : { startsAt: day + 9 * HOUR, endsAt: day + 11 * HOUR })} /></label>}</div></Row>
-        {entry && !redo && f.kind !== "evening" && entry.startsAt > now && <Row label="重复"><button type="button" className="popup" onClick={() => { const until = later.length ? dayStart(later[later.length - 1].startsAt) : 0, r: Repeat = later.length ? { ...repeatFrom(day, "week"), until } : { ...repeatFrom(day, "week"), every: "none" }; const at = new Set(later.map((x) => dayStart(x.startsAt))); setRep(later.length ? { ...r, skip: datesOf(r, day).filter((d) => d !== day && !at.has(d)) } : r); setFollow(false); setBoth(false); setRedo(true); }}>{later.length ? `${dayStart(later[0].startsAt) - day === 7 * DAY ? `每${WEEKDAYS[weekday(day)]}，` : ""}后面还有 ${later.length} 次` : "不重复"}<Pencil size={13} /></button></Row>}
+        {entry && !redo && f.kind !== "evening" && entry.startsAt > now && <Row label="重复"><button type="button" className="popup" onClick={() => { setRep(series!.rule); setFollow(false); setBoth(false); setRedo(true); }}>{[series?.list.length ? `${repeatText(series.rule, dayStart(entry.startsAt))}，后面还有 ${series.list.length} 次` : inDraft ? "" : "不重复", inDraft].filter(Boolean).join("，")}<Pencil size={13} /></button></Row>}
         {(!entry || redo) && <RepeatRows rep={rep} setRep={setRep} day={day} now={now} bad={bad} />}
         {rule.place && <Row label="地点"><div className="tiles" role="radiogroup" aria-label="地点" onKeyDown={(e) => arrow(e, PLACES, f.place, (place) => set({ place }))}>{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === f.place} tabIndex={p === f.place ? 0 : -1} onClick={() => set({ place: p })}>{p}</button>)}</div></Row>}
 

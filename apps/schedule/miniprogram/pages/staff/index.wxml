@@ -89,5 +89,5 @@
   <view class="tabs" style="padding-bottom: {{bar.safe || 8}}px" role="tablist">
     <view wx:for="{{tabs}}" wx:key="id" class="tab {{tab === item.id ? 'on' : ''}}" data-id="{{item.id}}" bindtap="tab" aria-role="tab" aria-selected="{{tab === item.id}}"><view class="i l {{item.icon}}"></view>{{item.t}}<view wx:if="{{item.id === 'todo' && open}}" class="num">{{open}}</view></view>
   </view>
-  <x-snack id="snack" lift="{{tabH + 12}}" />
+  <x-snack id="snack" lift="{{tab === 'board' ? tabH + 84 : tabH + 12}}" />
 </view>

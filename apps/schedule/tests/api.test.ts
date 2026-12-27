@@ -559,4 +559,16 @@ test("AI：「别、除了、不动」不能听反；按时段取消只取消那
   assert.equal(move.groups.length, 1); assert.ok(starts(move).every((t) => dateKey(t) === "2026-12-31"));
   const later = starts(await ask("再晚一个小时", ["给林知夏12月31日晚上六点排IG数学"]));
   assert.ok(later.length); assert.equal(minuteOfDay(later[0]), 19 * 60);
+  // 避开的日子、从哪天起、两个人各排一节
+  const skip = starts(await ask("从12月28日开始每周二、四晚上六点给林知夏排IG数学，到1月20号，元旦那周不上")).map((t) => dateKey(t));
+  assert.ok(skip.length && skip.every((d) => d >= "2027-01-05" && d <= "2027-01-20"), skip.join());
+  const two = await ask("给林知夏和陈一诺12月31日各排一节IG数学");
+  assert.match(two.next!, /陈一诺/); assert.ok(two.groups[0].options.every((o) => o.changes[0].entry.seats[0].students.length === 1));
+  assert.match((await ask("林知夏1月12号到14号有活动，这几天别排课")).ask!, /占用/);
+  // 有词没用上：给方案但不替人选
+  const odd = (await ask("林知夏12月29日的课取消，押金退掉")) as { heard: string; groups: { hold?: boolean }[] };
+  assert.match(odd.heard, /押金退掉/); assert.ok(odd.groups.every((g) => g.hold));
+  // 已经写进课表了再说「换成」，先撤回，不能多排一节
+  const again = (await call("教务", "POST", "/ai", { text: "换成12月30日", before: ["给林知夏12月31日排IG数学"], done: true })).body as { proposal: { ask: string; groups: unknown[] } };
+  assert.match(again.proposal.ask, /先撤回/); assert.equal(again.proposal.groups.length, 0);
 });

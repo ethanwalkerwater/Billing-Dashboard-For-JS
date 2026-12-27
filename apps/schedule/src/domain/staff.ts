@@ -2,8 +2,10 @@ import { readCommand } from "./ai";
 import { findConflicts } from "./conflict";
 import type { Conflict } from "./conflict";
 import { classify, makeSeats, methodFor, reseat, sameEntry } from "./feishu";
+import { MAX_TIMES, datesOf, repeatFrom } from "./repeat";
+import type { Repeat } from "./repeat";
 import { coverFor, propose } from "./solver";
-import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayLabel, dayStart, span, weekday } from "./time";
+import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayLabel, dayStart, monthKey, span, weekday } from "./time";
 import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "./types";
 import type { Change, ChangeRequest, Entry, EntryInput, Kind, Person, PlanItem, Seat } from "./types";
 
@@ -191,6 +193,20 @@ export function twinsOf(e: Entry, all: Entry[]): Entry[] {
   const key = (x: Entry) => [x.kind, x.title, ...minutes(x), x.place, teachersOf(x).sort(), studentsOf(x).sort()].join("|"), k = key(e);
   return e.kind === "evening" ? [] : all.filter((x) => x.startsAt > e.startsAt && weekday(x.startsAt) !== weekday(e.startsAt) && !isCancelled(x) && key(x) === k).sort((a, b) => a.startsAt - b.startsAt).slice(0, 30);
 }
+/**
+ * 这节课往后的整个系列，和最像它的重复规则：每天、每周哪几天、隔周、每月。
+ * 飞书没有系列编号，按「同样的课、同样的人、同样几点」认；规则对不上的日子记成去掉的。
+ */
+export function seriesOf(e: Entry, all: Entry[]): { list: Entry[]; rule: Repeat } {
+  const day = dayStart(e.startsAt), list = [...followersOf(e, all), ...twinsOf(e, all)].sort((a, b) => a.startsAt - b.startsAt).slice(0, MAX_TIMES - 1), at = new Set([day, ...list.map((x) => dayStart(x.startsAt))]);
+  if (!list.length) return { list, rule: { ...repeatFrom(day, "week"), every: "none" } };
+  const until = Math.max(...at), days = [...new Set([...at].map(weekday))].sort(), week: Repeat = { ...repeatFrom(day, "week"), days, until }, month: Repeat = { ...repeatFrom(day, "month"), until };
+  const fits = [...(days.length > 4 ? [{ ...week, every: "day" as const }] : []), week, month, { ...month, by: "nth" as const }, { ...week, gap: 2 }].map((r) => { const d = datesOf(r, day); return { r, d, skip: d.filter((x) => !at.has(x)) }; }).filter((x) => [...at].every((d) => x.d.includes(d)));
+  const best = fits.reduce((a, b) => (b.skip.length < a.skip.length ? b : a));
+  return { list, rule: { ...best.r, skip: best.skip } };
+}
+/** 以后月份的草稿里还有几节同样的课 */
+export const draftsLike = (e: Entry, soft: Entry[]): string => { const by = new Map<number, number>(); for (const x of [...followersOf(e, soft), ...twinsOf(e, soft)]) { const m = Number(monthKey(x.startsAt).slice(5)); by.set(m, (by.get(m) ?? 0) + 1); } return [...by].map(([m, n]) => `${m} 月草稿里 ${n} 次`).join("，"); };
 /** 把这次的改法照搬到后面一次：时间挪同样多，取消只算这一次的 */
 export const followChange = (f: EntryForm, e: Entry, x: Entry, people: Person[]): Change[] => changesOf({ ...f, startsAt: x.startsAt + f.startsAt - e.startsAt, endsAt: x.endsAt + f.endsAt - e.endsAt, cancels: formOf(x).cancels }, [x], people);
 /**
@@ -198,14 +214,14 @@ export const followChange = (f: EntryForm, e: Entry, x: Entry, people: Person[])
  * 点开的这节自己也没勾时，挪到第一个新的日子，不留在原处。
  */
 export function redoChanges(f: EntryForm, e: Entry, was: Entry[], later: Entry[], dates: number[], people: Person[]): { changes: Change[]; add: number[]; cut: number } {
-  const day = dayStart(f.startsAt), has = new Set([day, ...later.map((x) => dayStart(x.startsAt))]), gone = later.filter((x) => !dates.includes(dayStart(x.startsAt)));
+  const day = dayStart(f.startsAt), has = new Set([day, ...later.map((x) => dayStart(x.startsAt))]), gone = later.filter((x) => dayStart(x.startsAt) === day || !dates.includes(dayStart(x.startsAt))), by = day - dayStart(e.startsAt), same = { ...f, startsAt: f.startsAt - by, endsAt: f.endsAt - by };
   let add = dates.filter((d) => !has.has(d)), here = changesOf(f, was, people), cut = gone.length;
   if (!dates.includes(day)) {
     const to = add[0];
     if (to === undefined) { here = was.map((x) => ({ op: "remove", id: x.id, rev: x.rev })); cut++; }
     else { here = changesOf({ ...f, startsAt: f.startsAt + to - day, endsAt: f.endsAt + to - day }, was, people); add = add.slice(1); }
   }
-  return { add, cut, changes: [...here, ...later.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : followChange(f, e, x, people))), ...add.flatMap((d) => changesOf({ ...f, cancels: {} }, [], people).map((c) => onDay(c, d, day)))] };
+  return { add, cut, changes: [...here, ...later.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : followChange(same, e, x, people))), ...add.flatMap((d) => changesOf({ ...f, cancels: {} }, [], people).map((c) => onDay(c, d, day)))] };
 }
 /** 晚托有学生、没老师的那几段 */
 export function uncovered(f: EntryForm): [number, number][] {

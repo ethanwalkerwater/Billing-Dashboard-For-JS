@@ -41,7 +41,7 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
     const before = said ? [...past.map((x) => x.said), said].slice(-4) : [];
     setSaid(line); setText(""); setBusy(true); setErr(""); setP(null); setDone(new Set()); onGhosts([]);
     try {
-      const r = await call<{ proposal: Proposal; applied: boolean; logs?: string[]; closed?: string[] }>("POST", "/ai", { text: line, before });
+      const r = await call<{ proposal: Proposal; applied: boolean; logs?: string[]; closed?: string[] }>("POST", "/ai", { text: line, before, done: done.size > 0 });
       const sel = Object.fromEntries(r.proposal.groups.map((g, i) => [i, g.options.length && !g.hold ? 0 : -1]).filter(([, v]) => v !== -1)) as Record<number, number>;
       setP(r.proposal); setPick(sel);
       // 排的是下个月：把那边已有的草稿也显示出来，看得到挤不挤
@@ -91,7 +91,7 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
             {g.title && <h3>{g.title}</h3>}
             {done.has(i) ? <p className="ok"><Check size={16} />{verbOf(g.options[pick[i]]).done}</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
               <div role="radiogroup" aria-label={g.title || "方案"}>{g.options.map((o, k) => <button key={k} role="radio" aria-checked={pick[i] === k} className="option" onClick={() => choose(i, k)}><b>{o.title}</b>{o.detail && <span>{o.detail}</span>}{o.warnings.length > 0 && <span className="warnline"><ConflictMark label="请留意" />{conflictText(o.warnings[0], name)}{o.warnings.length > 1 && `，还有 ${o.warnings.length - 1} 处`}</span>}</button>)}</div>
-              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : ((n) => (n ? `排上，其中 ${n} 节放草稿` : verbOf(g.options[pick[i]]).go))(splitAhead(g.options[pick[i]]?.changes ?? [], now).later)}</button></>}
+              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : ((n) => (n ? `排上，其中 ${n} 节放草稿` : verbOf(g.options[pick[i] ?? 0]).go))(splitAhead(g.options[pick[i]]?.changes ?? [], now).later)}</button></>}
           </div>)}
           {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
           {p.inPlan && <button className="btn sm" onClick={() => goPlans(p.inPlan!.month, p.inPlan!.student)}>去 {Number(p.inPlan.month.slice(5))} 月草稿<ArrowRight size={14} /></button>}
