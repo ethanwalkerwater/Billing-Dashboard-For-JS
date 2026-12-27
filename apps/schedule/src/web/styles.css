@@ -282,6 +282,7 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
 .codes { display: grid; } .codes li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); } .codes b { font-weight: 550; } .codes span { font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .sheet textarea, .q textarea { resize: none; }
 .ask-kind.one { grid-template-columns: 1fr; }
-/* 窄屏开着 AI：浮在课表上面，工具栏不挤 */ @media (min-width: 901px) and (max-width: 1239px) { .shell.with-ai { grid-template-columns: 60px minmax(0, 1fr) 0; } .with-ai .ai { position: fixed; inset: 10px 10px 10px auto; height: auto; z-index: 30; border: 0; border-radius: 20px; box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 18px 50px rgb(0 0 0 / .18); } }
-/* 手机上提示放顶上，不压底部的按钮 */ @media (max-width: 600px) { .toasts { inset: calc(10px + env(safe-area-inset-top)) auto auto 50%; } }
-.me-cal .mc-d { animation: none !important; }
+/* 窄屏开着 AI：浮在课表上面；右边多留一截，能横着滚出被挡住的周末 */
+.opt-row { cursor: pointer; } .chip.ghost { scroll-margin: 130px 24px 90px 130px; }
+@media (min-width: 901px) and (max-width: 1239px) { .shell.with-ai { grid-template-columns: 60px minmax(0, 1fr) 352px; width: calc(100% + 352px); } .with-ai .side { left: 0; z-index: 20; } .with-ai .matrix .who, .with-ai .m-head > span { position: sticky; left: 80px; z-index: 6; background: var(--paper); box-shadow: -20px 0 0 var(--paper); } .with-ai .chip.ghost { scroll-margin-right: 372px; scroll-margin-left: 180px; } .with-ai .ai { position: fixed; inset: 10px 10px 10px auto; height: auto; z-index: 30; border: 0; border-radius: 20px; box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 18px 50px rgb(0 0 0 / .18); } }
+/* 手机上开着面板时提示放顶上，不压面板底部的按钮 */ @media (max-width: 600px) { body:has(.sheet) .toasts { inset: calc(10px + env(safe-area-inset-top)) auto auto 50%; } }

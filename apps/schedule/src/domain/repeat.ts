@@ -36,11 +36,13 @@ function inMonth(month: string, first: number, by: Repeat["by"]): number | null 
 /** 规则铺出来的每一天，含被点掉的。31 号、第五个周几这种，没有的月份跳过 */
 export function datesOf(r: Repeat, first: number): number[] {
   if (r.every === "none") return [first];
+  // 「共 8 次」说的是真上的次数：去掉的那天往后补一次
+  const off = new Set(r.end === "count" ? r.skip : []), count = () => (off.size ? out.filter((d) => !off.has(d)).length : out.length);
   const out: number[] = [], gap = Math.max(1, Math.floor(r.gap) || 1), max = r.end === "count" ? Math.min(MAX_TIMES, Math.max(1, r.count)) : MAX_TIMES;
   const push = (d: number | null) => { if (d !== null && d >= first && (r.end === "count" || d <= r.until)) out.push(d); };
-  if (r.every === "month") { for (let i = 0; i < 60 && out.length < max; i += gap) push(inMonth(addMonths(monthKey(first), i), first, r.by)); return out; }
+  if (r.every === "month") { for (let i = 0; i < 60 && count() < max; i += gap) push(inMonth(addMonths(monthKey(first), i), first, r.by)); return out; }
   const days = r.every === "week" ? new Set(r.days) : null, base = weekStart(first);
-  for (let d = first; out.length < max && d < first + 400 * DAY; d += DAY) {
+  for (let d = first; count() < max && out.length < 2 * MAX_TIMES && d < first + 400 * DAY; d += DAY) {
     if (days ? days.has(weekday(d)) && Math.round((weekStart(d) - base) / DAY / 7) % gap === 0 : Math.round((d - first) / DAY) % gap === 0) push(d);
   }
   return out;

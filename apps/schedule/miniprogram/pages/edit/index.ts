@@ -3,7 +3,7 @@ import type { Conflict } from "../../../src/domain/conflict";
 import { itemsOf, planEntries } from "../../../src/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel, untilOf } from "../../../src/domain/repeat";
 import type { Every, Repeat } from "../../../src/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, switchKind, timeOf, twinsOf, uncovered } from "../../../src/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, switchKind, timeOf, redoChanges, twinsOf, uncovered } from "../../../src/domain/staff";
 import type { EntryForm } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, parseDate, span, toMinutes, weekday } from "../../../src/domain/time";
 import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "../../../src/domain/types";
@@ -50,11 +50,10 @@ Page({
     const full: EntryForm = priced(f, pool), day = dayStart(f.startsAt), a = minuteOfDay(f.startsAt), b = Math.round((f.endsAt - day) / MINUTE), whole = isAllDay(f), dates = this.dates() as number[], rep = this.rep as Repeat;
     const missing = missingIn(f) || (!dates.length ? "重复里一天都没选" : ""), base = missing ? [] : changesOf(full, this.was, all), later = this.entry ? followersOf(this.entry, pool) : [];
     const redo = this.data.redo as boolean, twins = this.entry && !redo ? twinsOf(this.entry, pool) : [], along = (this.along = redo ? later : [...(this.data.follow ? later : []), ...(this.data.both ? twins : [])]) as Entry[];
-    // 改重复：已有的日子照这次的改，多出来的新建，划掉的删
-    const has = new Set([day, ...later.map((x) => dayStart(x.startsAt))]), fresh = redo ? dates.filter((d) => !has.has(d)) : [], gone = redo ? later.filter((x) => !dates.includes(dayStart(x.startsAt))) : [], away = this.entry ? day - dayStart(this.entry.startsAt) : 0;
-    this.later = later; this.fresh = fresh; this.gone = gone;
+    const re = redo && !missing ? redoChanges(full, this.entry, this.was, later, dates, all) : null, fresh = re?.add ?? [], cut = re?.cut ?? 0, away = this.entry ? day - dayStart(this.entry.startsAt) : 0;
+    this.later = later; this.added = fresh.length; this.cutN = cut;
     const carry = (x: Entry) => { const by = later.includes(x) ? 0 : away; return followChange({ ...full, startsAt: full.startsAt - by, endsAt: full.endsAt - by }, this.entry, x, all); };
-    this.changes = this.entry ? [...base, ...along.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : carry(x))), ...(missing ? [] : fresh.flatMap((d) => changesOf({ ...full, cancels: {} }, [], all).map((c) => onDay(c, d, day))))] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)));
+    this.changes = re ? re.changes : this.entry ? [...base, ...along.flatMap(carry)] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)));
     const skip = new Set([...this.was.map((e: Entry) => e.id), ...along.map((x) => x.id)]), hits = new Map<number, Conflict[]>();
     for (const c of this.changes as Change[]) if (c.op !== "remove") { const h = findConflicts({ ...c.entry, id: undefined }, pool, skip); if (h.length) hits.set(dayStart(c.entry.startsAt), [...(hits.get(dayStart(c.entry.startsAt)) ?? []), ...h]); }
     this.badDays = [...hits].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
@@ -81,7 +80,7 @@ Page({
       later: redo ? 0 : later.length, laterText: later.length ? `${WEEKDAYS[weekday(this.entry.startsAt)]} ${span(this.entry.startsAt, this.entry.endsAt)}，到${dayLabel(later[later.length - 1].startsAt)}` : "",
     });
     this.drawRepeat(rep, day, hits);
-    if (this.entry) this.setData(redo ? { repSum: [fresh.length && `加 ${fresh.length} 次`, gone.length && `去掉 ${gone.length} 次`].filter(Boolean).join("，") || this.data.repSum } : { repText: later.length ? `${dayStart(later[0].startsAt) - day === 7 * DAY ? `每${WEEKDAYS[weekday(day)]}，` : ""}后面还有 ${later.length} 次` : "不重复", repSum: "" });
+    if (this.entry) this.setData(redo ? { repSum: [fresh.length && `加 ${fresh.length} 次`, cut && `去掉 ${cut} 次`].filter(Boolean).join("，") || this.data.repSum } : { repText: later.length ? `${dayStart(later[0].startsAt) - day === 7 * DAY ? `每${WEEKDAYS[weekday(day)]}，` : ""}后面还有 ${later.length} 次` : "不重复", repSum: "" });
     if (this.data.naming) this.drawNames();
   },
   drawRepeat(rep: Repeat, day: number, hits: Map<number, Conflict[]>) {
@@ -188,7 +187,7 @@ Page({
   },
   save() {
     if (this.notes.length && !this.data.sure) { this.setData({ sure: true }); return; }
-    const drafts = new Set<number>(this.drafts), n = this.data.times, add = this.fresh.length, cut = this.gone.length, all = this.changes as Change[], series = n > 1 ? requestId() : null;
+    const drafts = new Set<number>(this.drafts), n = this.data.times, add = this.added, cut = this.cutN, all = this.changes as Change[], series = n > 1 ? requestId() : null;
     if (!all.length) { wx.navigateBack(); return; }
     const list = all.filter((c) => c.op !== "create" || !drafts.has(dayStart(c.entry.startsAt))).map((c): Change => (c.op === "create" && series ? { op: "create", entry: { ...c.entry, seriesId: series } } : c));
     const items = all.flatMap((c) => (c.op === "create" && drafts.has(dayStart(c.entry.startsAt)) ? itemsOf(c.entry) : []));

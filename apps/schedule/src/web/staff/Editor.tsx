@@ -6,7 +6,7 @@ import type { Conflict } from "@/domain/conflict";
 import { itemsOf, planEntries } from "@/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel } from "@/domain/repeat";
 import type { Every, Repeat } from "@/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, redoChanges, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
 import type { EntryForm } from "@/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, weekday } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "@/domain/types";
@@ -66,8 +66,8 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   // 每周二、四一起建的课：改周四时也能把周二的带上。只搬几点、老师这些，不搬到别的星期几
   const twins = useMemo(() => (entry && !redo ? twinsOf(entry, ahead.entries ?? []) : []), [entry, redo, ahead.entries]);
   const along = useMemo(() => [...(follow ? later : []), ...(both ? twins : [])], [follow, both, later, twins]);
-  const has = useMemo(() => new Set([day, ...later.map((x) => dayStart(x.startsAt))]), [day, later]), fresh = redo ? dates.filter((d) => !has.has(d)) : [], gone = redo ? later.filter((x) => !dates.includes(dayStart(x.startsAt))) : [];
-  const changes = useMemo(() => (entry && redo ? [...base, ...later.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : followChange(full, entry, x, people))), ...(missing ? [] : fresh.flatMap((d) => changesOf({ ...full, cancels: {} }, [], people).map((c) => onDay(c, d, day))))] : entry ? [...base, ...along.flatMap((x) => { const by = later.includes(x) ? 0 : day - dayStart(entry.startsAt); return followChange({ ...full, startsAt: full.startsAt - by, endsAt: full.endsAt - by }, entry, x, people); })] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)))), [base, dates, day, entry, along, redo, full, later, people]); // eslint-disable-line react-hooks/exhaustive-deps
+  const re = useMemo(() => (entry && redo && !missing ? redoChanges(full, entry, was, later, dates, people) : null), [entry, redo, missing, full, was, later, dates, people]), fresh = re?.add ?? [];
+  const changes = useMemo(() => (re ? re.changes : entry ? [...base, ...along.flatMap((x) => { const by = later.includes(x) ? 0 : day - dayStart(entry.startsAt); return followChange({ ...full, startsAt: full.startsAt - by, endsAt: full.endsAt - by }, entry, x, people); })] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)))), [base, dates, day, entry, along, re, full, later, people]); // eslint-disable-line react-hooks/exhaustive-deps
   // 哪几天撞课：重复的预览里标出来，可以只去掉那几天
   const bad = useMemo(() => {
     const all = [...new Map([...(near.entries ?? []), ...(along.length || redo ? ahead.entries ?? [] : [])].map((e) => [e.id, e])).values(), ...soft0], skip = new Set([...mine, ...(redo ? later : along).map((x) => x.id)]), out = new Map<number, Conflict[]>();
@@ -102,7 +102,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     const drafts = new Set(toDraft), series = dates.length > 1 ? requestId() : null;
     const now = changes.filter((c) => c.op !== "create" || !drafts.has(dayStart(c.entry.startsAt))).map((c): Change => (c.op === "create" && series ? { op: "create", entry: { ...c.entry, seriesId: series } } : c));
     const items = changes.flatMap((c) => (c.op === "create" && drafts.has(dayStart(c.entry.startsAt)) ? itemsOf(c.entry) : []));
-    const what = redo ? `重复改好了${[fresh.length && `加了 ${fresh.length} 次`, gone.length && `去掉 ${gone.length} 次`].filter(Boolean).map((t) => `，${t}`).join("")}` : entry ? (along.length ? `这次和后面 ${along.length} 次都改好了` : "已保存") : drafts.size ? `${now.length ? `${dates.length - drafts.size} 节进了课表，` : ""}${drafts.size} 节放进了草稿` : dates.length > 1 ? `已新建 ${dates.length} 次` : "已新建";
+    const what = redo ? `重复改好了${[fresh.length && `加了 ${fresh.length} 次`, !!re?.cut && `去掉 ${re.cut} 次`].filter(Boolean).map((t) => `，${t}`).join("")}` : entry ? (along.length ? `这次和后面 ${along.length} 次都改好了` : "已保存") : drafts.size ? `${now.length ? `${dates.length - drafts.size} 节进了课表，` : ""}${drafts.size} 节放进了草稿` : dates.length > 1 ? `已新建 ${dates.length} 次` : "已新建";
     const put: { id: string; rev: number }[] = [], takeOut = async () => { for (const x of put) await call("POST", "/plans/unadd", { id: x.id, rev: x.rev }); invalidate("/plans"); };
     // 先写课表再放草稿；草稿没放成时再点一次，只补草稿
     let ok = live.current || !now.length || (live.current = await apply({ changes: now, done: f.kind === "evening" && !entry && dates.length === 1 ? "晚托班已新建" : what, undo: items.length ? takeOut : undefined }));
@@ -162,9 +162,9 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
         {f.kind === "evening" && f.students.length > 0 && <Cover f={f} name={name} />}
         {rule.info && <Row label={rule.info.length > 5 ? "内容" : rule.info} top><textarea rows={3} value={f.info} onChange={(e) => set({ info: e.target.value })} aria-label={rule.info} placeholder={rule.info.length > 5 ? rule.info : ""} /></Row>}
 
-        {months.length > 0 && draftable(f.kind) && me.phase < 4 && <div className="opt-row"><div><b>{months.map((m) => Number(m.slice(5))).join("、")} 月的先放草稿</b><span>家长确认后再进课表</span></div><Switch label="以后月份的先放草稿" on={draft} onChange={setDraft} /></div>}
-        {entry && !redo && later.length > 0 && <div className="opt-row"><div><b>后面 {later.length} 次也一起改</b><span>{WEEKDAYS[weekday(entry.startsAt)]} {span(entry.startsAt, entry.endsAt)}，到{dayLabel(later[later.length - 1].startsAt)}</span></div><Switch label="后面几次一起改" on={follow} onChange={(v) => setFollow(v)} /></div>}
-        {twins.length > 0 && <div className="opt-row"><div><b>{[...new Set(twins.map((x) => weekday(x.startsAt)))].sort().map((d) => WEEKDAYS[d]).join("、")}的 {twins.length} 次也一起改</b><span>还在原来那天，只改几点、老师这些</span></div><Switch label="别的日子也一起改" on={both} onChange={setBoth} /></div>}
+        {months.length > 0 && draftable(f.kind) && me.phase < 4 && <label className="opt-row"><div><b>{months.map((m) => Number(m.slice(5))).join("、")} 月的先放草稿</b><span>家长确认后再进课表</span></div><Switch label="以后月份的先放草稿" on={draft} onChange={setDraft} /></label>}
+        {entry && !redo && later.length > 0 && <label className="opt-row"><div><b>后面 {later.length} 次也一起改</b><span>{WEEKDAYS[weekday(entry.startsAt)]} {span(entry.startsAt, entry.endsAt)}，到{dayLabel(later[later.length - 1].startsAt)}</span></div><Switch label="后面几次一起改" on={follow} onChange={(v) => setFollow(v)} /></label>}
+        {twins.length > 0 && <label className="opt-row"><div><b>{[...new Set(twins.map((x) => weekday(x.startsAt)))].sort().map((d) => WEEKDAYS[d]).join("、")}的 {twins.length} 次也一起改</b><span>还在原来那天，只改几点、老师这些</span></div><Switch label="别的日子也一起改" on={both} onChange={setBoth} /></label>}
       </div>
     </Sheet>
   );

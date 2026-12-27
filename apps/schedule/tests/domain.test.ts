@@ -1,6 +1,6 @@
 import { matches } from "../src/domain/pinyin";
 import { feeHint } from "../src/domain/agenda";
-import { alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { redoChanges, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -391,4 +391,14 @@ test("读懂更多说法：几个日子、排到一月底、沈老师、哪一�
   const r = read("1月5到9号沈知远请假"); assert.deepEqual([dateKey(r.from!), dateKey(r.to! - 1)], ["2027-01-05", "2027-01-09"]);
   assert.ok(read("白予墨的课以后都改到周三").every);
   assert.equal(read("约沈知远和白予墨妈妈开家长会").type, "meet"); assert.equal(read("给白予墨周五的课换个老师").type, "sub"); assert.equal(read("周五晚托加上白予墨").type, "join");
+});
+
+test("改重复：存完的日子和日历上勾的一样，点开的这节没勾就挪走；共几次去掉一天往后补", () => {
+  const people: Person[] = [{ id: "s1", role: "student", name: "林知夏", active: true }, { id: "陈老师", role: "teacher", name: "陈老师", active: true, subjects: ["IG数学"] }];
+  const make = (id: string, on: string): Entry => ({ ...(buildEntry({ ...blankForm("one", at(on, "18:00"), { teachers: ["陈老师"], students: ["s1"] }), title: "IG数学" }, undefined, people) as Entry), id, rev: 1 });
+  const e = make("a", "2026-12-24"), later = [make("b", "2026-12-31")], f = formOf(e, [e]), d = (s: string) => at(s, "00:00");
+  const left = (dates: string[]) => { const r = redoChanges(f, e, [e], later, dates.map(d), people), out = new Map([e, ...later].map((x) => [x.id, x.startsAt])); r.changes.forEach((c, i) => { if (c.op === "remove") out.delete(c.id); else out.set(c.op === "update" ? c.id : `n${i}`, c.entry.startsAt); }); return [...out.values()].map((t) => dateKey(t)).sort(); };
+  for (const want of [["2026-12-25"], ["2026-12-24", "2026-12-25", "2026-12-31"], ["2026-12-31"], ["2026-12-25", "2027-01-01"], ["2026-12-24"]]) assert.deepEqual(left(want), want);
+  const r = { ...repeatFrom(d("2026-12-24"), "week"), end: "count" as const, count: 3, skip: [d("2026-12-31")] };
+  assert.deepEqual(keptDates(r, d("2026-12-24")).map(dateKey), ["2026-12-24", "2027-01-07", "2027-01-14"]);
 });

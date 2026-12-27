@@ -5,10 +5,10 @@ import type { Res } from "../src/server/api";
 import { FakeFeishu, MemorySnap, MemoryStore } from "../src/server/memory";
 import type { Account, Deps } from "../src/server/ports";
 import { hash, sign, verify } from "../src/server/token";
-import { at } from "../src/domain/time";
+import { at, dateKey, minuteOfDay, weekday } from "../src/domain/time";
 import { itemsOf, skippedText } from "../src/domain/plan";
 import { moveSlots } from "../src/domain/staff";
-import { planLabel } from "../src/domain/types";
+import { planLabel, teachersOf } from "../src/domain/types";
 import type { Entry, Person } from "../src/domain/types";
 
 const T0 = at("2026-12-26", "10:00");
@@ -536,4 +536,27 @@ test("AI：再多几种说法——先问清、不挪进请假那几天、换地
   const two = await ask("林知夏12月29日取消，陈一诺12月30日改到12月31日"); assert.equal(two.groups.length, 1); assert.equal(two.next, "陈一诺12月30日改到12月31日");
   // 往后推不给原来的时间
   assert.ok((await ask("林知夏12月29日的课推迟半小时")).groups[0].options.every((o) => o.changes[0].entry.startsAt > at("2026-12-29", "18:00")));
+});
+
+test("AI：「别、除了、不动」不能听反；按时段取消只取消那个时段；拿不准就先问", async () => {
+  const { call } = await setup();
+  type O = { title: string; changes: { op: string; entry: Entry }[] };
+  const ask = async (text: string, before: string[] = []) => ((await call("教务", "POST", "/ai", { text, before })).body as { proposal: { heard: string; ask?: string; next?: string; choices?: unknown[]; groups: { title: string; options: O[] }[] } }).proposal;
+  const starts = (p: { groups: { options: O[] }[] }) => p.groups.flatMap((g) => g.options.flatMap((o) => o.changes.map((c) => c.entry.startsAt)));
+  const days = starts(await ask("给林知夏排IG数学，别排周末"));
+  assert.ok(days.length); assert.ok(days.every((t) => ![5, 6].includes(weekday(t))));
+  assert.ok(starts(await ask("给林知夏排IG数学，除了周末都行")).every((t) => ![5, 6].includes(weekday(t))));
+  const other = await ask("给林知夏排IG数学，别排陈老师");
+  assert.ok(other.groups.flatMap((g) => g.options).every((o) => !teachersOf(o.changes[0].entry as Entry).includes("陈老师")));
+  assert.equal((await ask("除了林知夏，陈老师12月29日的课改到12月31日")).groups.length, 0, "只剩点名不动的那节");
+  assert.match((await ask("给林知夏12月31日排IG数学，不要通知家长")).ask!, /拿不准/);
+  assert.equal((await ask("别动林知夏的课")).ask, "好，什么都不改。");
+  // 林知夏 12月29日 18:00 有课
+  assert.equal((await ask("12月29日晚上的课都取消")).groups[0].options[0].changes.length, 1);
+  assert.equal((await ask("12月29日上午的课都取消")).groups.length, 0);
+  assert.equal((await ask("12月29日晚上七点以后的课都取消")).groups.length, 0);
+  const move = await ask("林知夏12月29日不上课，改到12月31日");
+  assert.equal(move.groups.length, 1); assert.ok(starts(move).every((t) => dateKey(t) === "2026-12-31"));
+  const later = starts(await ask("再晚一个小时", ["给林知夏12月31日晚上六点排IG数学"]));
+  assert.ok(later.length); assert.equal(minuteOfDay(later[0]), 19 * 60);
 });

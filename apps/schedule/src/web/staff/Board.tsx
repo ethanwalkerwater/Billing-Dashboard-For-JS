@@ -93,6 +93,9 @@ export function Board({ state, set, ghosts, moving, fresh, ai }: { ai: ReactNode
   const target = ghosts[0]?.startsAt;
   useEffect(() => { if (target !== undefined && (target < from || target >= to)) set({ day: dayStart(target) }); }, [target]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 方案落在屏幕外、或者压在 AI 面板下面：把第一处滚出来
+  useEffect(() => { if (target === undefined) return; const t = setTimeout(() => root.current?.querySelector(".chip.ghost")?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" }), 60); return () => clearTimeout(t); }, [ghosts, entries]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const go = (n: number) => set({ day: view === "month" ? monthRange(addMonths(monthKey(day), n))[0] : day + n * (view === "week" ? 7 : 1) * DAY });
   const title = view === "month" ? `${dateKey(day).slice(0, 4)}年${Number(dateKey(day).slice(5, 7))}月` : view === "day" ? `${dayLabel(day)} ${WEEKDAYS[weekday(day)]}` : `${dayLabel(from)}至${dayLabel(to - DAY)}`;
   const root = useRef<HTMLDivElement>(null);

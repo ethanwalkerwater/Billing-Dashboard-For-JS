@@ -193,6 +193,20 @@ export function twinsOf(e: Entry, all: Entry[]): Entry[] {
 }
 /** 把这次的改法照搬到后面一次：时间挪同样多，取消只算这一次的 */
 export const followChange = (f: EntryForm, e: Entry, x: Entry, people: Person[]): Change[] => changesOf({ ...f, startsAt: x.startsAt + f.startsAt - e.startsAt, endsAt: x.endsAt + f.endsAt - e.endsAt, cancels: formOf(x).cancels }, [x], people);
+/**
+ * 改重复方式：日历上勾着哪些天，存完就有哪些天。已有的照这次的改，多出来的新建，没勾的删；
+ * 点开的这节自己也没勾时，挪到第一个新的日子，不留在原处。
+ */
+export function redoChanges(f: EntryForm, e: Entry, was: Entry[], later: Entry[], dates: number[], people: Person[]): { changes: Change[]; add: number[]; cut: number } {
+  const day = dayStart(f.startsAt), has = new Set([day, ...later.map((x) => dayStart(x.startsAt))]), gone = later.filter((x) => !dates.includes(dayStart(x.startsAt)));
+  let add = dates.filter((d) => !has.has(d)), here = changesOf(f, was, people), cut = gone.length;
+  if (!dates.includes(day)) {
+    const to = add[0];
+    if (to === undefined) { here = was.map((x) => ({ op: "remove", id: x.id, rev: x.rev })); cut++; }
+    else { here = changesOf({ ...f, startsAt: f.startsAt + to - day, endsAt: f.endsAt + to - day }, was, people); add = add.slice(1); }
+  }
+  return { add, cut, changes: [...here, ...later.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : followChange(f, e, x, people))), ...add.flatMap((d) => changesOf({ ...f, cancels: {} }, [], people).map((c) => onDay(c, d, day)))] };
+}
 /** 晚托有学生、没老师的那几段 */
 export function uncovered(f: EntryForm): [number, number][] {
   if (f.kind !== "evening" || !f.students.length) return [];

@@ -8,8 +8,11 @@ import { call, invalidate } from "../client";
 import { ConflictMark, useToast, undoLast } from "../ui";
 import { conflictText, useStaff } from "./model";
 
-const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "周六下午 3 点到 5 点哪些老师有空", "取消林听澜明天的课", "按最近的规律起草下个月课表"];
+const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "周六下午 3 点到 5 点哪些老师有空", "取消林听澜周五的课", "按最近的规律起草下个月课表"];
 const ghostsOf = (o?: ProposalOption): Entry[] => (o?.changes ?? []).flatMap((c, i) => (c.op === "remove" ? [] : [{ ...c.entry, id: `ghost-${i}`, rev: 0 } as Entry]));
+
+/** 按钮和结果说的是真做的那件事：取消就写取消 */
+const verbOf = (o?: ProposalOption) => (o && /^取消/.test(o.title) ? { go: "确认取消", done: "已取消" } : o?.changes[0]?.op === "update" ? { go: "就这样改", done: "已改好" } : { go: "就这样排", done: "已排好" });
 
 /** 说一句话，AI 给方案；方案先以虚线落在课表上，点了才真的改 */
 export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 打开「下月草稿」这一层 */ onDrafts: () => void; onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: (month: string, student?: string) => void; demo: boolean }) {
@@ -86,9 +89,9 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
           {p.choices && <div className="chips">{p.choices.map((c) => <button key={c.label} className="btn sm" disabled={busy} onClick={() => ask(c.say)}>{c.label}</button>)}</div>}
           {p.groups.map((g, i) => <div className={`group${done.has(i) ? " done" : ""}`} key={i}>
             {g.title && <h3>{g.title}</h3>}
-            {done.has(i) ? <p className="ok"><Check size={16} />已排好</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
+            {done.has(i) ? <p className="ok"><Check size={16} />{verbOf(g.options[pick[i]]).done}</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
               <div role="radiogroup" aria-label={g.title || "方案"}>{g.options.map((o, k) => <button key={k} role="radio" aria-checked={pick[i] === k} className="option" onClick={() => choose(i, k)}><b>{o.title}</b>{o.detail && <span>{o.detail}</span>}{o.warnings.length > 0 && <span className="warnline"><ConflictMark label="请留意" />{conflictText(o.warnings[0], name)}{o.warnings.length > 1 && `，还有 ${o.warnings.length - 1} 处`}</span>}</button>)}</div>
-              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : ((n) => (n ? `排上，其中 ${n} 节放草稿` : "就这样排"))(splitAhead(g.options[pick[i]]?.changes ?? [], now).later)}</button></>}
+              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : ((n) => (n ? `排上，其中 ${n} 节放草稿` : verbOf(g.options[pick[i]]).go))(splitAhead(g.options[pick[i]]?.changes ?? [], now).later)}</button></>}
           </div>)}
           {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
           {p.inPlan && <button className="btn sm" onClick={() => goPlans(p.inPlan!.month, p.inPlan!.student)}>去 {Number(p.inPlan.month.slice(5))} 月草稿<ArrowRight size={14} /></button>}
