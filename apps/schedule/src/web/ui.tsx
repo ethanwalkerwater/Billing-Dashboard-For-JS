@@ -40,13 +40,15 @@ export function Segmented<T extends string>({ value, options, onChange, label, w
 }
 
 /** 从某个按钮长出来的浮层。放在最顶层，不会被面板裁掉；点外面、按 Esc 就收 */
-export function Pop({ at, onClose, children, className = "", side = "below", label, list }: { at: RefObject<HTMLElement | null> | HTMLElement; onClose: () => void; children: ReactNode; className?: string; side?: "below" | "beside"; label?: string; list?: boolean }) {
+export function Pop({ at, onClose, children, className = "", side = "below", label, list, focus }: { focus?: boolean; at: RefObject<HTMLElement | null> | HTMLElement; onClose: () => void; children: ReactNode; className?: string; side?: "below" | "beside"; label?: string; list?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const shut = useRef(onClose); shut.current = onClose;
   const anchor = () => (at instanceof HTMLElement ? at : at.current);
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showPopover();
+    const from = document.activeElement as HTMLElement | null;
+    if (focus) el.focus({ preventScroll: true });
     const place = () => {
       const a = anchor()?.getBoundingClientRect();
       if (!a || innerWidth <= 600) { el.style.cssText = ""; return; }
@@ -65,13 +67,13 @@ export function Pop({ at, onClose, children, className = "", side = "below", lab
     const esc = (e: globalThis.KeyboardEvent) => { if (e.key !== "Escape" || el.querySelector("[popover]:popover-open")) return; e.preventDefault(); e.stopPropagation(); shut.current(); };
     const roll = (e: Event) => { if (!el.contains(e.target as Node)) place(); };
     document.addEventListener("pointerdown", out, true); document.addEventListener("keydown", esc, true); addEventListener("scroll", roll, true); addEventListener("resize", place);
-    return () => { o.disconnect(); document.removeEventListener("pointerdown", out, true); document.removeEventListener("keydown", esc, true); removeEventListener("scroll", roll, true); removeEventListener("resize", place); };
+    return () => { if (focus && (el.contains(document.activeElement) || document.activeElement === document.body)) (anchor()?.isConnected ? anchor() : from)?.focus({ preventScroll: true }); o.disconnect(); document.removeEventListener("pointerdown", out, true); document.removeEventListener("keydown", esc, true); removeEventListener("scroll", roll, true); removeEventListener("resize", place); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return <div ref={ref} popover="manual" className={`pop ${className}`} role={label ? "dialog" : undefined} aria-label={label}>{children}</div>;
+  return <div ref={ref} popover="manual" tabIndex={focus ? -1 : undefined} className={`pop ${className}`} role={label ? "dialog" : undefined} aria-label={label}>{children}</div>;
 }
 
 /** 弹出式选择：点开一列，当前那项打勾 */
-export function Select<T extends string>({ value, options, onChange, label, className = "", disabled }: { value: T; options: { id: T; label: string; note?: string }[]; onChange: (v: T) => void; label: string; className?: string; disabled?: boolean }) {
+export function Select<T extends string>({ value, options, onChange, label, className = "", disabled, text }: { /** 按钮上写动作而不是当前值 */ text?: string; value: T; options: { id: T; label: string; note?: string }[]; onChange: (v: T) => void; label: string; className?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const [i, setI] = useState(0);
   const ref = useRef<HTMLButtonElement>(null), list = useRef<HTMLUListElement>(null);
@@ -81,7 +83,7 @@ export function Select<T extends string>({ value, options, onChange, label, clas
   const pick = (v: T) => { onChange(v); setOpen(false); ref.current?.focus(); };
   return <>
     <button type="button" ref={ref} className={`popup ${className}`} disabled={disabled} role="combobox" aria-haspopup="listbox" aria-expanded={open} aria-label={label} onClick={() => (open ? setOpen(false) : show())}
-      onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0; if (d) { e.preventDefault(); if (!open) show(); else setI((i + d + options.length) % options.length); } else if (open && e.key === "Enter") { e.preventDefault(); pick(options[i].id); } }}><span>{cur?.label ?? "选择"}</span><ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden /></button>
+      onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0; if (d) { e.preventDefault(); if (!open) show(); else setI((i + d + options.length) % options.length); } else if (open && e.key === "Enter") { e.preventDefault(); pick(options[i].id); } }}><span>{text ?? cur?.label ?? "选择"}</span><ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden /></button>
     {open && <Pop at={ref} list onClose={() => setOpen(false)} className="list"><ul role="listbox" aria-label={label} ref={list}>{options.map((o, k) => <li key={o.id} role="option" aria-selected={o.id === value} data-on={k === i} onMouseEnter={() => setI(k)} onClick={() => pick(o.id)}><i>{o.id === value && <Check size={14} strokeWidth={2.6} />}</i><b>{o.label}</b>{o.note && <span>{o.note}</span>}</li>)}</ul></Pop>}
   </>;
 }
@@ -113,14 +115,23 @@ export function Combo({ value, groups, onChange, label, placeholder, free = "新
 }
 
 /** 一个月的小日历：侧栏跳日期、选日期、重复预览、手机月视图都用它 */
-export function MonthCal({ month, setMonth, now, value, marks, onPick, minDay, maxDay, plain, big }: { month: string; setMonth?: (m: string) => void; now: number; value?: number | null; marks?: (d: number) => { on?: boolean; off?: boolean; bad?: boolean; dots?: number; label?: string } | undefined; onPick: (d: number) => void; minDay?: number; maxDay?: number; plain?: boolean; big?: boolean }) {
-  const [from, to] = monthRange(month), start = weekStart(from), weeks = Math.ceil((to - start) / DAY / 7);
+export function MonthCal({ month, setMonth, now, value, marks, onPick, minDay, maxDay, plain, big }: { month: string; setMonth?: (m: string) => void; now: number; value?: number | null; marks?: (d: number) => { on?: boolean; off?: boolean; bad?: boolean; dots?: number; soft?: boolean; label?: string } | undefined; onPick: (d: number) => void; minDay?: number; maxDay?: number; plain?: boolean; big?: boolean }) {
+  const [from, to] = monthRange(month), start = weekStart(from), weeks = Math.ceil((to - start) / DAY / 7), grid = useRef<HTMLDivElement>(null);
+  // 整个月只占一次 Tab，里面用方向键走，走出这个月就翻页
+  const stop = value && value >= from && value < to ? dayStart(value) : dayStart(now) >= from && dayStart(now) < to ? dayStart(now) : from;
+  const walk = (e: KeyboardEvent<HTMLElement>) => {
+    const n = ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 } as Record<string, number>)[e.key], at = Number((e.target as HTMLElement).dataset.d);
+    if (!n || !at) return;
+    e.preventDefault();
+    const to1 = at + n * DAY, go = () => grid.current?.querySelector<HTMLElement>(`[data-d="${to1}"]:not(.out)`)?.focus();
+    if (to1 >= from && to1 < to) go(); else if (setMonth) { setMonth(monthKey(to1)); setTimeout(go, 30); }
+  };
   return (
     <div className={`mc${big ? " big" : ""}`}>
       {!plain && <header><b>{month.slice(0, 4)}年{Number(month.slice(5))}月</b><button type="button" className="icon" aria-label="上个月" onClick={() => setMonth?.(addMonths(month, -1))}><ChevronLeft size={16} /></button><button type="button" className="icon" aria-label="下个月" onClick={() => setMonth?.(addMonths(month, 1))}><ChevronRight size={16} /></button></header>}
       <div className="mc-w" aria-hidden>{WEEKDAYS.map((w) => <span key={w}>{w.slice(1)}</span>)}</div>
-      <div className="mc-d" key={month}>{Array.from({ length: weeks * 7 }, (_, i) => { const d = start + i * DAY, out = d < from || d >= to, m = marks?.(d);
-        return <button type="button" key={d} disabled={(minDay !== undefined && d < minDay) || (maxDay !== undefined && d > maxDay)} className={`${out ? "out " : ""}${d === dayStart(now) ? "today " : ""}${d === value || m?.on ? "sel " : ""}${m?.off ? "off " : ""}${m?.bad ? "bad" : ""}`} aria-current={d === value ? "date" : undefined} aria-label={`${dayLabel(d)}${m?.label ? `，${m.label}` : ""}`} onClick={() => onPick(d)}><b>{Number(dateKey(d).slice(8))}</b>{m?.dots !== undefined && <i>{Array.from({ length: Math.min(3, m.dots) }, (_, k) => <u key={k} />)}</i>}</button>; })}</div>
+      <div className="mc-d" key={month} ref={grid} onKeyDown={walk}>{Array.from({ length: weeks * 7 }, (_, i) => { const d = start + i * DAY, out = d < from || d >= to, m = marks?.(d);
+        return <button type="button" key={d} data-d={d} tabIndex={d === stop ? 0 : -1} disabled={(minDay !== undefined && d < minDay) || (maxDay !== undefined && d > maxDay)} className={`${out ? "out " : ""}${d === dayStart(now) ? "today " : ""}${d === value || m?.on ? "sel " : ""}${m?.off ? "off " : ""}${m?.bad ? "bad" : ""}`} aria-current={d === value ? "date" : undefined} aria-label={`${dayLabel(d)}${m?.label ? `，${m.label}` : ""}`} onClick={() => onPick(d)}><b>{Number(dateKey(d).slice(8))}</b>{m?.dots !== undefined && <i className={m.soft ? "soft" : undefined}>{Array.from({ length: Math.min(3, m.dots) }, (_, k) => <u key={k} />)}</i>}</button>; })}</div>
     </div>
   );
 }
@@ -197,7 +208,7 @@ export function Toasts({ children }: { children: ReactNode }) {
 }
 
 /** 选人：输入几个字就筛，回车选第一个。multi 时已选的变成可删的小块 */
-export function PeoplePicker({ people, value, onChange, multi, placeholder, label, compact, max, quick }: { people: Person[]; value: string[]; onChange: (v: string[]) => void; multi?: boolean; placeholder: string; label: string; compact?: boolean; max?: number; quick?: { label: string; run: () => void } }) {
+export function PeoplePicker({ people, value, onChange, multi, placeholder, label, compact, max, quick, keep }: { /** 一次加好几位：选完名单不收，接着打下一个 */ keep?: boolean; people: Person[]; value: string[]; onChange: (v: string[]) => void; multi?: boolean; placeholder: string; label: string; compact?: boolean; max?: number; quick?: { label: string; run: () => void } }) {
   const [q, setQ] = useState("");
   const [open, setOpen] = useState(false);
   const [i, setI] = useState(0);
@@ -211,7 +222,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
   }, [q, people, value, multi]);
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { if (open) list.current?.querySelector("[data-on=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);
-  const choose = (p: Person) => { onChange(multi ? [...value, p.id] : [p.id]); setQ(""); setI(0); if (!multi || (max && value.length + 1 >= max)) { setOpen(false); input.current?.blur(); } };
+  const choose = (p: Person) => { onChange(multi ? [...value, p.id] : [p.id]); setQ(""); setI(0); if ((!multi && !keep) || (max && value.length + 1 >= max)) setOpen(false); };
   const single = !multi && value[0] ? byId.get(value[0])?.name ?? value[0] : "", full = !!max && value.length >= max;
   return (
     <div className={`picker${compact ? " compact" : ""}`} ref={box}>
@@ -224,6 +235,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
             if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setI((x) => Math.min(x + 1, hits.length - 1)); }
             else if (e.key === "ArrowUp") { e.preventDefault(); setI((x) => Math.max(x - 1, 0)); }
+            else if (e.key === "Enter" && open && keep && !q && i === 0 && value.length) { e.preventDefault(); setOpen(false); } // 选完再按回车是「好了」，不是再加排第一的那位
             else if (e.key === "Enter" && open && hits[i]) { e.preventDefault(); choose(hits[i]); }
             else if (e.key === "Backspace" && !q && multi && value.length) onChange(value.slice(0, -1));
           }} />}
@@ -233,7 +245,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
         {quick && !q && <li role="option" aria-selected={false} className="new" onClick={() => { quick.run(); setOpen(false); }}><i><Users size={14} /></i><b>{quick.label}</b></li>}
         {hits.map((p, k) => <li key={p.id} role="option" aria-selected={value.includes(p.id)} data-on={k === i} onMouseEnter={() => setI(k)} onClick={() => choose(p)}><b>{p.name}</b><span>{p.role === "teacher" ? p.subjects?.slice(0, 2).join("、") : p.code}</span></li>)}
         {!hits.length && <li className="none">没有找到「{q}」</li>}
-      </ul></Pop>}
+      </ul>{keep && !q && <button type="button" className="list-done" onPointerDown={(e) => e.preventDefault()} onClick={() => setOpen(false)}>选好了</button>}</Pop>}
     </div>
   );
 }

@@ -9,7 +9,7 @@ interface FamilyPlan { id: string; studentId: string; month: string; status: str
 const where = (l: Lesson) => (l.place === "网课" ? "线上" : l.place ? `${l.place}校区` : "待定");
 
 Page({
-  data: { view: "week", mi: THIS_MONTH, mdays: [], day: 0, head: "", sum: "", now: true, bar: {}, weeks: [], index: THIS_WEEK, days: null, kids: [], child: "", title: "", into: "", motion: true, still: "", listKey: "0", pulling: false, error: "", cur: null, kind: "", reason: "personal", note: "", fee: "", busy: false, plan: null, planMonth: 0, sel: 0 },
+  data: { view: "week", mi: THIS_MONTH, mdays: [], day: 0, head: "", sum: "", now: true, bar: {}, weeks: [], index: THIS_WEEK, days: null, kids: [], child: "", title: "", into: "", motion: true, still: "", listKey: "0", pulling: false, error: "", cur: null, kind: "", reason: "personal", note: "", fee: "", busy: false, plan: null, planMonth: 0, sel: 0, waitDay: 0 },
   lessons: [] as Lesson[], requests: [] as ChangeRequest[],
 
   onLoad() {
@@ -51,8 +51,9 @@ Page({
       }),
     })) : null;
     const n = mine.filter((l) => !l.cancelled && monthKey(l.startsAt) === month).length;
-    this.setData({ days, ...(whole ? { mdays: monthStrip(t, mine, day) } : { weeks: strip(t, mine, this.data.sel || null) }), now: whole ? mi === THIS_MONTH && day === dayStart(t) : index === THIS_WEEK, none: whole ? `${dayLabel(day)}没有课` : index === THIS_WEEK ? "这周剩下的几天没有课" : "这一周没有课",
-      head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : `${dayLabel(weekAt(index, t))}至${dayLabel(weekAt(index, t) + 6 * DAY)}`, sum: whole && app().cache[month] ? (n ? `${n} 节` : "没有课") : "", plan: this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, listKey: `${whole ? day : index}|${child}|${days ? 1 : 0}` });
+    const plan = this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, wait: PlanLesson[] = whole && plan?.status === "sent" && plan.month === month ? plan.items : [], waitDay = wait.filter((l) => dayStart(l.startsAt) === day).length;
+    this.setData({ waitDay, days, ...(whole ? { mdays: monthStrip(t, mine, day, wait) } : { weeks: strip(t, mine, this.data.sel || null) }), now: whole ? mi === THIS_MONTH && day === dayStart(t) : index === THIS_WEEK, none: whole ? (waitDay ? `${dayLabel(day)}有 ${waitDay} 节等你确认` : `${dayLabel(day)}没有课`) : index === THIS_WEEK ? "这周剩下的几天没有课" : "这一周没有课",
+      head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) || Math.abs(mi - THIS_MONTH) < 2 ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : `${dayLabel(weekAt(index, t))}至${dayLabel(weekAt(index, t) + 6 * DAY)}`, sum: whole && app().cache[month] ? (n ? `${n} 节` : wait.length ? `${wait.length} 节待确认` : "没有课") : "", plan, listKey: `${whole ? day : index}|${child}|${days ? 1 : 0}` });
   },
   asked(l: Lesson): ChangeRequest | undefined { return (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); },
 

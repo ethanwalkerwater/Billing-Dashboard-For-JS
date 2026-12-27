@@ -35,7 +35,8 @@ export function useFlip(root: React.RefObject<HTMLElement | null>, key: string, 
       const r = n.getBoundingClientRect();
       const box = new DOMRect(r.left - base.left, r.top - base.top, r.width, r.height);
       at.set(id, box);
-      if (!animate || n.dataset.drag) continue;
+      // 还拿在手上的不动画：动画会盖掉手上的位移，看着像先跳回原位再飞过去
+      if (!animate || n.dataset.drag || n.dataset.drop) continue;
       const old = was.current.at.get(id) ?? left.get(id.split("@")[0]);
       if (old) {
         const dx = old.left - box.left, dy = old.top - box.top;

@@ -125,7 +125,8 @@ export function readCommand(text: string, people: Person[], now: number, subject
   if (out.weekdays.length && !out.perWeek) out.perWeek = /周末|工作日|平时/.test(s) ? null : out.weekdays.length;
   const len = new RegExp(`${N}(个)?(半)?(?:个)?小时|(\\d{2,3})\\s*分钟|半小时`).exec(s);
   if (len) out.minutes = len[4] ? Number(len[4]) : len[1] ? digit(len[1]) * 60 + (len[3] || /个半小时/.test(len[0]) ? 30 : 0) : 30;
-  out.window = /晚上/.test(s) ? [1080, 1290] : /下午/.test(s) ? [720, 1080] : /上午|早上/.test(s) ? [540, 720] : null;
+  const part = (t: string): [number, number] | null => (/晚上/.test(t) ? [1080, 1290] : /下午/.test(t) ? [720, 1080] : /上午|早上/.test(t) ? [540, 720] : null);
+  out.window = part(s);
   const range = readRange(s, now);
   if (range) [out.from, out.to] = range;
 
@@ -144,6 +145,8 @@ export function readCommand(text: string, people: Person[], now: number, subject
     if (src) [out.from, out.to] = src;
     out.toDay = readDay(tail ?? "", out.from ?? now);
     out.toStart = readClock(tail ?? "");
+    // 「挪到周日下午」的下午是说要去的时间，不是原来那节的
+    out.window = part(tail ?? "");
     if ((out.toDay !== null || out.toStart !== null) && (out.students.length || out.teachers.length)) out.type = "move";
   } else if (/有空|空闲|什么时候有|哪些时间|空档/.test(s) && out.teachers.length) out.type = "free";
   else if (/草稿|下个?月.*(课表|排课)|按(这|本)个?月/.test(s) && !out.perWeek) out.type = "plan";

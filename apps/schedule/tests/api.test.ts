@@ -344,3 +344,42 @@ test("没从飞书读过的月份说得出来，读完就算数，哪怕那个�
   const after = (await call("教务", "GET", `/entries?month=2027-01&have=${before.stamp}`)).body as R;
   assert.ok(after.syncedAt && !after.same);
 });
+
+test("同一节课老师和学生都提了申请：批了一条，另一条跟着办结，记录里还是当时那节课", async () => {
+  const { call, month } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  await call("家长", "POST", "/requests", { entryId: e.id, kind: "leave", reason: "sick" });
+  await call("陈", "POST", "/requests", { entryId: e.id, kind: "move", note: "晚一点" });
+  type R = { id: string; status: string; result?: string; about: string; role: string };
+  const all = async () => ((await call("教务", "GET", "/requests")).body as { requests: R[] }).requests;
+  const leave = (await all()).find((r) => r.role === "student")!, changes = [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "学生病假-0%" })) } }];
+  const done = (await call("教务", "POST", "/requests/resolve", { id: leave.id, status: "done", changes, requestId: "both-req-01" })).body as { logs: string[]; closed: string[] };
+  assert.equal(done.closed.length, 2);
+  const move = (await all()).find((r) => r.role === "teacher")!;
+  assert.equal(move.status, "done"); assert.equal(move.result, "这节课已取消"); assert.equal(move.about, "12月29日 18:00–20:00 IG数学");
+  assert.equal((await call("教务", "POST", "/undo", { ids: done.logs, requests: done.closed })).status, 200);
+  assert.ok((await all()).every((r) => r.status === "open"));
+});
+
+test("发给家长能收回，家长原来的话和标记一起回来；家长回过就不能收", async () => {
+  const { call } = await setup();
+  await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] });
+  type P = { id: string; rev: number; status: string; message: string; items: { id: string; reply?: { ok: boolean; note: string } | null }[] };
+  const plan = async () => ((await call("教务", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans[0];
+  let p = await plan();
+  await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev }); p = await plan();
+  await call("家长", "POST", "/plans/reply", { id: p.id, rev: p.rev, notes: { [p.items[1].id]: "要考试" }, message: "辛苦" }); p = await plan();
+  assert.equal((await call("教务", "POST", "/plans/recall", { id: p.id, rev: p.rev })).status, 409);
+  await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev }); p = await plan();
+  assert.ok(!JSON.stringify((await call("家长", "GET", "/plans?month=2027-01")).body).includes("before"));
+  assert.equal((await call("家长", "POST", "/plans/recall", { id: p.id, rev: p.rev })).status, 403);
+  assert.equal((await call("教务", "POST", "/plans/recall", { id: p.id, rev: p.rev })).status, 200); p = await plan();
+  assert.equal(p.status, "changes"); assert.equal(p.message, "辛苦"); assert.equal(p.items[1].reply?.note, "要考试");
+});
+
+test("AI 挪课：说了下午就只给下午，班课先说会带上谁", async () => {
+  const { call } = await setup();
+  type A = { proposal: { heard: string; groups: { options: { title: string; detail: string }[] }[] } };
+  const r = (await call("教务", "POST", "/ai", { text: "把12月30日陈一诺的课挪到12月31日下午" })).body as A, o = r.proposal.groups[0].options;
+  assert.ok(o.length > 0); for (const x of o) { assert.match(x.title, /1[2-7]:\d\d–/); assert.match(x.detail, /林知夏也会一起改/); }
+});

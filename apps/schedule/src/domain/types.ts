@@ -124,6 +124,8 @@ export interface Plan {
   repliedAt: number | null;
   /** 发布前是什么状态，撤回发布时用 */
   publishedFrom?: PlanStatus;
+  /** 上一次发给家长之前的样子：发错了能撤回，家长上次说了什么也还查得到 */
+  before?: Pick<Plan, "status" | "items" | "message" | "note" | "sentAt" | "repliedAt">;
   rev: number;
 }
 
@@ -141,6 +143,8 @@ export interface ChangeRequest {
   /** 提交那一刻的收费档位，之后处理多晚都按它 */
   tier: string;
   createdAt: number;
+  /** 提交时那节课是什么样。课后来又改了，记录里还是当时的 */
+  about?: string;
   status: RequestStatus;
   reply: string;
   /** 处理完课表变成了什么样 */

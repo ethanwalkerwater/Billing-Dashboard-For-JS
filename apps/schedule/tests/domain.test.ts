@@ -1,9 +1,9 @@
-import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, gapFor, lastPrice, leaveWays, missingIn, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, moveOwn, gapFor, lastPrice, leaveWays, missingIn, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
-import { conflictMap, findConflicts } from "../src/domain/conflict";
+import { clashSpots, conflictMap, findConflicts } from "../src/domain/conflict";
 import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges } from "../src/domain/plan";
 import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
@@ -289,4 +289,14 @@ test("一晚的晚托学生合成一条，老师值班和取消的不合", () =>
   assert.equal(foldNights(es).length, 2);
   assert.deepEqual([clock(night.startsAt), clock(night.endsAt), night.seats.length], ["16:30", "20:30", 2]);
   assert.equal(clock(duty.endsAt), "18:00");
+});
+
+test("撞课按处数、当天给出不撞的时间、改到达时间不把离开推过下课", () => {
+  const es = assemble([row({ on: "2026-12-02", from: "10:00", to: "12:00" }), row({ on: "2026-12-02", from: "11:00", to: "13:00", students: ["s2"] }), row({ on: "2026-12-03", from: "10:00", to: "12:00" }), row({ on: "2026-12-03", from: "11:00", to: "12:00", teachers: ["Chris"] })]);
+  assert.equal(conflictMap(es).size, 4); assert.deepEqual(clashSpots(conflictMap(es)).map((x) => x.length), [2, 2]);
+  const e = { ...es[0], id: undefined }, got = freeStarts(e, es.slice(0, 2), at("2026-12-01", "09:00"));
+  assert.equal(got.length, 4); for (const t of got) assert.equal(findConflicts({ ...e, startsAt: t, endsAt: t + 2 * HOUR }, es.slice(0, 2)).length, 0);
+  assert.equal(clock(got[0]), "13:00");
+  assert.deepEqual(moveOwn([1020, 1200], 0, 1080), [1080, 1200]); assert.deepEqual(moveOwn([1020, 1080], 0, 1140), [1140, 1200]); assert.deepEqual(moveOwn([1020, 1200], 1, 1140), [1020, 1140]);
+  assert.deepEqual(readCommand("把周六下午陈一诺的课挪到周日上午", people, at("2026-12-02", "09:00"), []).window, [540, 720]);
 });

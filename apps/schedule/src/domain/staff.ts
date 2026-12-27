@@ -1,4 +1,5 @@
 import { readCommand } from "./ai";
+import { findConflicts } from "./conflict";
 import type { Conflict } from "./conflict";
 import { classify, makeSeats, methodFor, reseat, sameEntry } from "./feishu";
 import { coverFor, propose } from "./solver";
@@ -65,6 +66,8 @@ const mixed = (e: Entry) => e.seats.some((s) => s.teachers.length && s.students.
 /** 一晚的晚托在飞书里是好几行：学生各到各的，老师各值各的班。打开哪一行都是打开整晚 */
 export const sessionOf = (e: Entry, all: Entry[]): Entry[] => (e.kind !== "evening" || mixed(e) ? [e] : [e, ...all.filter((x) => x.id !== e.id && x.kind === "evening" && !mixed(x) && x.place === e.place && dayStart(x.startsAt) === dayStart(e.startsAt))]);
 
+/** 算不算一节课：老师值班不算，晚托先用 foldNights 合成一条再数 */
+export const isClass = (e: Entry) => familyOf(e.kind) === "lesson" && !isCancelled(e) && (e.kind !== "evening" || studentsOf(e).length > 0);
 /** 周、月视图里一晚的晚托学生合成一条，看人数；老师值班还是各在各的行 */
 export function foldNights<T extends Entry>(all: T[]): T[] {
   const nights = new Map<string, T[]>(), rest = all.filter((e) => {
@@ -191,6 +194,17 @@ export function uncovered(f: EntryForm): [number, number][] {
   for (const [x, y] of f.teachers.filter((t) => !f.cancels[t]).map((t) => timeOf(f, t)).sort((x, y) => x[0] - y[0])) { if (x > at) out.push([at, Math.min(x, b)]); at = Math.max(at, y); }
   if (at < b) out.push([at, b]);
   return out;
+}
+
+/** 当天还有哪几个开始时间不撞，离原来最近的排前面。撞课时直接给出来，不用自己一个个试 */
+export function freeStarts(e: EntryInput, all: Entry[], now: number, skip: ReadonlySet<string> = new Set(), max = 4): number[] {
+  const len = e.endsAt - e.startsAt, day = dayStart(e.startsAt), out: number[] = [];
+  for (let m = 9 * 60; m * MINUTE + len <= 21.5 * HOUR; m += 30) { const startsAt = day + m * MINUTE; if (startsAt > now && !findConflicts({ ...e, startsAt, endsAt: startsAt + len }, all, skip).length) out.push(startsAt); }
+  return out.sort((a, b) => Math.abs(a - e.startsAt) - Math.abs(b - e.startsAt)).slice(0, max).sort((a, b) => a - b);
+}
+/** 改一个人的到离时间：只动开始时结束不跟着跑，除非开始已经晚过结束 */
+export function moveOwn([a, b]: [number, number], k: 0 | 1, v: number): [number, number] {
+  return k === 1 ? [a, v] : [v, v < b ? b : Math.min(v + 60, 24 * 60 - 15)];
 }
 
 /** 以后月份的学生课先进草稿，家长确认了才进课表 */

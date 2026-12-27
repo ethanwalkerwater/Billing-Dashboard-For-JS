@@ -66,7 +66,7 @@ export function classify(r: Pick<Seat, "types" | "method" | "students">): Kind {
     return "block";
   }
   if (/家长会|家长到访/.test(t)) return "parent";
-  if (/请假|空出/.test(t)) return "block";
+  if (/请假|空出|休息|假期/.test(t)) return "block";
   if (/咨询|到访|申请|规划/.test(t)) return "consult";
   if (/会议/.test(t)) return "parent";
   if (METHOD_KIND[r.method]) return METHOD_KIND[r.method];

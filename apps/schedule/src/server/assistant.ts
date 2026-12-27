@@ -127,25 +127,28 @@ async function move(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<
   const who = [...i.students, ...i.teachers].map(name).join("、");
   if (!hit.length) return { heard: `改${who}的课`, groups: [], ask: `${dayLabel(from)}没有找到${who}还没上的课。` };
   const list = i.from ? hit.slice(0, 5) : hit.slice(0, 1);
+  const win = i.toStart === null ? i.window : null, part = !win ? "" : win[0] >= 1080 ? "晚上" : win[0] >= 720 ? "下午" : "上午";
   const out: Part = {
-    heard: `把${who}的课改到${i.toDay !== null ? dayLabel(i.toDay) : "同一天"}${i.toStart !== null ? ` ${fromMinutes(i.toStart)}` : ""}`,
+    heard: `把${who}的课改到${i.toDay !== null ? dayLabel(i.toDay) : "同一天"}${i.toStart !== null ? ` ${fromMinutes(i.toStart)}` : part}`,
     groups: list.map((e) => {
       const day = i.toDay ?? dayStart(e.startsAt);
-      const want = day + (i.toStart ?? minuteOfDay(e.startsAt)) * MINUTE;
-      const len = e.endsAt - e.startsAt;
+      const len = e.endsAt - e.startsAt, usual = i.toStart ?? minuteOfDay(e.startsAt);
+      const want = day + (win ? Math.max(win[0], Math.min(usual, win[1] - len / MINUTE)) : usual) * MINUTE;
+      // 班课挪的是整节，同班的人先说出来
+      const mates = i.students.length ? studentsOf(e).filter((s) => !i.students.includes(s)) : [], along = mates.length ? `${mates.map(name).join("、")}也会一起改` : "";
       const rest = entries.filter((x) => x.id !== e.id);
       const options: ProposalOption[] = [];
       // 想要的时间撞了，就给前后最近的两个空
-      for (let step = 0; step <= 480 && options.length < (step ? 3 : 1); step += 30) {
+      for (const inside of win ? [true, false] : [false]) { if (options.length) break; for (let step = 0; step <= 480 && options.length < (step ? 3 : 1); step += 30) {
         for (const start of step ? [want - step * MINUTE, want + step * MINUTE] : [want]) {
           const next = { ...e, startsAt: start, endsAt: start + len };
-          if (start < ctx.now || minuteOfDay(start) < 480 || dayStart(start) !== day || minuteOfDay(start) * MINUTE + len > 22 * 60 * MINUTE) continue;
+          if (start < ctx.now || minuteOfDay(start) < 480 || dayStart(start) !== day || minuteOfDay(start) * MINUTE + len > 22 * 60 * MINUTE || (inside && (minuteOfDay(start) < win![0] || minuteOfDay(start) + len / MINUTE > win![1]))) continue;
           const warnings = findConflicts(next, rest);
           if (warnings.some((c) => c.level === "stop")) continue;
-          options.push({ title: `${dayLabel(start)}${WEEKDAYS[weekday(start)]} ${span(start, start + len)}`, detail: step ? "想要的时间撞课，这是最近的空" : "", changes: [{ op: "update", id: e.id, rev: e.rev, entry: next }], warnings });
+          options.push({ title: `${dayLabel(start)}${WEEKDAYS[weekday(start)]} ${span(start, start + len)}`, detail: [win && !inside ? `${dayLabel(day)}${part}没有空，这是当天最近的` : step ? (win ? "" : "想要的时间撞课，这是最近的空") : "", along].filter(Boolean).join("，"), changes: [{ op: "update", id: e.id, rev: e.rev, entry: next }], warnings });
         }
-        if (!step && options.length) break;
-      }
+        if (!step && options.length && !win) break;
+      } }
       return { title: `${e.title}，原来 ${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)}`, options };
     }),
   };

@@ -58,8 +58,8 @@ export function monthDays(month: string) {
   const [from, to] = monthRange(month), start = weekStart(from);
   return Array.from({ length: Math.ceil((to - start) / DAY / 7) * 7 }, (_, i) => { const d = start + i * DAY; return { d, n: Number(dateKey(d).slice(8)), out: d < from || d >= to }; });
 }
-export function monthStrip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null) {
-  const n = new Map<number, number>();
+export function monthStrip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null, soft: { startsAt: number }[] = []) {
+  const n = new Map<number, number>(), wait = new Set(soft.map((l) => dayStart(l.startsAt)));
   for (const l of list) if (!l.cancelled) n.set(dayStart(l.startsAt), (n.get(dayStart(l.startsAt)) ?? 0) + 1);
-  return Array.from({ length: 7 }, (_, i) => ({ id: monthAt(i, t), days: monthDays(monthAt(i, t)).map((x) => { const c = x.out ? 0 : n.get(x.d) ?? 0; return { ...x, dots: Math.min(c, 3), count: c, today: x.d === dayStart(t), sel: x.d === sel && !x.out }; }) }));
+  return Array.from({ length: 7 }, (_, i) => ({ id: monthAt(i, t), days: monthDays(monthAt(i, t)).map((x) => { const c = x.out ? 0 : n.get(x.d) ?? 0; return { ...x, dots: Math.min(c, 3), count: c, wait: !x.out && !c && wait.has(x.d), today: x.d === dayStart(t), sel: x.d === sel && !x.out }; }) }));
 }

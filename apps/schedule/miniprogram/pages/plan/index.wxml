@@ -2,17 +2,19 @@
   <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="leave" aria-role="button" aria-label="返回"><view class="i l i-arrow-left"></view></view><view class="b title">{{name}}</view><view class="mark {{tone}}">{{status}}</view></view>
   <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}"><view class="list rise">
     <view wx:if="{{message}}" class="said">{{message}}</view>
+    <view wx:if="{{told}}" class="quiet">家长上次说：{{told}}</view>
     <view wx:for="{{groups}}" wx:key="key" class="gp"><view class="gh"><view class="b">{{item.when}}</view><view class="quiet">{{item.sub}}</view></view>
       <view class="dates"><view wx:for="{{item.items}}" wx:key="id" wx:for-item="x" class="date {{x.cls}}" data-id="{{x.id}}" bindtap="edit" hover-class="down" aria-role="button"><view wx:if="{{x.stop}}" class="i s i-triangle-alert"></view>{{x.t}}</view><view wx:if="{{!published}}" class="date add" data-key="{{item.key}}" bindtap="more" hover-class="down" aria-role="button"><view class="i s i-plus"></view>加一节</view></view>
       <view wx:for="{{item.notes}}" wx:key="*this" class="nt">{{item}}</view>
     </view>
     <view wx:if="{{why}}" class="why">{{why}}</view>
     <input wx:if="{{canSend || dirty}}" class="note" value="{{note}}" bindinput="note" placeholder="{{again ? '回家长一句' : '给家长带一句话'}}" placeholder-class="ph" cursor-spacing="100" />
+    <view wx:if="{{canRecall}}" class="btn sm" bindtap="recall" hover-class="down" aria-role="button">收回这一版</view>
     <view wx:if="{{canDrop}}" class="del" bindtap="drop" aria-role="button">删除这份草稿</view>
   </view></scroll-view>
   <view class="foot" style="padding-bottom: {{bar.safe + 12}}px" wx:if="{{!published}}">
-    <block wx:if="{{dirty}}"><button class="btn full" hover-class="down" disabled="{{busy}}" bindtap="save">先保存</button><button class="btn primary full" hover-class="down" disabled="{{busy || stop}}" bindtap="send">{{busy ? '正在保存' : '保存并发给家长'}}</button></block>
-    <block wx:else><button wx:if="{{canPublish}}" class="btn full {{sure ? 'primary' : ''}}" hover-class="down" disabled="{{busy || stop || phase < 2}}" bindtap="publish">发布到课表</button><button wx:if="{{canSend}}" class="btn primary full" hover-class="down" disabled="{{busy || stop}}" bindtap="send">{{again ? '再发给家长' : '发给家长'}}</button></block>
+    <block wx:if="{{dirty}}"><button class="btn full" hover-class="down" disabled="{{busy}}" bindtap="save">先保存</button><button class="btn primary full" hover-class="down" disabled="{{busy || stop}}" bindtap="trySend">{{busy ? '正在保存' : '保存并发给家长'}}</button></block>
+    <block wx:else><button wx:if="{{canPublish}}" class="btn full {{sure ? 'primary' : ''}}" hover-class="down" disabled="{{busy || stop || phase < 2}}" bindtap="publish">发布到课表</button><button wx:if="{{canSend}}" class="btn primary full" hover-class="down" disabled="{{busy || stop}}" bindtap="trySend">{{again ? '再发给家长' : '发给家长'}}</button></block>
   </view>
   <x-sheet id="sheet" show="{{!!cur}}" title="{{cur.title || ''}}" bind:close="shut">
     <block wx:if="{{cur}}">

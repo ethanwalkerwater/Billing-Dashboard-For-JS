@@ -150,7 +150,7 @@ export function buildDemo() {
       mk(soon[8], { reason: "personal", tier: "提前取消-0%", note: "学校圣诞活动", createdAt: DEMO_NOW - 26 * 60 * MINUTE, status: "done", reply: "已取消，不收费" }),
       mk(emma, { role: "teacher", personId: "Emma Zhou", kind: "move", reason: "personal", tier: "", note: "要去考场陪考，想挪到晚一点", createdAt: DEMO_NOW - 95 * MINUTE }),
       mk(ann, { note: "发烧 38.5，今天去医院" }),
-      mk(soon[12], { kind: "move", reason: "personal", tier: "", note: "想改到周日下午", createdAt: DEMO_NOW - 12 * MINUTE }),
+      mk(soon.find((e, i) => i > 11 && ![ann, emma].includes(e))!, { kind: "move", reason: "personal", tier: "", note: "想改到周日下午", createdAt: DEMO_NOW - 12 * MINUTE }),
     );
     // 飞书里有人手工改了一节，事件带过来，操作记录里能看到
     const hand = soon[20];

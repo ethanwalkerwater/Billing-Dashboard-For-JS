@@ -9,7 +9,7 @@ import { app, bar, call, held, months, people, tap } from "../../lib";
 
 /** 一位学生下个月的草稿：按固定安排分组看，点哪天改哪天 */
 Page({
-  data: { bar: { safe: 0 }, still: "", name: "", status: "", tone: "", phase: 1, message: "", note: "", groups: [], why: "", stop: false, dirty: false, busy: false, cur: null, range: [], canSend: false, canPublish: false, canDrop: false, published: false, sure: false, again: false, places: PLACES },
+  data: { bar: { safe: 0 }, still: "", name: "", status: "", tone: "", phase: 1, message: "", note: "", groups: [], why: "", stop: false, dirty: false, busy: false, cur: null, range: [], canSend: false, canPublish: false, canDrop: false, canRecall: false, told: "", published: false, sure: false, again: false, places: PLACES },
   async onLoad() {
     const h = app().hand;
     app().hand = null;
@@ -21,7 +21,7 @@ Page({
     this.use(h.plan);
     try { await months<Entry>(from, to, false); this.draw(); } catch (e: any) { this.say(e.message, true); }
   },
-  use(p: Plan) { this.plan = p; this.items = p.items; this.setData({ name: this.nameOf(p.studentId), status: planLabel(p), again: p.status === "changes" || planState(p) === "stale", tone: p.status === "changes" || planState(p) === "stale" ? "warn" : ["confirmed", "published"].includes(p.status) ? "blue" : "", message: p.message, note: p.status === "changes" ? "" : p.note, published: p.status === "published", canSend: ["draft", "changes"].includes(p.status), canPublish: p.status !== "draft" && p.status !== "published", sure: p.status === "confirmed", canDrop: ["draft", "sent"].includes(p.status) }); this.draw(); },
+  use(p: Plan) { this.plan = p; this.items = p.items; this.setData({ name: this.nameOf(p.studentId), status: planLabel(p), again: p.status === "changes" || planState(p) === "stale", tone: p.status === "changes" || planState(p) === "stale" ? "warn" : ["confirmed", "published"].includes(p.status) ? "blue" : "", message: p.message, note: p.status === "changes" ? "" : p.note, published: p.status === "published", canSend: ["draft", "changes"].includes(p.status), canPublish: p.status !== "draft" && p.status !== "published", sure: p.status === "confirmed", canDrop: ["draft", "sent"].includes(p.status), canRecall: p.status === "sent" && !!p.before, told: p.status === "sent" && p.before ? [p.before.message, ...p.before.items.filter((x) => x.reply && !x.reply.ok).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`)].filter(Boolean).join("；") : "" }); this.draw(); },
   nameOf(id: string) { return (this.people as Person[]).find((p) => p.id === id)?.name ?? id; },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
   draw() {
@@ -31,7 +31,7 @@ Page({
     this.hits = hits;
     this.setData({
       groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: `${g.title}，${g.teachers.join("、")}，${g.place}`, items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), no = x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, cls: stop ? "clash" : no ? "no" : locked ? "solid" : "" }; }), notes: g.items.filter((x) => x.reply && !x.reply.ok).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
-      stop: stops.length > 0, why: stops[0] ? `${conflictText(stops[0], name)}，改好才能发` : "", dirty: JSON.stringify(items) !== JSON.stringify(this.plan.items),
+      stop: stops.length > 0, why: stops[0] ? `${conflictText(stops[0], name)}，改好才能${["confirmed", "sent"].includes(this.plan.status) ? "发布" : "发给家长"}` : "", dirty: JSON.stringify(items) !== JSON.stringify(this.plan.items),
     });
     if (this.data.cur) this.show(this.data.cur.id);
   },
@@ -60,6 +60,12 @@ Page({
   },
   id() { return { id: this.plan.id, rev: this.plan.rev }; },
   save() { void this.act(() => call("PUT", "/plans", { ...this.id(), items: this.items, note: this.data.note }), "已保存"); },
+  /** 家长要改的还没动就发，先问一句 */
+  trySend() {
+    const left = this.plan.status === "changes" ? (this.items as PlanItem[]).filter((x) => x.reply && !x.reply.ok).map((x) => dayLabel(x.startsAt)) : [];
+    if (left.length) wx.showModal({ title: "家长要改的还没改", content: `${left.join("、")}还是原来的时间，仍然发吗？`, confirmText: "仍然发", cancelText: "接着改", success: (r: any) => { if (r.confirm) this.send(); } }); else this.send();
+  },
+  recall() { void this.act(() => call("POST", "/plans/recall", this.id()), "已收回，家长看不到这一版了"); },
   /** 改过就先存再发，一步做完，不留「改了没发」 */
   send() { void this.act(async () => { const note = this.data.note; if (this.data.dirty) this.use((await call<{ plan: Plan }>("PUT", "/plans", { ...this.id(), items: this.items, note })).plan); return call("POST", "/plans/send", { ...this.id(), note }); }, `已发给${this.data.name}的家长`, true); },
   publish() { this.ask(this.plan.status === "confirmed" ? "发布到课表？" : "家长还没同意，仍然发布？", `${this.items.length} 节课会写进正式课表`, false); },

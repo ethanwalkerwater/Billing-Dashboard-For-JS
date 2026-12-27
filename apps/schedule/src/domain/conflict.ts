@@ -59,3 +59,15 @@ export function conflictMap(entries: Entry[]): Map<string, Conflict[]> {
   }
   return out;
 }
+
+/** 几个日程互相撞在一起算一处：数字和「逐个看」都按处来 */
+export function clashSpots(map: Map<string, Conflict[]>): string[][] {
+  const left = new Set(map.keys()), out: string[][] = [];
+  for (const id of map.keys()) {
+    if (!left.delete(id)) continue;
+    const spot = [id];
+    for (let i = 0; i < spot.length; i++) for (const c of map.get(spot[i]) ?? []) if (left.delete(c.other.id)) spot.push(c.other.id);
+    out.push(spot);
+  }
+  return out;
+}

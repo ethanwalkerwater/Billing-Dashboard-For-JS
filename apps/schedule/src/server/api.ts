@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { DAY, HOUR, addMonths, dayStart, isMonth, monthKey, monthRange } from "../domain/time";
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { checkPlan, draftItems, patternsOf, planEntries, publishChanges } from "../domain/plan";
-import { settledBy } from "../domain/staff";
+import { settledBy, slotText } from "../domain/staff";
 import { CANCEL_TIERS, KINDS, familyOf, isCancelled, planState, studentsOf, teachersOf } from "../domain/types";
 import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, Seat } from "../domain/types";
 import { assist } from "./assistant";
@@ -191,7 +191,7 @@ export function createApi(deps: Deps) {
     if ((await requestsNow()).some((r) => r.entryId === entry.id && r.personId === mine && r.status === "open")) fail(409, "这节课已经提交过，教务正在处理");
     // 晚托班按月计费，没有按节的档位；老师请假也不按学生档位收费
     const tier = role === "family" && entry.kind !== "evening" ? cancellationTier({ startMs: entry.startsAt }, now(), reason).tier : "";
-    const row: ChangeRequest = { id: newId(), entryId: entry.id, personId: mine, role: role === "teacher" ? "teacher" : "student", kind, reason, note: str(body.note, 500), tier: kind === "leave" ? tier : "", createdAt: now(), status: "open", reply: "" };
+    const row: ChangeRequest = { id: newId(), entryId: entry.id, personId: mine, role: role === "teacher" ? "teacher" : "student", kind, reason, note: str(body.note, 500), about: `${slotText(entry)} ${entry.title}`, tier: kind === "leave" ? tier : "", createdAt: now(), status: "open", reply: "" };
     await store.addRequest(row);
     await drop("requests");
     return ok({ request: row });
@@ -202,18 +202,23 @@ export function createApi(deps: Deps) {
     if (request?.status !== "open") return fail(409, "这条申请已经处理过了", { stale: true });
     const status = body.status === "rejected" ? "rejected" : "done";
     if (status === "rejected" && !str(body.reply)) return fail(400, "不同意要写一句原因，对方会看到");
-    let logs: string[] = [], result = "";
+    let logs: string[] = [], result = "", also: { id: string; result: string }[] = [];
     // 先改课表再关申请：课表没改成，申请还在待处理里
     if (status === "done" && body.changes) {
       need(me, 3, "直接改课表");
       const [was] = await store.byIds([request.entryId]);
       const done = await apply(deps, me.account.name, readChanges(body.changes), { requestId: str(body.requestId, 64), via: "manual", allowWarn: body.allowWarn === true });
       logs = done.logs;
-      result = (was && settledBy(request, was, done.entries.find((e) => e.id === was.id), true)) ?? "";
+      const is = was && done.entries.find((e) => e.id === was.id);
+      result = (was && settledBy(request, was, is, true)) ?? "";
+      // 同一节课别人也提了申请：课一改，那条要么办好了，要么已经没有意义，不留着让教务再批一次
+      if (was) also = (await store.requests()).filter((r) => r.id !== id && r.entryId === was.id && r.status === "open").flatMap((r) => { const t = is && isCancelled(is) ? "这节课已取消" : settledBy(r, was, is, !!is && dayStart(is.startsAt) !== dayStart(was.startsAt)); return t === null ? [] : [{ id: r.id, result: t }]; });
     }
     if (!(await store.closeRequest(id, { status, reply: str(body.reply, 500), result }))) fail(409, "这条申请刚被别人处理了", { stale: true });
+    const closed = [id];
+    for (const r of also) if (await store.closeRequest(r.id, { status: "done", reply: "", result: r.result }).catch(() => false)) closed.push(r.id);
     await drop("requests");
-    return ok({ logs });
+    return ok({ logs, closed });
   }
 
   /** 课表直接改好了（AI 或手动），对应的申请跟着办结，免得回头又处理一遍 */
@@ -360,7 +365,15 @@ export function createApi(deps: Deps) {
       const [from, to] = monthRange(plan.month);
       if ([...checkPlan(plan, await range(from, to), await plansOf(plan.month)).values()].flat().some((c) => c.level === "stop")) fail(409, "草稿里有撞课，改好再发给家长");
       const note = body.note === undefined ? plan.note : str(body.note, 500);
-      return ok({ plan: await savePlan({ ...plan, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1 }) });
+      return ok({ plan: await savePlan({ ...plan, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1, before: { status: plan.status, items: plan.items, message: plan.message, note: plan.note, sentAt: plan.sentAt, repliedAt: plan.repliedAt } }) });
+    }
+    // 发错了：家长还没回之前可以收回，家长原来的话和标记一起回来
+    if (path === "/plans/recall" && method === "POST") {
+      const plan = await ownPlan(body.id);
+      if (plan.status !== "sent" || !plan.before) fail(409, "家长已经回复了，不能收回", { stale: true });
+      if (plan.rev !== Number(body.rev)) fail(409, "这份草稿刚被改过，请刷新", { stale: true });
+      const { before, ...rest } = plan;
+      return ok({ plan: await savePlan({ ...rest, ...before!, rev: plan.rev + 1 }) });
     }
     if (path === "/plans/publish" && method === "POST") return publish(me, body);
     if (path === "/plans/drop" && method === "POST") {

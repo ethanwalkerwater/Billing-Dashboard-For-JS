@@ -14,7 +14,7 @@
 
     <view class="card">
       <view class="row"><text class="lb">日期</text><view class="grow"></view><picker mode="date" value="{{day}}" bindchange="date"><view class="tm">{{dayText}}</view></picker></view>
-      <view wx:if="{{!whole}}" class="row"><text class="lb">时间</text><text class="grow quiet">{{len}}</text><block><picker mode="time" value="{{a}}" data-k="a" bindchange="time"><view class="tm">{{a}}</view></picker><text class="to">–</text><picker mode="time" value="{{b}}" data-k="b" bindchange="time"><view class="tm">{{b}}</view></picker></block></view>
+      <view wx:if="{{!whole}}" class="row"><text class="lb">{{f.kind === 'evening' || f.kind === 'drill' ? '默认时间' : '时间'}}</text><text class="grow quiet">{{len}}</text><block><picker mode="time" value="{{a}}" data-k="a" bindchange="time"><view class="tm">{{a}}</view></picker><text class="to">–</text><picker mode="time" value="{{b}}" data-k="b" bindchange="time"><view class="tm">{{b}}</view></picker></block></view>
       <view wx:if="{{rule.allDay}}" class="row" bindtap="allDay" aria-role="switch" aria-checked="{{whole}}"><text class="grow">整天</text><view class="sw {{whole ? 'on' : ''}}"></view></view>
       <view wx:if="{{isNew}}" class="row" hover-class="dim2" bindtap="repeatOn" aria-role="button"><text class="lb">重复</text><view class="grow"><view class="in">{{repText}}</view><view wx:if="{{repSum}}" class="quiet">{{repSum}}</view></view><view class="i s i-chevron-right far"></view></view>
       <view wx:if="{{rule.place}}" class="places"><view wx:for="{{places}}" wx:key="*this" class="pc {{f.place === item ? 'on' : ''}}" data-p="{{item}}" bindtap="place" hover-class="down" aria-role="radio" aria-checked="{{f.place === item}}">{{item}}</view></view>
@@ -38,7 +38,7 @@
   </view></scroll-view>
   <view class="foot" style="padding-bottom: {{bar.safe + 12}}px">
     <view wx:if="{{locked}}" class="quiet tc">现在课表以飞书为准，这里只能看</view>
-    <block wx:else><view wx:if="{{bad.length}}" class="bads {{stop ? 'stop' : ''}} rise"><view class="hd"><view class="i s i-triangle-alert"></view>{{stop ? '撞课，不能保存' : '请留意'}}</view><view wx:for="{{bad}}" wx:key="*this">{{item}}</view><view wx:if="{{clear}}" class="btn sm" hover-class="down" bindtap="cutBad" aria-role="button">去掉撞课的 {{clear}} 天</view></view>
+    <block wx:else><view wx:if="{{bad.length}}" class="bads {{stop ? 'stop' : ''}} rise"><view class="hd"><view class="i s i-triangle-alert"></view>{{stop ? '撞课，不能保存' : '请留意'}}</view><view wx:for="{{bad}}" wx:key="*this">{{item}}</view><block wx:if="{{soft.length}}"><view class="hd soft">请留意</view><view wx:for="{{soft}}" wx:key="*this">{{item}}</view></block><view wx:if="{{moreBad > 0}}" class="lk" bindtap="allNotes" aria-role="button">还有 {{moreBad}} 处</view><view wx:if="{{other.length}}" class="chips ot"><text>当天不撞的时间</text><view wx:for="{{other}}" wx:key="m" class="chip low" hover-class="down" data-m="{{item.m}}" bindtap="free" aria-role="button">{{item.t}}</view></view><view wx:if="{{clear}}" class="btn sm" hover-class="down" bindtap="cutBad" aria-role="button">去掉撞课的 {{clear}} 天</view></view>
     <button class="btn primary full" hover-class="down" disabled="{{busy || missing || stop}}" bindtap="save">{{busy ? '正在写入' : missing || (sure && bad.length ? '仍然保存' : save)}}</button></block>
   </view>
 
@@ -56,7 +56,7 @@
       <view class="card flat">
         <view class="row"><text class="grow">每 {{rep.gap}} {{unit}}一次</text><view class="step"><view class="{{rep.gap > 1 ? '' : 'no'}}" data-n="-1" bindtap="gap" aria-role="button" aria-label="减一"><view class="i i-minus"></view></view><view data-n="1" bindtap="gap" aria-role="button" aria-label="加一"><view class="i i-plus"></view></view></view></view>
         <view class="row"><view class="seg es"><view class="thumb" style="width: 58px; transform: translateX({{rep.end === 'count' ? 58 : 0}}px)"></view><view class="sg {{rep.end === 'until' ? 'on' : ''}}" data-v="until" bindtap="end">到某天</view><view class="sg {{rep.end === 'count' ? 'on' : ''}}" data-v="count" bindtap="end">排几次</view></view><view class="grow"></view>
-          <picker wx:if="{{rep.end === 'until'}}" mode="date" value="{{untilKey}}" start="{{day}}" bindchange="until"><view class="tm">{{untilText}}</view></picker>
+          <picker wx:if="{{rep.end === 'until'}}" mode="date" value="{{untilKey}}" start="{{day}}" bindchange="until"><view class="tm">{{untilText}}</view></picker><block wx:if="{{rep.end === 'until'}}"><view wx:for="{{ends}}" wx:key="d" class="chip low" hover-class="down" data-d="{{item.d}}" bindtap="monthEnd" aria-role="button">{{item.t}}</view></block>
           <block wx:else><text class="cn">{{rep.count}} 次</text><view class="step"><view data-n="-1" bindtap="count" aria-role="button" aria-label="减一"><view class="i i-minus"></view></view><view data-n="1" bindtap="count" aria-role="button" aria-label="加一"><view class="i i-plus"></view></view></view></block></view>
       </view>
       <view class="cal"><view class="ch"><text class="grow b">{{calHead}}</text><view class="cb" data-n="-1" bindtap="calTurn" aria-role="button" aria-label="上个月"><view class="i i-chevron-left"></view></view><view class="cb" data-n="1" bindtap="calTurn" aria-role="button" aria-label="下个月"><view class="i i-chevron-right"></view></view></view>

@@ -59,7 +59,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
           invalidate("/entries"); invalidate("/logs");
           const ids = r.logs ?? [], requests = r.closed ?? [];
           if (requests.length) invalidate("/requests");
-          toast({ text: requests.length ? `${done}，对应的申请也办结了` : done, action: ids.length ? { label: ids.length > 1 ? `撤回这 ${ids.length} 个` : "撤回", run: () => void call("POST", "/undo", { ids, requests }).then(() => { invalidate("/entries"); invalidate("/logs"); invalidate("/requests"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
+          toast({ text: requests.length ? `${done}，对应的申请也办结了` : done, action: ids.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids, requests }).then(() => { invalidate("/entries"); invalidate("/logs"); invalidate("/requests"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
           return true;
         } catch (e) {
           if (e instanceof ApiError && e.extra.stale) invalidate("/entries");

@@ -1,9 +1,9 @@
 import { conflictMap, findConflicts } from "../../../src/domain/conflict";
 import { freeTeachers } from "../../../src/domain/solver";
-import { conflictText, foldNights, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
+import { conflictText, foldNights, isClass, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, monthKey, monthRange, span, toMinutes, weekday } from "../../../src/domain/time";
 import { itemsOf } from "../../../src/domain/plan";
-import { CANCEL_TIERS, FAMILIES, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
+import { CANCEL_TIERS, FAMILIES, TIER_TEXT, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
 import type { Change, ChangeRequest, Entry, Family, Person, Plan } from "../../../src/domain/types";
 import type { Proposal } from "../../../src/server/assistant";
 import { THIS_MONTH, THIS_WEEK, account, app, bar, call, held, monthAt as monthIn, monthStrip, months, now, people, requestId, strip, tap, weekAt } from "../../lib";
@@ -20,7 +20,7 @@ Page({
     bar: {}, tabH: 62, still: "", tab: "board", head: "", phase: 1, blank: "", busy: false, pulling: false, error: "",
     tabs: [{ id: "board", t: "课表", icon: "i-calendar-days" }, { id: "todo", t: "待处理", icon: "i-inbox" }, { id: "plans", t: "下月排课", icon: "i-calendar-plus" }, { id: "ai", t: "AI 排课", icon: "i-sparkles" }], open: 0,
     weeks: [], view: "week", mi: THIS_MONTH, mdays: [], index: THIS_WEEK, sel: 0, isToday: true, who: null, free: null, idle: [], rows: null, listKey: "", layers: (Object.keys(FAMILIES) as Family[]).map((id) => ({ id, t: FAMILIES[id], on: true })),
-    todo: null, past: null, me: "", month: 1, monthNames: [], tiers: CANCEL_TIERS, when: [], plans: null, rest: 0, ready: 0,
+    todo: null, past: null, me: "", month: 1, monthNames: [], tiers: CANCEL_TIERS.map((t) => TIER_TEXT[t]), when: [], plans: null, rest: 0, ready: 0,
     tries: TRIES, text: "", said: "", thinking: false, aiErr: "", ans: null, kb: 0, aiEnd: "",
   },
   onLoad() {
@@ -44,7 +44,7 @@ Page({
   tab(e: any) { const tab = e.currentTarget.dataset.id; if (tab === this.data.tab) return; tap(); this.setData({ tab, kb: 0 }); this.title(); void this.load(); },
   say(text: string, bad = false, action?: string, run?: () => void) { this.selectComponent("#snack").show({ text, bad, action, run }); },
   /** 改完给一次反悔的机会，一次改几个就一起撤 */
-  done(text: string, ids: string[], more: Record<string, string | string[]> = {}) { this.say(text, false, ids?.length ? (ids.length > 1 && !more.plan ? `撤回这 ${ids.length} 个` : "撤回") : undefined, async () => { try { await call("POST", "/undo", { ids, ...more }); this.say(more.plan ? "已撤回，草稿还在" : more.requests?.length ? "已撤回，申请回到待处理" : "已撤回"); } catch (e: any) { this.say(e.message, true); } void this.load(); }); },
+  done(text: string, ids: string[], more: Record<string, string | string[]> = {}) { this.say(text, false, ids?.length ? "撤回" : undefined, async () => { try { await call("POST", "/undo", { ids, ...more }); this.say(more.plan ? "已撤回，草稿还在" : more.requests?.length ? "已撤回，申请回到待处理" : "已撤回"); } catch (e: any) { this.say(e.message, true); } void this.load(); }); },
   async read() { this.setData({ busy: true }); try { await call("POST", "/sync/pull", { month: monthKey(this.data.sel) }); await this.load(); } catch (e: any) { this.say(e.message, true); } this.setData({ busy: false }); },
   async pull() { this.setData({ pulling: true }); await this.load(); this.setData({ pulling: false }); },
 
@@ -54,7 +54,7 @@ Page({
       this.people = await people();
       this.names = new Map((this.people as Person[]).map((p) => [p.id, p.name]));
       if (tab === "board") { this.draw(); await months<Entry>(this.data.sel, this.data.view === "month" ? this.data.sel + DAY : this.data.sel + 7 * DAY); }
-      const reqs = call<{ requests: Asked[] }>("GET", "/requests").then((r) => { this.asks = r.requests.filter((x) => x.status === "open"); this.setData({ open: this.asks.length, past: r.requests.filter((x) => x.status !== "open").sort((x, y) => y.createdAt - x.createdAt).slice(0, 60).map((x) => ({ id: x.id, who: x.who, act: this.act(x), slot: x.entry ? `${slotText(x.entry)} ${x.entry.title}` : "这节课已经不在课表里", end: `${x.status === "done" ? "已同意" : x.status === "withdrawn" ? "对方撤回了" : "没同意"}${x.result ? `，${x.result}` : ""}${x.reply ? `：${x.reply}` : ""}` })) }); });
+      const reqs = call<{ requests: Asked[] }>("GET", "/requests").then((r) => { this.asks = r.requests.filter((x) => x.status === "open"); this.setData({ open: this.asks.length, past: r.requests.filter((x) => x.status !== "open").sort((x, y) => y.createdAt - x.createdAt).slice(0, 60).map((x) => ({ id: x.id, who: x.who, act: this.act(x), slot: x.about || (x.entry ? `${slotText(x.entry)} ${x.entry.title}` : "这节课已经不在课表里"), cur: x.about && x.entry && x.about !== `${slotText(x.entry)} ${x.entry.title}` ? `${slotText(x.entry)} ${x.entry.title}` : "", end: [x.status === "done" ? "已同意" : x.status === "withdrawn" ? "对方撤回了" : "没同意", x.result && (TIER_TEXT[x.result] ?? x.result), x.reply && `回复「${x.reply}」`].filter(Boolean).join("，") })) }); });
       if (tab === "todo") { await Promise.all([reqs, months<Entry>(dayStart(t), dayStart(t) + 37 * DAY)]); this.drawTodo(); }
       else if (tab === "plans") await this.loadPlans();
       this.setData({ error: "" });
@@ -84,7 +84,7 @@ Page({
     this.setData({
       got: got ? { id: got.id, who: this.booked, t: `${clock(got.startsAt)}–${clock(got.endsAt)} ${got.title}` } : null,
       blank: app().cache[monthKey(sel)] && !app().cache[monthKey(sel)].syncedAt && app().me.phase < 4 ? `${Number(monthKey(sel).slice(5))} 月的课还没从飞书读进来` : "",
-      rows, listKey: `${sel}|${who?.id ?? ""}|${free ? 1 : 0}|${rows ? 1 : 0}`, ...(this.data.view === "month" ? { mdays: monthStrip(t, mine.filter((e) => !isCancelled(e)), sel) } : { weeks: strip(t, who ? mine.filter((e) => !isCancelled(e)) : [], sel) }), index,
+      rows, listKey: `${sel}|${who?.id ?? ""}|${free ? 1 : 0}|${rows ? 1 : 0}`, ...(this.data.view === "month" ? { mdays: monthStrip(t, foldNights(mine).filter(isClass), sel) } : { weeks: strip(t, who ? mine.filter((e) => !isCancelled(e)) : [], sel) }), index,
       idle: range && this.people && range[1] > range[0] ? freeTeachers(this.people, all, range[0], range[1]).map((x) => ({ id: x.id, sub: x.note || x.subjects.slice(0, 3).join("、") })) : [],
     });
   },
@@ -113,9 +113,10 @@ Page({
       // 老师来不了：先找人代，再挪时间，最后才是取消
       const cover = this.data.phase >= 3 && r.kind === "leave" && r.role === "teacher" && !!e;
       if (cover) ways.set(r.id, leaveWays(e, r.personId, all, t, dayStart(e.startsAt) + DAY, this.people));
-      return { id: r.id, who: r.who, cover, cancelAt: (ways.get(r.id) ?? []).findIndex((w) => w.kind === "cancel") + 1, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : "这节课已经不在课表里", note: r.note,
+      const also = (this.asks as Asked[]).filter((o) => o.id !== r.id && o.entryId === r.entryId).map((o) => `${o.who.split(" ")[0]}也为这节课提了${o.kind === "move" ? "换时间" : "请假"}`).join("，");
+      return { id: r.id, who: r.who, also: also && `${also}，批一条，另一条一起办结`, with: e ? [...studentsOf(e), ...teachersOf(e)].filter((x) => x !== r.personId).map((x) => this.name(x).split(" ")[0]).join("、") : "", cover, cancelAt: (ways.get(r.id) ?? []).findIndex((w) => w.kind === "cancel") + 1, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : r.about ? `${r.about}，已经不在课表里` : "这节课已经不在课表里", note: r.note,
         move: r.kind === "move" && !!e, slots: r.kind === "move" && e ? moveSlots(e, all, t, r.note).map((s) => ({ ...s, t: `${dayLabel(s.startsAt)} ${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}` })) : (ways.get(r.id) ?? []).map((w, i) => ({ startsAt: i + 1, t: w.title })), pick: was?.pick ?? 0, own: was?.own ?? "", at: [0, 28],
-        tiered, tier, tierAt: Math.max(0, (CANCEL_TIERS as readonly string[]).indexOf(tier)), reply: was?.reply ?? "", bad: was?.bad ?? "", stop: false, gone: false, warned: false };
+        tiered, tier, tierT: TIER_TEXT[tier] ?? "", tierAt: Math.max(0, (CANCEL_TIERS as readonly string[]).indexOf(tier)), reply: was?.reply ?? "", bad: was?.bad ?? "", stop: false, gone: false, warned: false };
     }) });
   },
   patch(id: string, p: Record<string, unknown>) { const i = this.data.todo.findIndex((x: any) => x.id === id); if (i >= 0) this.setData(Object.fromEntries(Object.entries(p).map(([k, v]) => [`todo[${i}].${k}`, v]))); },
@@ -125,7 +126,7 @@ Page({
     const bad = s <= now() || s === x.startsAt ? [] : findConflicts({ ...x, startsAt: s, endsAt: s + x.endsAt - x.startsAt }, held<Entry>());
     this.patch(id, { pick: s > now() && s !== x.startsAt ? s : 0, own: `${dayLabel(s)} ${clock(s)}`, at: [d, m], bad: s <= now() ? "这个时间已经过了" : s === x.startsAt ? "和原来的时间一样" : bad[0] ? conflictText(bad[0], (y) => this.name(y)) : "", stop: s <= now() || s === x.startsAt || bad.some((c) => c.level === "stop") });
   },
-  tier(e: any) { this.patch(e.currentTarget.dataset.r, { tier: CANCEL_TIERS[e.detail.value], tierAt: Number(e.detail.value) }); },
+  tier(e: any) { this.patch(e.currentTarget.dataset.r, { tier: CANCEL_TIERS[e.detail.value], tierT: TIER_TEXT[CANCEL_TIERS[e.detail.value]], tierAt: Number(e.detail.value) }); },
   reply(e: any) { this.patch(e.currentTarget.dataset.r, { reply: e.detail.value }); },
   async resolve(ev: any) {
     const { r: id, s: status } = ev.currentTarget.dataset, x = this.data.todo.find((y: any) => y.id === id), r = (this.asks as Asked[]).find((y) => y.id === id)!, e = r.entry;
@@ -134,9 +135,9 @@ Page({
     const next = x.direct && e && status === "done" ? (way ? { ...way.entry, id: e.id } : x.move ? { ...e, startsAt: x.pick, endsAt: x.pick + e.endsAt - e.startsAt } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: x.tier || "提前取消-0%" } : s)) }) : null;
     this.setData({ busy: true });
     try {
-      const { logs } = await call<{ logs: string[] }>("POST", "/requests/resolve", { id, status, reply: x.reply, requestId: requestId(), allowWarn: x.warned, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
+      const { logs, closed } = await call<{ logs: string[]; closed?: string[] }>("POST", "/requests/resolve", { id, status, reply: x.reply, requestId: requestId(), allowWarn: x.warned, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
       tap("medium"); this.patch(id, { gone: true });
-      this.done(status === "rejected" ? "已回复，课表没动" : !x.direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", logs, { requests: [id] });
+      this.done(status === "rejected" ? "已回复，课表没动" : !x.direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", logs, { requests: closed ?? [id] });
       setTimeout(() => void this.load(), 320);
     } catch (err: any) { if (err.confirm) this.patch(id, { warned: true, bad: err.conflicts?.[0] ? conflictText(err.conflicts[0], (y) => this.name(y)) : err.message }); else this.say(err.message, true); if (err.stale) void this.load(); }
     this.setData({ busy: false });
@@ -163,7 +164,7 @@ Page({
       for (const p of okay) try { ok.push({ plan: p.id, ids: (await call<{ logs: string[] }>("POST", "/plans/publish", { id: p.id, rev: p.rev, requestId: `pub-${p.id}-${p.rev}` })).logs }); } catch { left.push(this.name(p.studentId)); }
       this.setData({ busy: false });
       if (!ok.length) this.say(`${left.length} 份都没发布，课表没动`, true, "再试一次", () => this.publishAll());
-      else this.say(left.length ? `${ok.length} 份进了课表，${left.join("、")}没发布成，请单独看` : `${ok.length} 份进了课表`, left.length > 0, ok.length > 1 ? `撤回这 ${ok.length} 份` : "撤回", () => void this.run(async () => { for (const x of ok.reverse()) await call("POST", "/undo", x); return "已撤回，草稿还在"; }));
+      else this.say(left.length ? `${ok.length} 份进了课表，${left.join("、")}没发布成，请单独看` : `${ok.length} 份进了课表`, left.length > 0, "撤回", () => void this.run(async () => { for (const x of ok.reverse()) await call("POST", "/undo", x); return "已撤回，草稿还在"; }));
       await this.load();
     } });
   },
