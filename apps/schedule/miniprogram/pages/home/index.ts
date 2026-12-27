@@ -3,13 +3,13 @@ import type { Lesson, PlanLesson } from "../../../src/domain/agenda";
 import { DAY, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, monthKey, span, weekday } from "../../../src/domain/time";
 import { KINDS, familyOf } from "../../../src/domain/types";
 import type { ChangeRequest, Kind } from "../../../src/domain/types";
-import { THIS_WEEK, app, bar, call, months, now, strip, tap, weekAt, zh } from "../../lib";
+import { THIS_WEEK, account, app, bar, call, months, now, strip, tap, weekAt, zh } from "../../lib";
 
 interface FamilyPlan { id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
 const where = (l: Lesson) => (l.place === "网课" ? "线上" : l.place ? `${l.place}校区` : "待定");
 
 Page({
-  data: { bar: {}, weeks: [], index: THIS_WEEK, days: null, kids: [], child: "", title: "", into: "", motion: true, still: "", listKey: "0", pulling: false, error: "", cur: null, kind: "", reason: "personal", note: "", fee: "", busy: false, plan: null, planMonth: 0 },
+  data: { bar: {}, weeks: [], index: THIS_WEEK, days: null, kids: [], child: "", title: "", into: "", motion: true, still: "", listKey: "0", pulling: false, error: "", cur: null, kind: "", reason: "personal", note: "", fee: "", busy: false, plan: null, planMonth: 0, sel: 0 },
   lessons: [] as Lesson[], requests: [] as ChangeRequest[],
 
   onLoad() {
@@ -50,14 +50,14 @@ Page({
           cls: `${l.cancelled ? "off" : ""} ${l.endsAt <= t ? "over" : ""}`, soon: !l.cancelled && !asked && !!until, tag: l.cancelled ? "已取消" : asked ? (asked.kind === "move" ? "在商量换时间" : "请假处理中") : until };
       }),
     })) : null;
-    this.setData({ days, weeks: strip(t, mine, null), plan: this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, listKey: `${index}|${child}|${days ? 1 : 0}` });
+    this.setData({ days, weeks: strip(t, mine, this.data.sel || null), plan: this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, listKey: `${index}|${child}|${days ? 1 : 0}` });
   },
   asked(l: Lesson): ChangeRequest | undefined { return (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); },
 
   turn(e: any) { this.setData({ index: e.detail, into: "" }); this.draw(); void this.load(); },
   nextWeek() { this.setData({ index: this.data.index + 1, into: "" }); this.draw(); void this.load(); },
   today() { this.setData({ index: THIS_WEEK, into: "" }); this.draw(); },
-  jump(e: any) { tap(); this.setData({ into: "" }); this.setData({ into: `d${e.detail}` }); },
+  jump(e: any) { tap(); this.setData({ into: "", sel: e.detail, weeks: strip(now(), this.lessons, e.detail) }); this.setData({ into: `d${e.detail}` }); },
   kid(e: any) { tap(); this.setData({ child: e.currentTarget.dataset.id, into: "" }); this.draw(); },
   async pull() { this.setData({ pulling: true }); await this.load(); this.setData({ pulling: false }); },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
@@ -90,5 +90,5 @@ Page({
     wx.addPhoneCalendar({ title: l.title, startTime: l.startsAt / 1000, endTime: String(l.endsAt / 1000), location: where(l), alarm: true, alarmOffset: 3600, success: () => { this.shut(); this.say("已加到手机日历，提前一小时提醒"); }, fail: (e: any) => { if (!/cancel/.test(e.errMsg)) this.say("没加成，请在手机设置里允许微信使用日历", true); } });
   },
   review() { app().hand = this.data.plan; wx.navigateTo({ url: `/pages/review/index?child=${encodeURIComponent(this.data.kids.find((k: any) => k.id === this.data.child)?.name ?? "")}` }); },
-  out() { wx.showModal({ title: "退出登录？", content: "再进来要重新打开小程序登录", confirmText: "退出", success: (r: any) => { if (r.confirm) app().signOut(); } }); },
+  out() { account(this); },
 });

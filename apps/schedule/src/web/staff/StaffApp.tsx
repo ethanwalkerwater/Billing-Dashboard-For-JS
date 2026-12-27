@@ -20,11 +20,14 @@ import { Sync } from "./Sync";
 
 const PAGES = [["board", "课表", CalendarDays], ["plans", "下月排课", CalendarPlus], ["requests", "待处理", Inbox], ["people", "人员", UsersRound], ["sync", "并行", RefreshCw]] as const;
 type Page = (typeof PAGES)[number][0];
+const here = (): Page => PAGES.find(([p]) => p === location.hash.slice(1))?.[0] ?? "board";
 
 export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: () => void }) {
   const toast = useToast();
-  const [page, setPage] = useState<Page>(() => (PAGES.some(([p]) => p === location.hash.slice(1)) ? (location.hash.slice(1) as Page) : "board"));
-  const go = (p: Page) => { history.replaceState(null, "", `#${p}`); setPage(p); };
+  const [page, setPage] = useState<Page>(here);
+  // 走地址里的 #，浏览器的后退、前进和收藏都管用
+  useEffect(() => { const on = () => setPage(here()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
+  const go = (p: Page) => { location.hash = p; };
   const [state, setState] = useState<BoardState>({ view: innerWidth < 900 ? "day" : "week", day: dayStart(me.now), who: [], hide: [], drafts: false });
   const [ai, setAi] = useState(false);
   const [ghosts, setGhosts] = useState<Entry[]>([]);
@@ -65,6 +68,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
   }, [people.data, me, toast]);
 
   useEffect(() => { const f = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); go("board"); setAi((v) => !v); } }; addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
+  const items = <><button role="menuitemcheckbox" aria-checked={motion} onClick={() => { applyMotion(!motion); setMotion(!motion); }}>动效：{motion ? "开" : "关"}</button><button role="menuitem" onClick={logout}>退出登录</button></>;
   const label = PAGES.find(([p]) => p === page)![1];
   return (
     <Ctx.Provider value={ctx}>
@@ -72,11 +76,11 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
         <nav className="side" aria-label="主导航">
           <div className="brand"><img src={logo} alt="" width={26} height={25} /><div><b>菁仕教育</b><span>课表</span></div></div>
           <div className="nav">{PAGES.map(([p, t, I]) => <button key={p} title={t} aria-current={p === page ? "page" : undefined} onClick={() => go(p)}><I size={16} /><span>{t}</span>{p === "requests" && todo > 0 && <span className="count">{todo}</span>}</button>)}</div>
-          <div className="account">{menu && <div className="menu up" role="menu"><button role="menuitemcheckbox" aria-checked={motion} onClick={() => { applyMotion(!motion); setMotion(!motion); }}>动效：{motion ? "开" : "关"}</button><button role="menuitem" onClick={logout}>退出登录</button></div>}
+          <div className="account">{menu && <div className="menu up" role="menu">{items}</div>}
             <button aria-expanded={menu} onClick={() => setMenu(!menu)}><i>{me.name.slice(0, 1)}</i><span>{me.name}</span><ChevronsUpDown size={14} /></button></div>
         </nav>
         <main>
-          <div className="top"><span>课表</span>{page !== "board" && <><i>/</i><b>{label}</b></>}<div className="grow" />{page === "board" && !ai && <button className="btn sm" onClick={() => setAi(true)}><Sparkles size={15} />AI 排课<kbd>⌘K</kbd></button>}</div>
+          <div className="top"><span>课表</span>{page !== "board" && <><i>/</i><b>{label}</b></>}<div className="grow" />{page === "board" && !ai && <button className="btn sm" onClick={() => setAi(true)}><Sparkles size={15} />AI 排课<kbd>⌘K</kbd></button>}<div className="me-menu"><button className="icon" aria-label={`${me.name}的菜单`} aria-expanded={menu} onClick={() => setMenu(!menu)}><i>{me.name.slice(0, 1)}</i></button>{menu && <div className="menu" role="menu">{items}</div>}</div></div>
           <div className="page" key={page}>
             {page === "board" ? <Board state={state} set={(p) => setState((s) => ({ ...s, ...p }))} ghosts={ghosts} moving={moving} fresh={fresh} /> : page === "plans" ? <Plans /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { setState((s) => ({ ...s, who: [id], view: "week" })); go("board"); }} /> : <Sync />}
           </div>

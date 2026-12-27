@@ -17,6 +17,8 @@ export interface Proposal {
   groups: { title: string; options: ProposalOption[] }[];
   /** 起草下月课表：交给草稿页去做 */
   draft?: { students: string[]; month: string };
+  /** 排的是以后月份的课：放进这位学生那个月的草稿，家长确认了才进课表 */
+  plan?: { studentId: string; month: string };
   /** 某个时段有空的老师；mild = 有占用或要换校区 */
   who?: { from: number; to: number; list: { id: string; subjects: string[]; note: string }[] };
   free?: { teacher: string; days: { day: number; spans: [number, number][] }[] };
@@ -26,7 +28,7 @@ export interface Proposal {
   by: "rules" | "model";
 }
 
-interface Ctx { people: Person[]; now: number; load: (from: number, to: number) => Promise<Entry[]>; llm?: (prompt: string) => Promise<string> }
+interface Ctx { people: Person[]; now: number; load: (from: number, to: number) => Promise<Entry[]>; /** 还没发布的草稿，排课时也要躲开 */ drafts?: (from: number, to: number) => Promise<Entry[]>; llm?: (prompt: string) => Promise<string> }
 
 /** 一句话 → 可核对的改动清单。只提议，从不直接改课表 */
 export async function assist(text: string, ctx: Ctx): Promise<Proposal> {
@@ -80,12 +82,13 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   const single = to - from <= DAY;
   const window: [number, number] = i.toStart !== null ? [i.toStart, i.toStart + minutes] : i.window ?? [600, 1260];
   const perWeek = single ? 1 : i.perWeek ?? Math.max(1, past.filter((p) => p.types.includes(subject)).length);
-  const entries = await ctx.load(from - DAY, to + DAY);
+  const entries = [...(await ctx.load(from - DAY, to + DAY)), ...((await ctx.drafts?.(from - DAY, to + DAY)) ?? [])];
   const options = propose({ students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", price: last?.seats.find((s) => s.students.includes(student))?.price, minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window }, entries, ctx.now);
   const heard = `给${i.students.map(name).join("、")}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，每周 ${perWeek} 次`}，每次 ${minutes / 60} 小时${i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}`;
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
+  const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
   return {
-    heard,
+    heard, ...(i.students.length === 1 && months.size === 1 && month > monthKey(ctx.now) ? { plan: { studentId: student, month } } : {}),
     groups: [{
       title: "", options: options.map((o) => ({
         title: `${name(o.teacher)}，${o.pattern.map((p) => `${single ? dayLabel(o.slots[0].startsAt) : WEEKDAYS[p.weekday]} ${fromMinutes(p.start)}`).join("、")}`,

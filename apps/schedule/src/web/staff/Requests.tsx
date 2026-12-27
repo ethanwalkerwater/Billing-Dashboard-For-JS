@@ -38,23 +38,24 @@ function Row({ r }: { r: RequestRow }) {
   const [gone, setGone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [warn, setWarn] = useState(false);
+  const [why, setWhy] = useState("");
   const e = r.entry;
   const near = useEntries(dayStart(now), dayStart(now) + 21 * DAY);
   const slots = r.kind === "move" && e && r.status === "open" && near.entries ? moveSlots(e, near.entries, now, r.note) : [];
 
-  const chosen = own ? (() => { const s = Date.parse(`${own.day}T${own.start}:00+08:00`); return e && s > now ? { startsAt: s, endsAt: s + e.endsAt - e.startsAt } : null; })() : slots[pick] ?? null;
+  const chosen = own ? (() => { const s = Date.parse(`${own.day}T${own.start}:00+08:00`); return e && s > now && s !== e.startsAt ? { startsAt: s, endsAt: s + e.endsAt - e.startsAt } : null; })() : slots[pick] ?? null;
   // 第 3 步之前课表在飞书里改，这里只把申请关掉；课已经被删的也一样
   const direct = me.phase >= 3 && !!e;
   const bad = own && chosen && e ? findConflicts({ ...e, ...chosen }, near.entries ?? []) : [];
 
   const finish = async (status: "done" | "rejected") => {
-    if (status === "rejected" && !reply.trim()) { toast({ text: "写一句为什么，对方会看到", bad: true }); back.current?.focus(); return; }
+    if (status === "rejected" && !reply.trim()) { setWhy("不同意要写一句为什么，对方会看到"); back.current?.focus(); return; }
     const next = direct && status === "done" ? (r.kind === "move" ? { ...e, ...chosen! } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: tier || "提前取消-0%" } : s)) }) : null;
     setBusy(true);
     try {
-      await call("POST", "/requests/resolve", { id: r.id, status, reply, requestId: requestId(), allowWarn: warn, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
+      const { logs } = await call<{ logs?: string[] }>("POST", "/requests/resolve", { id: r.id, status, reply, requestId: requestId(), allowWarn: warn, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
       setGone(true);
-      toast({ text: status === "rejected" ? "已回复，课表没动" : !direct ? "已告诉对方" : r.kind === "move" ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课" });
+      toast({ text: status === "rejected" ? "已回复，课表没动" : !direct ? "已告诉对方" : r.kind === "move" ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", action: logs?.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids: logs, request: r.id }).then(() => { invalidate("/requests"); invalidate("/entries"); toast({ text: "已撤回，申请回到待处理" }); }, (x: Error) => toast({ text: x.message, bad: true })) } : undefined });
       setTimeout(() => { invalidate("/requests"); invalidate("/entries"); }, 260);
     } catch (x) { if (x instanceof ApiError && x.extra.confirm) setWarn(true); if (x instanceof ApiError && x.extra.stale) invalidate("/"); toast({ text: (x as Error).message, bad: true }); }
     setBusy(false);
@@ -66,13 +67,14 @@ function Row({ r }: { r: RequestRow }) {
         <p><b>{r.who}</b>{r.role === "teacher" ? "老师" : ""}{r.kind === "move" ? "想换时间" : r.reason === "sick" ? "请病假" : "请假"}<span className="quiet">{ago(now - r.createdAt)}</span></p>
         {e ? <button className="req-entry" onClick={() => open(e)}><Glyph kind={e.kind} size={14} />{slotText(e)} {e.title}</button> : <span className="quiet">这节课已经不在课表里</span>}
         {r.note && <blockquote>{r.note}</blockquote>}
-        {r.status !== "open" && <p className="quiet">{r.status === "done" ? "已处理" : r.status === "withdrawn" ? "对方撤回了" : "没同意"}{r.reply && `：${r.reply}`}</p>}
+        {r.status !== "open" && <p className="quiet">{r.status === "done" ? "已同意" : r.status === "withdrawn" ? "对方撤回了" : "没同意"}{r.result && `，${r.result}`}{r.reply && `：${r.reply}`}</p>}
       </div>
       {r.status === "open" && <div className="req-act">
-        {r.kind === "move" ? near.entries && (<div className="chips" role="radiogroup" aria-label="改到">{slots.map((s, i) => <button key={s.startsAt} role="radio" aria-checked={!own && i === pick} onClick={() => { setOwn(null); setPick(i); }}>{dayLabel(s.startsAt)} {WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</button>)}{e && <button role="radio" aria-checked={!!own} onClick={() => setOwn({ day: dateKey(Math.max(e.startsAt, now)), start: clock(e.startsAt) })}>自选时间</button>}{own && <span className="own"><input type="date" aria-label="日期" min={dateKey(now)} value={own.day} onChange={(x) => setOwn({ ...own, day: x.target.value })} /><input type="time" step={900} aria-label="开始" value={own.start} onChange={(x) => setOwn({ ...own, start: x.target.value })} />{!chosen ? <span className="quiet">选一个之后的时间</span> : bad[0] && <span className="why">{conflictText(bad[0], name)}</span>}</span>}</div>) : r.role === "student" && e?.kind !== "evening" && <label className="tier"><span>收费</span><select value={tier} onChange={(x) => setTier(x.target.value)}>{CANCEL_TIERS.map((t) => <option key={t}>{t}</option>)}</select></label>}
-        <input ref={back} value={reply} onChange={(x) => setReply(x.target.value)} placeholder="给对方回一句" aria-label="回复" />
+        {r.kind === "move" ? near.entries && (<div className="chips" role="radiogroup" aria-label="改到">{slots.map((s, i) => <button key={s.startsAt} role="radio" aria-checked={!own && i === pick} onClick={() => { setOwn(null); setPick(i); }}>{dayLabel(s.startsAt)} {WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</button>)}{e && <button role="radio" aria-checked={!!own} onClick={() => setOwn({ day: "", start: "" })}>自选时间</button>}{own && <span className="own"><input type="date" aria-label="日期" min={dateKey(now)} value={own.day} onChange={(x) => setOwn({ ...own, day: x.target.value })} /><input type="time" step={900} aria-label="开始" value={own.start} onChange={(x) => setOwn({ ...own, start: x.target.value })} />{!chosen ? <span className="quiet">{own.day && own.start ? "选一个以后的、和原来不同的时间" : "选日期和时间"}</span> : bad[0] && <span className="why">{conflictText(bad[0], name)}</span>}</span>}</div>) : r.role === "student" && e?.kind !== "evening" && <label className="tier"><span>收费</span><select value={tier} onChange={(x) => setTier(x.target.value)}>{CANCEL_TIERS.map((t) => <option key={t}>{t}</option>)}</select></label>}
+        <input ref={back} value={reply} aria-invalid={!!why} onChange={(x) => { setReply(x.target.value); setWhy(""); }} placeholder="给对方回一句" aria-label="回复" />
         <button className="btn sm" disabled={busy} onClick={() => finish("rejected")}>不同意</button>
-        <button className="btn sm primary" disabled={busy || (direct && r.kind === "move" && (!chosen || bad.some((c) => c.level === "stop")))} onClick={() => finish("done")}>{!direct ? (e ? "已在飞书改好" : "知道了") : warn ? "知道了，仍然保存" : r.kind === "move" ? "改时间" : "取消这节课"}</button>
+        <button className="btn sm primary" disabled={busy || (direct && r.kind === "move" && (!chosen || bad.some((c) => c.level === "stop")))} onClick={() => finish("done")}>{!direct ? (e ? "已在飞书改好" : "知道了") : warn ? "仍然改" : r.kind === "move" ? "改时间" : "取消这节课"}</button>
+        {why && <span className="why">{why}</span>}
       </div>}
     </div></li>
   );

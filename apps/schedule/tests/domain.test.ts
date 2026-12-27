@@ -1,4 +1,4 @@
-import { buildEntry, formOf, missingIn } from "../src/domain/staff";
+import { buildEntry, formOf, lastPrice, missingIn, shortTitle } from "../src/domain/staff"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -9,7 +9,7 @@ import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
 import { DAY, HOUR, at, clock, dateKey, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
-import type { Person, Plan } from "../src/domain/types";
+import type { Entry, Person, Plan } from "../src/domain/types";
 
 let n = 0;
 const row = (o: Partial<Row> & { on: string; from: string; to: string }): Row => {
@@ -167,4 +167,13 @@ test("AI 读得懂：谁有空、取消谁的课、学生请假", () => {
   assert.equal(readCommand("取消明天韩书言的课", people, now).type, "cancel");
   assert.equal(readCommand("林听澜明天请假", people, now).type, "cancel");
   assert.equal(readCommand("韩书言明天请假", people, now).type, "leave");
+});
+
+test("新课带出上次同科的单价；格子里的科目写短；日历文件是标准时间", () => {
+  const e = (day: string, title: string, price: string) => ({ id: day, rev: 1, kind: "one", title, startsAt: at(day, "15:00"), endsAt: at(day, "17:00"), place: "文定", seats: [{ rid: null, teachers: ["甲"], students: ["s1"], types: [title], method: "", price, cancel: "", promo: "", info: "", tz: null, calendar: "" }] }) as Entry;
+  const all = [e("2026-12-02", "IG数学", "700"), e("2026-12-09", "IG数学", "800"), e("2026-12-16", "IG物理", "900"), e("2026-12-20", "IG数学", "")];
+  assert.equal(lastPrice(all, "s1", "IG数学", at("2026-12-26", "10:00")), "800");
+  assert.equal(lastPrice(all, "s1", "雅思", at("2026-12-26", "10:00")), "");
+  assert.equal(shortTitle("A-Level经济"), "AL经济"); assert.equal(shortTitle("Alevel数学(M1)"), "AL数学(M1)");
+  assert.match(icsOf({ ...e("2026-12-28", "IG数学", ""), teachers: ["甲", "乙"] }), /DTSTART:20261228T070000Z\r\n/);
 });

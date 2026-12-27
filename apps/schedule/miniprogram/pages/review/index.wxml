@@ -3,7 +3,7 @@
   <view wx:if="{{done}}" class="finish"><view class="ring"><view class="tick"></view></view><view class="big">{{doneText}}</view><view class="sub">{{doneSub}}</view><button class="btn primary full" hover-class="down" bindtap="leave">回到课表</button></view>
   <block wx:else>
   <view class="fill mid" wx:for="{{[i]}}" wx:key="*this" wx:for-item="k">
-    <view class="q {{dir}}">
+    <view class="q {{dir}} {{out}}">
       <scroll-view scroll-y class="fill" enhanced show-scrollbar="{{false}}">
         <block wx:if="{{g}}">
           <view wx:if="{{i === 0 && note}}" class="from">{{note}}</view>

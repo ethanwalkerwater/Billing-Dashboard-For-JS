@@ -1,6 +1,6 @@
 import type { Conflict } from "../../../src/domain/conflict";
 import { findConflicts } from "../../../src/domain/conflict";
-import { buildEntry, conflictText, formOf, missingIn } from "../../../src/domain/staff";
+import { buildEntry, conflictText, formOf, lastPrice, missingIn } from "../../../src/domain/staff";
 import type { EntryForm } from "../../../src/domain/staff";
 import { DAY, HOUR, WEEKDAYS, at, clock, dateKey, dayLabel, toMinutes, fromMinutes, weekday } from "../../../src/domain/time";
 import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, familyOf } from "../../../src/domain/types";
@@ -26,28 +26,32 @@ Page({
     await this.near();
   },
   /** 查撞课要用前后的课，改了日期就补读那个月 */
-  async near() { const f = this.f as EntryForm; try { await months<Entry>(f.startsAt - DAY, f.endsAt + DAY, false); this.draw(); } catch (e: any) { this.say(e.message, true); } },
+  async near() { const f = this.f as EntryForm; try { await months<Entry>(f.startsAt - 35 * DAY, f.endsAt + DAY, false); this.draw(); } catch (e: any) { this.say(e.message, true); } },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
   set(p: Partial<EntryForm>) { this.f = { ...this.f, ...p }; this.setData({ sure: false }); this.draw(); },
 
+  /** 新加的学生带上他上次同一科的单价；手动改过的不动 */
+  priced(): EntryForm { const f = this.f as EntryForm; return { ...f, prices: Object.fromEntries(f.students.map((s) => [s, f.prices[s] ?? lastPrice(held<Entry>(), s, f.title, f.startsAt)])) }; },
   draw() {
-    const f = this.f as EntryForm, all = this.people as Person[], name = (id: string) => all.find((p) => p.id === id)?.name ?? id, fam = familyOf(f.kind);
+    const f = this.priced() as EntryForm, all = this.people as Person[], name = (id: string) => all.find((p) => p.id === id)?.name ?? id, fam = familyOf(f.kind);
     const missing = missingIn(f);
     const list: EntryInput[] = this.list();
     const bad: Conflict[] = missing ? [] : list.flatMap((x) => findConflicts({ ...x, id: this.entry?.id }, held<Entry>()));
     const min = Math.round((f.endsAt - f.startsAt) / 60000);
-    this.bad = bad;
+    const free = !missing && (f.kind === "one" || f.kind === "group") ? f.students.filter((s) => !f.prices[s] && !f.cancels[s]) : [];
+    const notes = [...bad.map((c) => conflictText(c, name)), ...(free.length ? [`${free.map(name).join("、")}没有单价`] : [])];
+    this.bad = notes;
     this.setData({
       f, fam, famAt: FAMS.indexOf(fam), kinds: (Object.keys(KINDS) as Kind[]).filter((k) => KINDS[k].family === fam).map((id) => ({ id, t: KINDS[id].label })),
       subjects: fam === "lesson" ? [...new Set(all.filter((p) => p.role === "teacher" && f.teachers.includes(p.id)).flatMap((p) => p.subjects ?? []))].slice(0, 8) : [],
       who: { t: f.teachers.map(name).join("、"), s: f.students.map(name).join("、") }, hasKids: fam !== "meeting" || f.kind === "parent" || f.kind === "consult",
       day: dateKey(f.startsAt), dayText: `${dayLabel(f.startsAt)} ${WEEKDAYS[weekday(f.startsAt)]}`, a: clock(f.startsAt), b: clock(f.endsAt), len: min > 0 ? (min % 60 ? `${min} 分钟` : `${min / 60} 小时`) : "",
       seats: fam === "lesson" ? f.students.map((id) => ({ id, name: name(id), price: f.prices[id] ?? "", cancel: f.cancels[id] ?? "", at: (CANCEL_TIERS as readonly string[]).indexOf(f.cancels[id] ?? "") + 1 })) : [],
-      bad: bad.slice(0, 3).map((c) => conflictText(c, name)).concat(bad.length > 3 ? [`还有 ${bad.length - 3} 处`] : []), stop: bad.some((c) => c.level === "stop"), missing,
+      bad: notes.slice(0, 3).concat(notes.length > 3 ? [`还有 ${notes.length - 3} 处`] : []), stop: bad.some((c) => c.level === "stop"), missing,
     });
   },
   list(): EntryInput[] {
-    const one = buildEntry(this.f, this.entry, this.people), n = this.entry ? 1 : REPEAT[this.data.rep];
+    const one = buildEntry(this.priced(), this.entry, this.people), n = this.entry ? 1 : REPEAT[this.data.rep];
     return Array.from({ length: n }, (_, i) => ({ ...one, startsAt: one.startsAt + i * 7 * DAY, endsAt: one.endsAt + i * 7 * DAY, seats: i ? one.seats.map((s) => ({ ...s, rid: null })) : one.seats }));
   },
   family(e: any) { tap(); this.set({ kind: FIRST[e.currentTarget.dataset.f as Family] }); },
@@ -72,7 +76,7 @@ Page({
     try { for (let i = 0; i < REPEAT[this.data.rep]; i += 4) await months<Entry>(this.f.startsAt + i * 7 * DAY, this.f.startsAt + (i + 4) * 7 * DAY, false); } catch (x: any) { this.say(x.message, true); }
     this.draw();
   },
-  price(e: any) { this.f = { ...this.f, prices: { ...this.f.prices, [e.currentTarget.dataset.id]: String(e.detail.value).replace(/[^\d.]/g, "") } }; },
+  price(e: any) { this.f = { ...this.f, prices: { ...this.f.prices, [e.currentTarget.dataset.id]: String(e.detail.value).replace(/[^\d.]/g, "") } }; this.draw(); },
   cancel(e: any) { const v = Number(e.detail.value); this.set({ cancels: { ...this.f.cancels, [e.currentTarget.dataset.id]: v ? CANCEL_TIERS[v - 1] : "" } }); },
 
   async write(changes: Change[], done: string) {

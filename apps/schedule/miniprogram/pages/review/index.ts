@@ -4,7 +4,7 @@ import { dayLabel } from "../../../src/domain/time";
 import { app, bar, call, tap } from "../../lib";
 
 Page({
-  data: { bar: {}, still: "", steps: [], i: 0, g: null, asking: false, dir: "", count: 0, message: "", note: "", err: "", busy: false, done: false, doneText: "", doneSub: "" },
+  data: { bar: {}, still: "", steps: [], i: 0, g: null, asking: false, dir: "", out: "", count: 0, message: "", note: "", err: "", busy: false, done: false, doneText: "", doneSub: "" },
   onLoad(q: any) {
     const plan = app().hand;
     if (!plan) { wx.reLaunch({ url: "/pages/index/index" }); return; }
@@ -26,9 +26,11 @@ Page({
     });
     this.keep();
   },
+  /** 旧的一题先退场，再换下一题 */
+  step(i: number, dir: string) { if (this.data.out) return; if (this.data.still) { this.show(i, dir); return; } this.setData({ out: dir === "prev" ? "out-down" : "out-up" }); setTimeout(() => { this.setData({ out: "" }); this.show(i, dir); }, 130); },
   keep() { wx.setStorageSync(this.key, { i: this.data.i, no: this.no, message: this.data.message }); },
-  back() { if (this.data.done || !this.data.i) { this.leave(); return; } this.show(this.data.i - 1, "prev"); },
-  next() { tap(); this.show(this.data.i + 1, ""); },
+  back() { if (this.data.done || !this.data.i) { this.leave(); return; } this.step(this.data.i - 1, "prev"); },
+  next() { tap(); this.step(this.data.i + 1, ""); },
   fine() { for (const x of this.groups[this.data.i].items) delete this.no[x.id]; this.next(); },
   some() { const g = this.groups[this.data.i]; if (g.items.length === 1) this.no[g.items[0].id] = ""; this.show(this.data.i, this.data.dir, true); },
   toggle(e: any) {
@@ -45,8 +47,8 @@ Page({
     try {
       await call("POST", "/plans/reply", { id: this.plan.id, rev: this.plan.rev, notes: this.no, message: this.data.message });
       wx.removeStorageSync(this.key); tap("medium");
-      const n = Object.keys(this.no).length, m = Number(this.plan.month.slice(5)), asked = n > 0 || !!this.data.message;
-      this.setData({ done: true, doneText: asked ? "已经告诉教务" : `${m} 月的课确认好了`, doneSub: n ? `想改的 ${n} 节，教务调好后会再请你看` : asked ? "教务看过会回复你" : `${this.child}的课，教务放进课表后就能看到` });
+      const n = Object.keys(this.no).length, m = Number(this.plan.month.slice(5)), asked = n > 0 || !!this.data.message.trim();
+      this.setData({ done: true, doneText: asked ? "已经告诉教务" : `${m} 月的课确认好了`, doneSub: n ? `想改的 ${n} 节，教务调好后会再请你看` : asked ? "看过会回复你" : `${this.child}的课，教务放进课表后就能看到` });
     } catch (e: any) { this.setData({ err: e.message }); }
     this.setData({ busy: false });
   },

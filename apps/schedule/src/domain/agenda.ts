@@ -20,6 +20,11 @@ export function byDay<T extends { startsAt: number }>(list: T[]): { day: number;
   for (const l of [...list].sort((a, b) => a.startsAt - b.startsAt)) m.set(dayStart(l.startsAt), [...(m.get(dayStart(l.startsAt)) ?? []), l]);
   return [...m].sort((a, b) => a[0] - b[0]).map(([day, l]) => ({ day, list: l }));
 }
+/** 手机日历能直接打开的 .ics */
+export function icsOf(l: Pick<Lesson, "id" | "title" | "startsAt" | "endsAt" | "place" | "teachers">): string {
+  const t = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, ""), text = (s: string) => s.replace(/[\\;,]/g, "\\$&").replace(/\n/g, "\\n");
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//jingshi//schedule//CN", "BEGIN:VEVENT", `UID:${l.id}@schedule`, `DTSTAMP:${t(l.startsAt)}`, `DTSTART:${t(l.startsAt)}`, `DTEND:${t(l.endsAt)}`, `SUMMARY:${text(l.title)}`, `LOCATION:${text(l.place)}`, `DESCRIPTION:${text(l.teachers.join("、"))}`, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+}
 /** 学生在国外时，附上当地时间 */
 export const localTime = (l: Pick<Lesson, "startsAt" | "tz">) => (l.tz ? `当地 ${clock(l.startsAt + l.tz * HOUR)}${dayStart(l.startsAt + l.tz * HOUR) < dayStart(l.startsAt) ? "，前一天" : ""}` : "");
 

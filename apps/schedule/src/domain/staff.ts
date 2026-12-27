@@ -8,6 +8,13 @@ import type { Entry, EntryInput, Kind, Person } from "./types";
 
 /** 家长孩子的英文名留着太长，块里只写中文名 */
 export const short = (name: string) => (/^[\u4e00-\u9fa5]/.test(name) ? name.split(" ")[0] : name);
+/** 周视图格子窄，A-Level 写成 AL */
+export const shortTitle = (t: string) => t.replace(/A-?Level\s*/gi, "AL");
+/** 这位学生最近一次上同一科的单价，没有就是空 */
+export function lastPrice(all: Entry[], student: string, title: string, before: number): string {
+  const want = title.split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
+  return all.filter((e) => e.startsAt < before).sort((a, b) => b.startsAt - a.startsAt).flatMap((e) => e.seats).find((s) => s.students.includes(student) && s.price && s.types.some((t) => want.includes(t)))?.price ?? "";
+}
 export function whoLine(e: Entry, name: (id: string) => string, row = ""): string {
   const s = studentsOf(e).map((x) => short(name(x)));
   if (s.length) return s.length > 2 ? `${s.slice(0, 2).join("、")}等 ${s.length} 人` : s.join("、");

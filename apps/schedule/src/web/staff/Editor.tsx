@@ -1,7 +1,7 @@
 import { Trash2 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { findConflicts } from "@/domain/conflict";
-import { buildEntry, formOf, missingIn } from "@/domain/staff";
+import { buildEntry, formOf, lastPrice, missingIn } from "@/domain/staff";
 import { DAY, HOUR, at, clock, dateKey, dayLabel, isMonth, span, toMinutes } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, PLACES, familyOf } from "@/domain/types";
 import type { Change, Entry, EntryInput, Family, Kind } from "@/domain/types";
@@ -43,20 +43,25 @@ export function Editor({ entry, seed, readOnly, onClose }: { entry?: Entry; seed
   const startsAt = valid ? at(day, a) : start, endsAt = valid ? at(day, b) : start + HOUR;
   const near = useEntries(startsAt - DAY, startsAt + ((weeks - 1) * 7 + 1) * DAY);
 
-  const form = { kind, title, teachers, students, startsAt, endsAt, place, info, prices, cancels };
-  const first = useRef("");
-  if (!first.current) first.current = JSON.stringify(form);
-  const next = useMemo(() => buildEntry(form, entry, people), [kind, title, startsAt, endsAt, place, teachers, students, info, prices, cancels, people, entry]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 新加的学生带上他上次同一科的单价；手动改过的不动
+  const past = useEntries(startsAt - 35 * DAY, startsAt);
+  const priceOf = Object.fromEntries(students.map((s) => [s, prices[s] ?? lastPrice(past.entries ?? [], s, title, startsAt)]));
+  const typed = JSON.stringify({ kind, title, teachers, students, startsAt, endsAt, place, info, prices, cancels });
+  const form = { kind, title, teachers, students, startsAt, endsAt, place, info, prices: priceOf, cancels };
+  const first = useRef(typed);
+  const next = useMemo(() => buildEntry(form, entry, people), [kind, title, startsAt, endsAt, place, teachers, students, info, JSON.stringify(priceOf), cancels, people, entry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const all = near.entries ?? [];
   const repeat = Array.from({ length: weeks }, (_, i): EntryInput => ({ ...next, startsAt: next.startsAt + i * 7 * DAY, endsAt: next.endsAt + i * 7 * DAY, seats: i ? next.seats.map((s) => ({ ...s, rid: null })) : next.seats }));
   const bad = repeat.flatMap((x) => findConflicts({ ...x, id: entry?.id }, all));
   const stop = bad.some((c) => c.level === "stop");
-  const dirty = !locked && JSON.stringify(form) !== first.current;
+  const dirty = !locked && typed !== first.current;
   const missing = valid ? missingIn(form) : "结束要晚于开始";
 
+  const free = kind === "one" || kind === "group" ? students.filter((s) => !priceOf[s] && !cancels[s]) : [];
+  const notes = [...bad.map((c) => conflictText(c, name)), ...(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [])];
   const save = async () => {
-    if (bad.length && !sure) { setSure(true); return; }
+    if (notes.length && !sure) { setSure(true); return; }
     setBusy(true);
     const changes: Change[] = entry ? [{ op: "update", id: entry.id, rev: entry.rev, entry: { ...next, id: entry.id } }] : repeat.map((x) => ({ op: "create", entry: x }));
     const ok = await apply({ changes, done: entry ? "已保存" : weeks > 1 ? `已新建 ${weeks} 节` : "已新建" });
@@ -69,11 +74,11 @@ export function Editor({ entry, seed, readOnly, onClose }: { entry?: Entry; seed
 
   return (
     <Sheet title={entry ? entry.title : "新建日程"} onClose={onClose} dirty={dirty} footer={locked ? <p className="quiet">{readOnly ? "这是还没发布的草稿，到「下月排课」里改" : "现在课表以飞书为准，这里只能看"}</p> : <>
-      {bad.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><ConflictMark label={stop ? "撞课，不能保存" : "请留意"} /><ul>{bad.slice(0, 4).map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}{bad.length > 4 && <li>还有 {bad.length - 4} 处</li>}</ul></div>}
-      {entry && entry.startsAt > now && (ask ? <span className="sure">删掉就找不回来了<button className="btn sm danger" disabled={busy} onClick={remove}>删除</button><button className="btn sm" onClick={() => setAsk(false)}>留着</button></span> : <button className="btn ghost" onClick={() => setAsk(true)}><Trash2 size={16} />删除</button>)}
+      {notes.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><ConflictMark label={stop ? "撞课，不能保存" : "请留意"} /><ul>{notes.slice(0, 4).map((t, i) => <li key={i}>{t}</li>)}{notes.length > 4 && <li>还有 {notes.length - 4} 处</li>}</ul></div>}
+      {entry && entry.startsAt > now && (ask ? <span className="sure">删掉后可以马上撤回<button className="btn sm danger" disabled={busy} onClick={remove}>删除</button><button className="btn sm" onClick={() => setAsk(false)}>留着</button></span> : <button className="btn ghost" onClick={() => setAsk(true)}><Trash2 size={16} />删除</button>)}
       <div className="grow" />
       {missing && <span className="quiet">{missing}</span>}
-      <button className="btn primary" disabled={busy || !!missing || stop} onClick={save}>{busy ? "正在写入飞书" : sure && bad.length ? "知道了，仍然保存" : "保存"}</button></>}>
+      <button className="btn primary" disabled={busy || !!missing || stop} onClick={save}>{busy ? "正在写入飞书" : sure && notes.length ? "仍然保存" : "保存"}</button></>}>
       <fieldset disabled={locked} className="form">
         <Segmented label="大类" value={family} onChange={(f) => setKind(FIRST[f])} options={[{ id: "lesson", label: "课程" }, { id: "meeting", label: "会议" }, { id: "block", label: "占用" }]} />
         {family !== "block" && <div className="kinds" role="radiogroup" aria-label="类型">{kindsIn(family).map((k) => <button type="button" key={k} role="radio" aria-checked={k === kind} className={`kind k-${k}`} onClick={() => setKind(k)}><Glyph kind={k} size={14} />{KINDS[k].label}</button>)}</div>}
@@ -87,7 +92,7 @@ export function Editor({ entry, seed, readOnly, onClose }: { entry?: Entry; seed
         </div>
         {family !== "block" && <div className="field"><span>地点</span><div className="chips" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === place} onClick={() => setPlace(p)}>{p}</button>)}</div></div>}
         {!entry && family !== "block" && <label className="field"><span>重复</span><select value={weeks} onChange={(e) => setWeeks(Number(e.target.value))}><option value={1}>只这一次</option>{[2, 4, 8, 12].map((n) => <option key={n} value={n}>每周一次，共 {n} 次</option>)}</select></label>}
-        {family === "lesson" && students.length > 0 && <div className="seats"><div className="seats-h"><span>学生</span><span>单价</span><span>取消</span></div>{students.map((s) => <div key={s} className={cancels[s] ? "off" : ""}><b>{name(s)}</b><input inputMode="decimal" aria-label={`${name(s)}单价`} value={prices[s] ?? ""} onChange={(e) => setPrices({ ...prices, [s]: e.target.value.replace(/[^\d.]/g, "") })} /><select aria-label={`${name(s)}取消`} value={cancels[s] ?? ""} onChange={(e) => setCancels({ ...cancels, [s]: e.target.value })}><option value="">正常上课</option>{CANCEL_TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select></div>)}</div>}
+        {family === "lesson" && students.length > 0 && <div className="seats"><div className="seats-h"><span>学生</span><span>单价</span><span>取消</span></div>{students.map((s) => <div key={s} className={cancels[s] ? "off" : ""}><b>{name(s)}</b><input inputMode="decimal" aria-label={`${name(s)}单价`} value={priceOf[s]} onChange={(e) => setPrices({ ...prices, [s]: e.target.value.replace(/[^\d.]/g, "") })} /><select aria-label={`${name(s)}取消`} value={cancels[s] ?? ""} onChange={(e) => setCancels({ ...cancels, [s]: e.target.value })}><option value="">正常上课</option>{CANCEL_TIERS.map((t) => <option key={t} value={t}>{t}</option>)}</select></div>)}</div>}
         {family === "meeting" && <label className="field"><span>会议内容</span><textarea rows={3} value={info} onChange={(e) => setInfo(e.target.value)} /></label>}
       </fieldset>
       {entry && <p className="quiet when-now">{dayLabel(entry.startsAt)} {span(entry.startsAt, entry.endsAt)}</p>}

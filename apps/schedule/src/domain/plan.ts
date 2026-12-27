@@ -39,6 +39,9 @@ export function draftItems(patterns: Pattern[], month: string, studentId: string
   return out;
 }
 
+/** AI 排的下月课先进草稿，不直接进正式课表 */
+export const itemOf = (e: Omit<Entry, "id" | "rev">): PlanItem => { const s = e.seats[0]; return { id: "", kind: e.kind, title: e.title, startsAt: e.startsAt, endsAt: e.endsAt, place: e.place, teachers: s.teachers, types: s.types, method: s.method, price: s.price }; };
+
 export const itemSlot = (item: PlanItem, studentId: string) => ({
   kind: item.kind, startsAt: item.startsAt, endsAt: item.endsAt, place: item.place,
   seats: makeSeats(item.kind, { teachers: item.teachers, students: [studentId], types: item.types, method: item.method }),

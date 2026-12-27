@@ -7,7 +7,8 @@
   </view>
   <view wx:if="{{plan && plan.status === 'sent'}}" class="call" hover-class="down" bindtap="review" aria-role="button"><text>{{planMonth}} 月的课排好了，请看一下</text><view class="i i-chevron-right"></view></view>
   <view wx:elif="{{plan && plan.status === 'confirmed'}}" class="state"><view class="i i-check"></view><text class="grow">{{planMonth}} 月的课已确认，等教务放进课表</text><text class="again" bindtap="review">再看看</text></view>
-  <view wx:elif="{{plan && plan.status === 'changes'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月想改的已经告诉教务</text><text class="again" bindtap="review">再看看</text></view>
+  <view wx:elif="{{plan && plan.status === 'changes'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课已经告诉教务，等回复</text><text class="again" bindtap="review">再看看</text></view>
+  <view wx:elif="{{plan && plan.status === 'adjusting'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课教务在调整，好了会再请你看</text></view>
   <x-week weeks="{{weeks}}" index="{{index}}" bind:turn="turn" bind:day="jump" />
   <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{into}}" scroll-with-animation="{{motion}}" refresher-enabled refresher-triggered="{{pulling}}" bindrefresherrefresh="pull">
     <view class="list">
@@ -23,7 +24,7 @@
           </view>
         </view>
       </view></block>
-      <view class="out" bindtap="out">退出登录</view>
+      <view class="out" bindtap="out" aria-role="button">动效、退出登录</view>
     </view>
   </scroll-view>
 

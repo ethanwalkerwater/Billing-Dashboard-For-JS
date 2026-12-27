@@ -18,7 +18,7 @@
   <view class="foot" style="padding-bottom: {{bar.safe + 12}}px">
     <view wx:if="{{locked}}" class="quiet tc">现在课表以飞书为准，这里只能看</view>
     <block wx:else><view wx:if="{{bad.length}}" class="bads {{stop ? 'stop' : ''}} rise"><view class="hd"><view class="i s i-triangle-alert"></view>{{stop ? '撞课，不能保存' : '请留意'}}</view><view wx:for="{{bad}}" wx:key="*this">{{item}}</view></view>
-    <button class="btn primary full" hover-class="down" disabled="{{busy || missing || stop}}" bindtap="save">{{busy ? '正在写入' : missing || (sure && bad.length ? '知道了，仍然保存' : '保存')}}</button></block>
+    <button class="btn primary full" hover-class="down" disabled="{{busy || missing || stop}}" bindtap="save">{{busy ? '正在写入' : missing || (sure && bad.length ? '仍然保存' : '保存')}}</button></block>
   </view>
   <x-snack id="snack" lift="{{bar.safe + 84}}" />
 </view>

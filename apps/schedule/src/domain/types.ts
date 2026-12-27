@@ -86,6 +86,13 @@ export interface Person {
 export type PlanStatus = "draft" | "sent" | "changes" | "confirmed" | "published";
 export const PLAN_STATUS: Record<PlanStatus, string> = { draft: "没发", sent: "等家长回复", changes: "家长想改", confirmed: "家长已确认", published: "已进课表" };
 
+/** 发过又改了、还没再发：家长那边正等着，要和「没发」分开 */
+export const planState = (p: Pick<Plan, "status" | "sentAt">): PlanStatus | "stale" => (p.status === "draft" && p.sentAt ? "stale" : p.status);
+export const planLabel = (p: Pick<Plan, "status" | "sentAt">) => { const s = planState(p); return s === "stale" ? "改了没发" : PLAN_STATUS[s]; };
+const PLAN_ORDER = ["stale", "changes", "confirmed", "sent", "draft", "published"];
+/** 要教务动手的排前面 */
+export const byPlan = (a: Plan, b: Plan) => PLAN_ORDER.indexOf(planState(a)) - PLAN_ORDER.indexOf(planState(b)) || (b.repliedAt ?? 0) - (a.repliedAt ?? 0);
+
 export interface PlanItem {
   id: string;
   kind: Kind;
@@ -113,6 +120,8 @@ export interface Plan {
   note: string;
   sentAt: number | null;
   repliedAt: number | null;
+  /** 发布前是什么状态，撤回发布时用 */
+  publishedFrom?: PlanStatus;
   rev: number;
 }
 
@@ -132,6 +141,8 @@ export interface ChangeRequest {
   createdAt: number;
   status: RequestStatus;
   reply: string;
+  /** 处理完课表变成了什么样 */
+  result?: string;
 }
 
 /** 一处改动：人手动改、AI 提议、草稿发布，都走这一种，同一条写入路径 */

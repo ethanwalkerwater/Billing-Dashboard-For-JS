@@ -1,6 +1,7 @@
 import { ArrowUp, Check, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { fromMinutes, dayLabel, WEEKDAYS, weekday } from "@/domain/time";
+import { itemOf } from "@/domain/plan";
 import type { Entry } from "@/domain/types";
 import type { Proposal, ProposalOption } from "@/server/assistant";
 import { call, invalidate } from "../client";
@@ -39,6 +40,8 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
   const go = async (which: number[]) => {
     const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
     setBusy(true);
+    // 以后月份的课先进草稿，家长确认了才进课表
+    if (p!.plan) { try { await call("POST", "/plans/add", { ...p!.plan, items: list.flatMap((c) => (c.op === "create" ? [itemOf(c.entry)] : [])) }); invalidate("/plans"); goPlans(); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
     if (await apply({ changes: list, via: "ai", done: `已改 ${list.length} 个日程` })) { const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d); }
     setBusy(false);
   };
@@ -60,7 +63,7 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
             {g.title && <h3>{g.title}</h3>}
             {done.has(i) ? <p className="ok"><Check size={16} />已写进课表</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
               <div role="radiogroup" aria-label={g.title || "方案"}>{g.options.map((o, k) => <button key={k} role="radio" aria-checked={pick[i] === k} className="option" onClick={() => choose(i, k)}><b>{o.title}</b>{o.detail && <span>{o.detail}</span>}{o.warnings.length > 0 && <span className="warnline"><ConflictMark label="请留意" />{conflictText(o.warnings[0], name)}{o.warnings.length > 1 && `，还有 ${o.warnings.length - 1} 处`}</span>}</button>)}</div>
-              <button className="btn primary sm" disabled={busy || pick[i] === undefined || me.phase < 3} onClick={() => go([i])} hidden={p.groups.length > 1}>{me.phase < 3 ? "现在只能看方案" : "就这样排"}</button></>}
+              <button className="btn primary sm" disabled={busy || pick[i] === undefined || (!p.plan && me.phase < 3)} onClick={() => go([i])} hidden={p.groups.length > 1}>{p.plan ? `放进 ${Number(p.plan.month.slice(5))} 月草稿` : me.phase < 3 ? "现在只能看方案" : "就这样排"}</button></>}
           </div>)}
           {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
           {p.draft && <button className="btn primary sm" disabled={busy} onClick={plan}>{busy ? "正在起草" : "开始起草"}</button>}

@@ -1,5 +1,5 @@
 import type { Lesson } from "../src/domain/agenda";
-import { DAY, WEEKDAYS, dateKey, dayStart, monthKey, weekStart } from "../src/domain/time";
+import { DAY, WEEKDAYS, addMonths, dateKey, dayStart, monthKey, weekStart } from "../src/domain/time";
 import { KINDS, familyOf } from "../src/domain/types";
 import type { Entry, Kind, Person } from "../src/domain/types";
 
@@ -11,6 +11,14 @@ export const zh = (s: string) => (/^[\u4e00-\u9fa5]/.test(s) ? s.split(" ")[0] :
 export const glyph = (k: Kind) => `k-${k}`;
 export const familyName = (k: Kind) => familyOf(k);
 export const kindLabel = (k: Kind) => KINDS[k].label;
+/** 动效开关和退出登录，教务和家长页共用 */
+export function account(page: any) {
+  const a = app();
+  wx.showActionSheet({ itemList: [a.motion ? "关掉动效" : "打开动效", "退出登录"], fail() {}, success(r: any) {
+    if (r.tapIndex === 0) { a.motion = !a.motion; wx.setStorageSync("schedule-motion", a.motion ? "on" : "off"); page.setData({ still: a.motion ? "" : "still", motion: a.motion }); }
+    else wx.showModal({ title: "退出登录？", content: "再进来要重新打开小程序登录", confirmText: "退出", success: (x: any) => { if (x.confirm) a.signOut(); } });
+  } });
+}
 export const tap = (type: "light" | "medium" = "light") => wx.vibrateShort({ type, fail() {} });
 
 /** 状态栏和右上角胶囊的位置，自己画标题栏要避开 */
@@ -23,7 +31,8 @@ type Listed<T> = { entries: T[]; stamp?: string; same?: boolean };
 /** 按月取课表：先给手上有的，再问服务端变没变，没变只回一个标记 */
 export async function months<T extends Entry | Lesson>(from: number, to: number, fresh = true): Promise<T[]> {
   const cache = app().cache as Record<string, Listed<T>>;
-  const keys = [...new Set([monthKey(from), monthKey(to - 1)])];
+  const keys: string[] = [];
+  for (let m = monthKey(from); m <= monthKey(to - 1); m = addMonths(m, 1)) keys.push(m);
   await Promise.all(keys.map(async (m) => {
     const old = cache[m];
     if (old && !fresh) return;
@@ -40,5 +49,5 @@ export const weekAt = (i: number, t: number) => weekStart(t) + (i - THIS_WEEK) *
 export function strip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null) {
   const n = new Map<number, number>();
   for (const l of list) if (!l.cancelled) n.set(dayStart(l.startsAt), (n.get(dayStart(l.startsAt)) ?? 0) + 1);
-  return Array.from({ length: WEEKS }, (_, i) => ({ id: i, days: WEEKDAYS.map((w, k) => { const d = weekAt(i, t) + k * DAY, c = n.get(d) ?? 0; return { d, w: w.slice(1), n: Number(dateKey(d).slice(8)), dots: Math.min(c, 3), count: c, today: d === dayStart(t), sel: d === sel, past: d < dayStart(t) }; }) }));
+  return Array.from({ length: WEEKS }, (_, i) => ({ id: i, days: WEEKDAYS.map((w, k) => { const d = weekAt(i, t) + k * DAY, c = n.get(d) ?? 0; return { d, w: w.slice(1), n: Number(dateKey(d).slice(8)), dots: Math.min(c, 3), count: c, today: d === dayStart(t), sel: d === sel, gone: d < dayStart(t) && d >= weekStart(t) }; }) }));
 }
