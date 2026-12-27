@@ -70,6 +70,10 @@ export interface Deps {
   llm?: (prompt: string) => Promise<string>;
   /** 小程序 wx.login 的 code 换 openid */
   wx?: (code: string) => Promise<string>;
+  /** 第 1 步：只有教务能进，老师和家长的登录、邀请都关着 */
+  staffOnly?: boolean;
+  /** 网页「并行」里最多能切到第几步，免得有人提前点到会写飞书的步骤 */
+  maxPhase?: Phase;
   now: () => number;
   newId: () => string;
   token: { sign(s: Session): string; verify(t: string): Session | null; hash(s: string): string };

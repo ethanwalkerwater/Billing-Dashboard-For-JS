@@ -11,7 +11,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import cloudbase from "@cloudbase/node-sdk";
 import { createApi } from "../../src/server/api";
 import { fail, Fail } from "../../src/server/ports";
-import type { Deps } from "../../src/server/ports";
+import type { Deps, Phase } from "../../src/server/ports";
 import { syncPeople } from "../../src/server/write";
 import { hash, sign, verify } from "../../src/server/token";
 import { createFeishu } from "./feishu";
@@ -31,6 +31,8 @@ function wire() {
   const deps: Deps = {
     store: createStore(rest), snap: createSnap(`${gateway()}/storages`, env("CLOUDBASE_API_KEY"), "schedule"),
     feishu: createFeishu({ appId: env("FEISHU_APP_ID"), appSecret: env("FEISHU_APP_SECRET"), schedule: table("FEISHU_SCHEDULE_TABLE_ID"), teachers: table("TEACHER_TABLE_ID", "TEACHER_APP_TOKEN"), students: table("FEISHU_STUDENT_TABLE_ID") }),
+    // 不填就是最保守的：只有教务能进，停在第 1 步、不写飞书
+    staffOnly: process.env.SCHEDULE_OPEN !== "1", maxPhase: Math.min(4, Math.max(1, Math.trunc(Number(process.env.SCHEDULE_MAX_PHASE)) || 1)) as Phase,
     now: Date.now, newId: () => randomUUID(),
     token: { sign: (s) => sign(s, secret), verify: (t) => verify(t, secret, Date.now()), hash },
     ...(process.env.AI_API_KEY ? { llm: chat } : {}), ...(process.env.WX_APP_ID ? { wx: openidOf } : {}),

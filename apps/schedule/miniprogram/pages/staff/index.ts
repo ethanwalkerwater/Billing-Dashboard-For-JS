@@ -17,7 +17,7 @@ const MINUTES = Array.from({ length: 56 }, (_, i) => 8 * 60 + i * 15);
 
 Page({
   data: {
-    bar: {}, tabH: 62, still: "", tab: "board", head: "", phase: 1, busy: false, pulling: false, error: "",
+    bar: {}, tabH: 62, still: "", tab: "board", head: "", phase: 1, blank: "", busy: false, pulling: false, error: "",
     tabs: [{ id: "board", t: "课表", icon: "i-calendar-days" }, { id: "todo", t: "待处理", icon: "i-inbox" }, { id: "plans", t: "下月排课", icon: "i-calendar-plus" }, { id: "ai", t: "AI 排课", icon: "i-sparkles" }], open: 0,
     weeks: [], index: THIS_WEEK, sel: 0, isToday: true, who: null, free: null, idle: [], rows: null, listKey: "", layers: (Object.keys(FAMILIES) as Family[]).map((id) => ({ id, t: FAMILIES[id], on: true })),
     todo: null, past: null, me: "", month: 1, monthNames: [], tiers: CANCEL_TIERS, when: [], plans: null, rest: 0, ready: 0,
@@ -45,6 +45,7 @@ Page({
   say(text: string, bad = false, action?: string, run?: () => void) { this.selectComponent("#snack").show({ text, bad, action, run }); },
   /** 改完给一次反悔的机会，一次改几个就一起撤 */
   done(text: string, ids: string[], more: Record<string, string | string[]> = {}) { this.say(text, false, ids?.length ? (ids.length > 1 && !more.plan ? `撤回这 ${ids.length} 个` : "撤回") : undefined, async () => { try { await call("POST", "/undo", { ids, ...more }); this.say(more.plan ? "已撤回，草稿还在" : more.requests?.length ? "已撤回，申请回到待处理" : "已撤回"); } catch (e: any) { this.say(e.message, true); } void this.load(); }); },
+  async read() { this.setData({ busy: true }); try { await call("POST", "/sync/pull", { month: monthKey(this.data.sel) }); await this.load(); } catch (e: any) { this.say(e.message, true); } this.setData({ busy: false }); },
   async pull() { this.setData({ pulling: true }); await this.load(); this.setData({ pulling: false }); },
 
   async load() {
@@ -82,6 +83,7 @@ Page({
     const got = range && this.booked && all.find((e) => teachersOf(e).includes(this.booked) && e.startsAt < range[1] && e.endsAt > range[0] && !isCancelled(e));
     this.setData({
       got: got ? { id: got.id, who: this.booked, t: `${clock(got.startsAt)}–${clock(got.endsAt)} ${got.title}` } : null,
+      blank: app().cache[monthKey(sel)] && !app().cache[monthKey(sel)].syncedAt && app().me.phase < 4 ? `${Number(monthKey(sel).slice(5))} 月的课还没从飞书读进来` : "",
       rows, listKey: `${sel}|${who?.id ?? ""}|${free ? 1 : 0}|${rows ? 1 : 0}`, weeks: strip(t, who ? mine.filter((e) => !isCancelled(e)) : [], sel), index,
       idle: range && this.people && range[1] > range[0] ? freeTeachers(this.people, all, range[0], range[1]).map((x) => ({ id: x.id, sub: x.note || x.subjects.slice(0, 3).join("、") })) : [],
     });

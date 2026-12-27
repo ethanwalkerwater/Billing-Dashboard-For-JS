@@ -8,10 +8,10 @@ import { planEntries } from "@/domain/plan";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, toMinutes, weekStart, weekday } from "@/domain/time";
 import { FAMILIES, KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "@/domain/types";
 import type { Entry, EntryInput, Family } from "@/domain/types";
-import { useGet } from "../client";
+import { call, invalidate, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { useFlip } from "../motion";
-import { ConflictMark, Failed, Glyph, PeoplePicker, Segmented, Skeleton } from "../ui";
+import { ConflictMark, Failed, Glyph, PeoplePicker, Segmented, Skeleton, useToast } from "../ui";
 import { shortTitle } from "@/domain/staff";
 import { conflictText, short, useStaff, whoLine } from "./model";
 import type { Block } from "./model";
@@ -25,17 +25,27 @@ const allDay = (e: Entry) => e.endsAt - e.startsAt >= 10 * HOUR;
 export function useEntries(from: number, to: number) {
   const a = monthKey(from), b = monthKey(to - 1), at = (n: number) => { const m = addMonths(a, n); return m <= b ? `/entries?month=${m}` : null; };
   const x = useGet<{ entries: Entry[]; syncedAt: number | null }>(`/entries?month=${a}`);
-  const y = useGet<{ entries: Entry[] }>(at(1));
+  const y = useGet<{ entries: Entry[]; syncedAt: number | null }>(at(1));
   const z = useGet<{ entries: Entry[] }>(at(2)), w = useGet<{ entries: Entry[] }>(at(3));
   const entries = useMemo(() => (x.data ? [...x.data.entries, ...(y.data?.entries ?? []), ...(z.data?.entries ?? []), ...(w.data?.entries ?? [])] : undefined), [x.data, y.data, z.data, w.data]);
-  return { entries, error: x.error || y.error || z.error || w.error, reload: x.reload };
+  // 没从飞书读过的月份：空着不等于没课
+  const unread = [x.data, y.data].flatMap((d, i) => (d && !d.syncedAt ? [addMonths(a, i)] : []));
+  return { entries, unread, error: x.error || y.error || z.error || w.error, reload: x.reload };
 }
 
 export function Board({ state, set, ghosts, moving, fresh }: { moving: ReadonlySet<string>; state: BoardState; set: (p: Partial<BoardState>) => void; ghosts: Entry[]; fresh: ReadonlySet<string> }) {
-  const { people, name, now, create } = useStaff();
+  const { me, people, name, now, create } = useStaff();
+  const toast = useToast();
   const { view, day, who, hide, drafts } = state;
   const [from, to] = view === "day" ? [day, day + DAY] : view === "week" ? [weekStart(day), weekStart(day) + 7 * DAY] : [weekStart(monthRange(monthKey(day))[0]), weekStart(monthRange(monthKey(day))[1] - 1) + 7 * DAY];
-  const { entries, error, reload } = useEntries(from, to);
+  const { entries, unread, error, reload } = useEntries(from, to);
+  const blank = me.phase === 4 ? undefined : unread.find((m) => view !== "month" || m === monthKey(day));
+  const [reading, setReading] = useState(false);
+  const read = async () => {
+    setReading(true);
+    try { await call("POST", "/sync/pull", { month: blank }); invalidate("/entries"); invalidate("/sync"); } catch (e) { toast({ text: (e as Error).message, bad: true }); }
+    setReading(false);
+  };
   const planMonth = monthKey(view === "month" ? day : to - 1);
   const plans = useGet<{ plans: PlanRow[] }>(drafts ? `/plans?month=${planMonth}` : null);
   const person = people.find((p) => p.id === who[0]);
@@ -106,6 +116,7 @@ export function Board({ state, set, ghosts, moving, fresh }: { moving: ReadonlyS
         {view === "day" && !person && free && <span className="free-at"><input type="time" step={900} aria-label="从" value={free[0]} onChange={(e) => setFree([e.target.value, free[1]])} />至<input type="time" step={900} aria-label="到" value={free[1]} onChange={(e) => setFree([free[0], e.target.value])} />{idle && <b>{idle.length} 位</b>}</span>}
         {clashes.size > 0 && <button className="clash-count" title="逐个看" onClick={nextClash}><ConflictMark label={`${clashes.size} 个日程撞课`} /></button>}
       </div>
+      {blank && <div className="unread" role="status"><b>{Number(blank.slice(5))} 月的课还没从飞书读进来</b><button className="btn sm" disabled={reading} onClick={() => void read()}>{reading ? "正在读飞书" : "读进来"}</button></div>}
       <MovingCtx.Provider value={moving}><div className={`canvas ${dir}`} key={`${view}|${from}|${who[0] ?? ""}`} ref={root}>{body}</div></MovingCtx.Provider>
       {drag.tip}
     </section>

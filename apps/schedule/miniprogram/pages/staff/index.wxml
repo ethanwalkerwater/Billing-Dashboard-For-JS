@@ -19,6 +19,7 @@
       <block wx:for="{{[listKey]}}" wx:key="*this" wx:for-item="k"><view class="list rise">
         <block wx:if="{{!rows}}"><view wx:if="{{error}}" class="empty"><text>{{error}}</text><button class="btn sm" bindtap="load">再试一次</button></view><block wx:else><view class="sk" wx:for="{{8}}" wx:key="*this"></view></block></block>
         <block wx:elif="{{free}}"><view wx:if="{{got}}" class="fr got" data-id="{{got.id}}" bindtap="edit"><view class="grow"><view class="b">{{got.who}}</view><view>{{got.t}}</view></view><view class="mark blue"><view class="i s i-check"></view>刚排上</view></view><view wx:if="{{!idle.length}}" class="empty">这个时间老师都有课</view><view wx:for="{{idle}}" wx:key="id" class="fr"><view class="grow"><view class="b">{{item.id}}</view><view class="quiet">{{item.sub}}</view></view><button class="btn sm" hover-class="down" data-t="{{item.id}}" bindtap="book">排课</button></view></block>
+        <view wx:elif="{{!rows.length && blank}}" class="empty"><text>{{blank}}</text><button class="btn sm" disabled="{{busy}}" bindtap="read">{{busy ? '正在读飞书' : '读进来'}}</button></view>
         <view wx:elif="{{!rows.length}}" class="empty">这一天没有安排</view>
         <block wx:else><block wx:for="{{rows}}" wx:key="id">
           <view wx:if="{{item.nowline}}" class="nowline">{{item.nowline}}</view>

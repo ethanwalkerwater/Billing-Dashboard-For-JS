@@ -109,6 +109,8 @@ main { min-width: 0; }
 .bar h1 { margin-right: 4px; } .step { display: inline-flex; align-items: center; gap: 2px; }
 
 /* ---- 图层开关：课程填色、会议描边、占用斜线、草稿虚线，灰度下也认得出 ---- */
+.unread { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; } .unread b { font-weight: 500; }
+.with { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; } .two .with h2 { margin: 0; }
 .layers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 0 12px -8px; }
 .layer { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 9px; border-radius: 6px; font-size: 13px; color: var(--text); transition: background .15s, opacity .2s; }
 .layer:hover { background: var(--fill); } .layer[aria-pressed=false] { color: var(--muted); } .layer[aria-pressed=false] i { opacity: .3; } .layer span { color: var(--muted); font-size: 12px; min-width: 1ch; }

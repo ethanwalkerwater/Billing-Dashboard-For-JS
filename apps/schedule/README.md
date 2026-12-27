@@ -36,11 +36,13 @@ npm run demo:mini -w @jingshi/schedule   # 小程序演示，用微信开发者�
 - **改过已发的草稿**：状态回到没发、`sentAt` 保留，教务看到「改了没发」，家长看到「教务在调整」、看不到明细，再发一次才恢复。
 - **老师请假**：待处理里直接给代课、挪时间、取消三种办法，和 AI 共用 `leaveWays`。课在别处改好了（AI 或手动），对应的申请自动办结（`settledBy`）；请假的课只是挪了时间不算办好，申请还留着。
 - **能撤回**：直接改课表、发布草稿（`/undo` 带 `plan`，草稿回到发布前的状态）、处理申请（带 `requests`，申请回到待处理）。之后又被改过的不能撤。
+- **先只给教务**：`SCHEDULE_OPEN` 不填时，老师和家长登不进来，也发不了邀请码；开放时填 1 再部署。
+- **没读过的月份**：从飞书按月读入，没读过的月份在课表上写明，点一下就读，不当成没课。上线先读当月和下个月。
 - **登录**：教务和老师用飞书；家长和学生没有本企业飞书账号，用教务发的邀请码绑微信（7 天有效，爸爸妈妈可以各绑一次）。
 
 ## 并行运行
 
-切换分四步，在网页「并行」里往前走，第 4 步之前都能退回去。往前走之前 24 小时内要对过账，而且没有差异。
+切换分四步，在网页「并行」里往前走，第 4 步之前都能退回去。往前走之前 24 小时内要对过账，而且没有差异。云函数的 `SCHEDULE_MAX_PHASE` 管最多能切到第几步，不填就是 1，教务误点也不会开始写飞书。
 
 | 步 | 以谁为准 | 这里能做什么 |
 |---|---|---|
@@ -70,7 +72,7 @@ npm run demo:mini -w @jingshi/schedule   # 小程序演示，用微信开发者�
 ## 测试
 
 ```bash
-npm test -w @jingshi/schedule            # 36 条：映射、撞课、草稿、AI、接口权限、写穿、对账
+npm test -w @jingshi/schedule            # 38 条：映射、撞课、草稿、AI、接口权限、写穿、对账
 npm run typecheck -w @jingshi/schedule
 ```
 
@@ -78,11 +80,11 @@ npm run typecheck -w @jingshi/schedule
 
 都要先得到确认。步骤见 `.claude/skills/jingshi-deploy/SKILL.md`。
 
-1. 执行 `migrations/202612260001_schedule.sql`（可以重复执行）。
+1. 执行 `migrations/202612260001_schedule.sql`（可以重复执行）；再建存储桶 `schedule`（私有），没有它快照存不进去，每次看课表都会叫醒数据库。建桶要用户自己执行，见 `docs/口径/cloudbase.md`。
 2. 填 `server.env`，部署 schedule-api，在 CloudBase 加 HTTP 路由 `/schedule-api`。
 3. feedback-api 的 `server.env` 填同一个 `SCHEDULE_INTERNAL_KEY`，再部署。没填就不转发，别的功能不受影响。
 4. 部署网页到 `/schedule/`，用非管理员账号验收。
-5. 在「并行」里按月导入、对账。
+5. 在「并行」里读入当月和下个月、对账。先做完这步再做第 3 步，免得事件先到、数据没齐。看一眼 schedule-api 日志里没有「快照没写成」。
 6. 小程序：填 `WX_APP_ID`、`WX_APP_SECRET`，`npm run build:mini`，在微信后台把 `https://app.jsjy.asia` 加进 request 合法域名，上传提审。
 
 ## 出问题怎么查

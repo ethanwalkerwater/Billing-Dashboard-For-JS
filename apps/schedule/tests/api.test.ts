@@ -17,11 +17,11 @@ const people: Person[] = [
 ];
 const account = (id: string, role: Account["role"], who: string[]): Account => ({ id, role, name: id, people: who, ver: 1, active: true, inviteHash: null, inviteUntil: 0, wx: [], feishuUid: null });
 
-async function setup(phase: 1 | 2 | 3 = 3) {
+async function setup(phase: 1 | 2 | 3 = 3, more: Partial<Deps> = {}) {
   const store = new MemoryStore(), feishu = new FakeFeishu(), snap = new MemorySnap();
   let n = 0, clock = T0;
   const secret = "test";
-  const deps: Deps = { store, feishu, snap, now: () => clock, newId: () => `id${++n}`, token: { sign: (s) => sign(s, secret), verify: (t) => verify(t, secret, clock), hash }, wx: async (c) => `wx_${c}` };
+  const deps: Deps = { store, feishu, snap, now: () => clock, newId: () => `id${++n}`, token: { sign: (s) => sign(s, secret), verify: (t) => verify(t, secret, clock), hash }, wx: async (c) => `wx_${c}`, ...more };
   store.persons = people;
   store.set.phase = phase;
   for (const a of [account("教务", "staff", []), account("陈", "teacher", ["陈老师"]), account("家长", "family", ["s1"]), account("别家", "family", ["s2"])]) store.accs.set(a.id, a);
@@ -318,4 +318,29 @@ test("课在别处改好了，对应的申请自动办结；撤回时一起回�
   assert.equal(mine.status, "done"); assert.ok(!("result" in mine));
   assert.equal((await call("教务", "POST", "/undo", { ids: logs, requests: closed })).status, 200);
   assert.equal((await req()).status, "open"); assert.ok(teacher);
+});
+
+test("第 1 步只有教务能进：老师和家长登不进来、发不了邀请，也点不到会写飞书的步骤", async () => {
+  const { call, api, store } = await setup(1, { staffOnly: true, maxPhase: 1 });
+  store.accs.set("旧家长", { ...account("旧家长", "family", ["s1"]), wx: ["wx_old"], inviteHash: hash("ABCD2345"), inviteUntil: T0 + 1e9 });
+  for (const who of ["陈", "家长"]) assert.equal((await call(who, "GET", "/entries?month=2026-12")).status, 403, who);
+  assert.equal((await call("", "POST", "/login/wx", { wxCode: "old" })).status, 403);
+  assert.equal((await call("", "POST", "/login/invite", { code: "ABCD2345", wxCode: "new" })).status, 403);
+  assert.deepEqual(store.accs.get("旧家长")!.wx, ["wx_old"], "没放行就不绑新微信");
+  assert.equal((await call("教务", "POST", "/invites", { role: "family", people: ["s1"] })).status, 403);
+  await assert.rejects(api.feishuLogin("u1", "陈老师", "teacher", ["陈老师"]), /内部试用/);
+  assert.ok(![...store.accs.values()].some((a) => a.feishuUid === "u1"));
+  assert.equal((await api.feishuLogin("u2", "教务二", "staff", [])).status, 200);
+  assert.equal(((await call("教务", "POST", "/sync/check", { month: "2026-12" })).body as { diffs: unknown[] }).diffs.length, 0);
+  assert.match(err(await call("教务", "POST", "/settings", { phase: 2 })), /还没开放/);
+});
+
+test("没从飞书读过的月份说得出来，读完就算数，哪怕那个月没有课", async () => {
+  const { call } = await setup();
+  type R = { stamp: string; syncedAt: number | null; same?: boolean };
+  const before = (await call("教务", "GET", "/entries?month=2027-01")).body as R;
+  assert.equal(before.syncedAt, null);
+  await call("教务", "POST", "/sync/pull", { month: "2027-01" });
+  const after = (await call("教务", "GET", `/entries?month=2027-01&have=${before.stamp}`)).body as R;
+  assert.ok(after.syncedAt && !after.same);
 });

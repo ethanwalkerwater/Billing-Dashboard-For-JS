@@ -78,7 +78,8 @@ export function createApi(deps: Deps) {
   const drop = (key: string) => snap.put(key, null);
 
   const issue = (a: Account) => deps.token.sign({ a: a.id, v: a.ver, exp: now() + (a.role === "staff" ? STAFF_SESSION : SESSION) });
-  async function login(a: Account): Promise<Res> { return ok({ token: issue(a), me: whoami(a, await core()) }); }
+  const gate = (role: Account["role"]) => { if (deps.staffOnly && role !== "staff") fail(403, "菁仕课表还在教务内部试用，开放后会通知你"); };
+  async function login(a: Account): Promise<Res> { gate(a.role); return ok({ token: issue(a), me: whoami(a, await core()) }); }
   const whoami = (a: Account, c: Core) => ({
     role: a.role, name: a.name, people: a.people.map((id) => ({ id, name: c.people.find((p) => p.id === id)?.name ?? id })), phase: c.settings.phase, now: now(),
   });
@@ -88,6 +89,7 @@ export function createApi(deps: Deps) {
     const c = await core();
     const account = c.accounts.find((a) => a.id === s.a);
     if (!account?.active || account.ver !== s.v) return fail(401, "登录已失效，请重新登录");
+    gate(account.role);
     return { account, core: c };
   }
   const staff = (me: Me) => { if (me.account.role !== "staff") fail(403, "只有教务可以操作"); };
@@ -232,6 +234,7 @@ export function createApi(deps: Deps) {
 
   async function invite(body: Record<string, unknown>): Promise<Res> {
     const role = body.role === "teacher" ? "teacher" : body.role === "staff" ? "staff" : "family";
+    gate(role);
     const people = strs(body.people, 6), c = await core();
     if (role !== "staff" && (!people.length || people.some((p) => !c.people.some((x) => x.id === p && x.role === (role === "teacher" ? "teacher" : "student"))))) fail(400, "请选择人");
     const code = inviteCode();
@@ -247,6 +250,7 @@ export function createApi(deps: Deps) {
     const h = deps.token.hash(code);
     const a = (await store.accounts()).find((x) => x.active && x.inviteHash === h && x.inviteUntil > now());
     if (!a) return fail(400, "邀请码不对或已过期，请向教务老师要新的");
+    gate(a.role);
     // 家长端：爸爸妈妈各自的微信都能用同一个码绑，七天内有效；教务和老师的码用一次就作废
     const wx = body.wxCode && deps.wx ? await deps.wx(str(body.wxCode)) : null;
     const next: Account = { ...a, wx: wx && !a.wx.includes(wx) ? [...a.wx, wx] : a.wx, ...(a.role === "family" ? {} : { inviteHash: null }) };
@@ -271,7 +275,7 @@ export function createApi(deps: Deps) {
     if (path === "/entries") {
       const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
       if (role !== "staff" && (m < addMonths(monthKey(now()), -3) || m > addMonths(monthKey(now()), 3))) fail(400, "只能看前后三个月");
-      const syncedAt = me.core.settings.syncedAt[m] ?? null, stamp = `${me.account.id.slice(-6)}-${stampOf(await month(m))}`;
+      const syncedAt = me.core.settings.syncedAt[m] ?? null, stamp = `${me.account.id.slice(-6)}-${syncedAt ? 1 : 0}-${stampOf(await month(m))}`;
       // 整月课表有几百 KB，没变就不重发
       return ok(query.have === stamp ? { same: true, stamp, syncedAt } : { entries: await entriesFor(me, m), stamp, syncedAt });
     }
@@ -394,6 +398,7 @@ export function createApi(deps: Deps) {
       const s = await store.settings();
       const phase = Number(body.phase ?? s.phase) as Phase;
       if (![1, 2, 3, 4].includes(phase)) fail(400, "没有这一步");
+      if (phase > s.phase && phase > (deps.maxPhase ?? 4)) fail(409, "这一步还没开放，要先和管理员确认");
       if (phase === 4 && s.moved.length < CONSUMERS.length) fail(409, "还有服务在读飞书课表，全部迁走才能停用飞书");
       if (phase > s.phase && (!s.checked || s.checked.diffs > 0 || now() - s.checked.at > DAY)) fail(409, "往下一步切之前，24 小时内要对过账，而且没有差异");
       const moved = body.moved === undefined ? s.moved : strs(body.moved).filter((x) => CONSUMERS.some((k) => k.id === x));
@@ -414,6 +419,7 @@ export function createApi(deps: Deps) {
   return {
     /** 飞书登录后（云函数已核对身份）换本系统的登录。教务名单在账号表里 */
     async feishuLogin(uid: string, name: string, role: "staff" | "teacher", people: string[]): Promise<Res> {
+      gate(role);
       const all = await store.accounts();
       const old = all.find((a) => a.feishuUid === uid);
       if (old && !old.active) return { status: 403, body: { error: "账号已停用，请联系管理员" } };
