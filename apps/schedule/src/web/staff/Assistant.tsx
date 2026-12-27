@@ -1,7 +1,7 @@
 import { ArrowUp, Check, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { fromMinutes, dayLabel, WEEKDAYS, weekday } from "@/domain/time";
-import { itemOf } from "@/domain/plan";
+import { itemsOf } from "@/domain/plan";
 import type { Entry } from "@/domain/types";
 import type { Proposal, ProposalOption } from "@/server/assistant";
 import { call, invalidate } from "../client";
@@ -42,7 +42,7 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
     const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
     setBusy(true);
     // 以后月份的课先进草稿，家长确认了才进课表
-    if (p!.plan) { try { await call("POST", "/plans/add", { ...p!.plan, items: list.flatMap((c) => (c.op === "create" ? [itemOf(c.entry)] : [])) }); invalidate("/plans"); toast({ text: `${list.length} 节放进了 ${Number(p!.plan.month.slice(5))} 月草稿` }); goPlans(p!.plan.month); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
+    if (p!.plan) { try { await call("POST", "/plans/add", { month: p!.plan.month, items: list.flatMap((c) => (c.op === "create" ? itemsOf(c.entry) : [])) }); invalidate("/plans"); toast({ text: `${list.length} 节放进了 ${Number(p!.plan.month.slice(5))} 月草稿` }); goPlans(p!.plan.month); } catch (e) { setErr((e as Error).message); } setBusy(false); return; }
     if (await apply({ changes: list, via: "ai", done: `已改 ${list.length} 个日程` })) { const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d); }
     setBusy(false);
   };

@@ -4,7 +4,7 @@ import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
 import { conflictMap, findConflicts } from "../src/domain/conflict";
-import { checkPlan, draftItems, patternsOf, publishChanges } from "../src/domain/plan";
+import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges } from "../src/domain/plan";
 import { coverFor, propose } from "../src/domain/solver";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
 import { DAY, HOUR, at, clock, dateKey, weekday } from "../src/domain/time";
@@ -197,4 +197,15 @@ test("老师来不了：有代课、挪时间、取消；申请办没办好看�
   assert.equal(as(ways[0]), "Chris代课"); assert.match(as(ways[1])!, /改到/); assert.equal(as(ways[2]), "提前取消-0%");
   assert.equal(settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, e), null);
   assert.equal(settledBy({ kind: "leave", role: "student", personId: "s1" }, e, undefined), "已从课表删掉");
+});
+
+test("两位老师的课，请假的是第二位：换掉的是请假那位，不会让自己或同课老师代", () => {
+  const [e] = assemble([row({ on: "2026-12-29", from: "15:00", to: "17:00", teachers: ["陈老师", "Chris"] })]), more = assemble([row({ on: "2026-12-28", from: "09:00", to: "11:00", teachers: ["王老师"], students: ["s2"] })]);
+  const subs = leaveWays(e, "Chris", [e, ...more], at("2026-12-26", "10:00"), at("2026-12-30", "00:00"), people).filter((w) => w.kind === "sub");
+  assert.deepEqual(subs.map((w) => w.entry.seats[0].teachers), [["陈老师", "王老师"]]);
+});
+
+test("一起上的课拆成每人一份草稿，单价各是各的", () => {
+  const [g] = assemble([row({ on: "2027-01-01", from: "10:00", to: "12:00", method: "1v2班课", students: ["s1"], price: "500" }), row({ on: "2027-01-01", from: "10:00", to: "12:00", method: "1v2班课", students: ["s2"], price: "450" })]);
+  assert.deepEqual(itemsOf(g).map((i) => [i.student, i.price]), [["s1", "500"], ["s2", "450"]]);
 });

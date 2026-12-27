@@ -2,7 +2,7 @@ import { conflictMap, findConflicts } from "../../../src/domain/conflict";
 import { freeTeachers } from "../../../src/domain/solver";
 import { conflictText, leaveWays, moveSlots, slotText, whoLine } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, monthKey, span, toMinutes, weekday } from "../../../src/domain/time";
-import { itemOf } from "../../../src/domain/plan";
+import { itemsOf } from "../../../src/domain/plan";
 import { CANCEL_TIERS, FAMILIES, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
 import type { Change, ChangeRequest, Entry, Family, Person, Plan } from "../../../src/domain/types";
 import type { Proposal } from "../../../src/server/assistant";
@@ -107,7 +107,7 @@ Page({
       // 老师来不了：先找人代，再挪时间，最后才是取消
       const cover = this.data.phase >= 3 && r.kind === "leave" && r.role === "teacher" && !!e;
       if (cover) ways.set(r.id, leaveWays(e, r.personId, all, t, dayStart(e.startsAt) + DAY, this.people));
-      return { id: r.id, who: r.who, cover, last: ways.get(r.id)?.length ?? 0, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : "这节课已经不在课表里", note: r.note,
+      return { id: r.id, who: r.who, cover, cancelAt: (ways.get(r.id) ?? []).findIndex((w) => w.kind === "cancel") + 1, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : "这节课已经不在课表里", note: r.note,
         move: r.kind === "move" && !!e, slots: r.kind === "move" && e ? moveSlots(e, all, t, r.note).map((s) => ({ ...s, t: `${dayLabel(s.startsAt)} ${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}` })) : (ways.get(r.id) ?? []).map((w, i) => ({ startsAt: i + 1, t: w.title })), pick: was?.pick ?? 0, own: was?.own ?? "", at: [0, 28],
         tiered, tier, tierAt: Math.max(0, (CANCEL_TIERS as readonly string[]).indexOf(tier)), reply: was?.reply ?? "", bad: was?.bad ?? "", stop: false, gone: false, warned: false };
     }) });
@@ -187,7 +187,7 @@ Page({
       const changes = picks.flatMap((g: any) => p.groups[g.i].options[g.pick].changes);
       // 以后月份的课先进草稿，家长确认了才进课表
       if (p.plan) {
-        await call("POST", "/plans/add", { ...p.plan, items: changes.flatMap((c: Change) => (c.op === "create" ? [itemOf(c.entry)] : [])) });
+        await call("POST", "/plans/add", { month: p.plan.month, items: changes.flatMap((c: Change) => (c.op === "create" ? itemsOf(c.entry) : [])) });
         tap("medium"); this.setData({ "ans.left": 0, busy: false, month: Math.max(1, [0, 1, 2, 3, 4, 5].findIndex((i) => this.monthAt(i) === p.plan!.month)), tab: "plans", plans: null });
         this.title(); this.say(`${changes.length} 节放进了 ${Number(p.plan.month.slice(5))} 月草稿`); await this.load(); return;
       }

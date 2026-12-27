@@ -117,12 +117,11 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
 
 export interface Fix { kind: "sub" | "move"; entry: EntryInput; label: string }
 /** 老师请假：每节课先找同科目、那个时间有空的老师代；没有就给原老师在两周内找最近的空档 */
-export function coverFor(e: Entry, entries: Entry[], now: number, awayUntil: number): Fix[] {
-  const [away] = teachersOf(e);
+export function coverFor(e: Entry, entries: Entry[], now: number, awayUntil: number, away = teachersOf(e)[0]): Fix[] {
   const others = entries.filter((x) => x.id !== e.id);
   const subject = new Set(e.seats.flatMap((s) => s.types));
   const load = new Map<string, number>();
-  for (const x of entries) if (x.seats.some((s) => s.types.some((t) => subject.has(t)))) for (const t of teachersOf(x)) if (t !== away) load.set(t, (load.get(t) ?? 0) + 1);
+  for (const x of entries) if (x.seats.some((s) => s.types.some((t) => subject.has(t)))) for (const t of teachersOf(x)) if (!teachersOf(e).includes(t)) load.set(t, (load.get(t) ?? 0) + 1);
   const swap = (t: string): EntryInput => ({ ...e, seats: e.seats.map((s) => ({ ...s, teachers: s.teachers.map((x) => (x === away ? t : x)), calendar: "" })) });
   const free = (x: EntryInput) => !findConflicts(x, others).some((c) => c.level === "stop" || c.reason === "block");
   const fixes: Fix[] = [...load].sort((a, b) => b[1] - a[1]).map(([t]) => t).filter((t) => free(swap(t))).slice(0, 2).map((t) => ({ kind: "sub", entry: swap(t), label: t }));

@@ -5,7 +5,7 @@ import { mask, promptFor, readCommand, readModel } from "../domain/ai";
 import type { Intent } from "../domain/ai";
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { patternsOf } from "../domain/plan";
-import { leaveWays, withCalendar } from "../domain/staff";
+import { lastPrice, leaveWays, withCalendar } from "../domain/staff";
 import { freeTeachers, propose } from "../domain/solver";
 import { familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
 import type { Change, Entry, Person } from "../domain/types";
@@ -84,7 +84,7 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   const window: [number, number] = i.toStart !== null ? [i.toStart, i.toStart + minutes] : i.window ?? [600, 1260];
   const perWeek = single ? 1 : i.perWeek ?? Math.max(1, past.filter((p) => p.types.includes(subject)).length);
   const entries = [...(await ctx.load(from - DAY, to + DAY)), ...((await ctx.drafts?.(from - DAY, to + DAY)) ?? [])];
-  const options = propose({ students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", price: last?.seats.find((s) => s.students.includes(student))?.price, minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window }, entries, ctx.now);
+  const options = propose({ students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window }, entries, ctx.now);
   const heard = `给${i.students.map(name).join("、")}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，每周 ${perWeek} 次`}，每次 ${minutes / 60} 小时${i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}`;
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
   const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
@@ -94,7 +94,7 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
       title: "", options: options.map((o) => ({
         title: `${name(o.teacher)}，${o.pattern.map((p) => `${single ? dayLabel(o.slots[0].startsAt) : WEEKDAYS[p.weekday]} ${fromMinutes(p.start)}`).join("、")}`,
         detail: `${o.slots.length} 节${o.missed ? `，有 ${o.missed} 次没排上` : ""}`,
-        changes: o.slots.map((entry) => ({ op: "create", entry: withCalendar(entry, ctx.people) })), warnings: o.warnings,
+        changes: o.slots.map((entry) => ({ op: "create", entry: withCalendar({ ...entry, seats: entry.seats.map((s) => ({ ...s, price: lastPrice(recent, s.students[0], subject, ctx.now) })) }, ctx.people) })), warnings: o.warnings,
       })),
     }],
   };

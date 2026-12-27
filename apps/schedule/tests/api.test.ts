@@ -6,7 +6,7 @@ import { FakeFeishu, MemorySnap, MemoryStore } from "../src/server/memory";
 import type { Account, Deps } from "../src/server/ports";
 import { hash, sign, verify } from "../src/server/token";
 import { at } from "../src/domain/time";
-import { itemOf } from "../src/domain/plan";
+import { itemsOf } from "../src/domain/plan";
 import { planLabel } from "../src/domain/types";
 import type { Entry, Person } from "../src/domain/types";
 
@@ -261,9 +261,9 @@ test("AI 排下个月的课进草稿，不进正式课表；改过已发的草�
   const size = feishu.rows.size;
   const { proposal } = (await call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" })).body as { proposal: { plan?: { students: string[]; month: string }; groups: { options: { changes: { entry: Entry }[] }[] }[] } };
   assert.deepEqual(proposal.plan, { students: ["s1"], month: "2027-01" });
-  const items = proposal.groups[0].options[0].changes.map((c) => itemOf(c.entry));
+  const items = proposal.groups[0].options[0].changes.flatMap((c) => itemsOf(c.entry));
   type P = { id: string; rev: number; status: string; sentAt: number | null; items: { id: string }[] };
-  const { plans: [plan] } = (await call("教务", "POST", "/plans/add", { ...proposal.plan, items })).body as { plans: P[] };
+  const { plans: [plan] } = (await call("教务", "POST", "/plans/add", { month: proposal.plan!.month, items })).body as { plans: P[] };
   assert.equal(plan.items.length, items.length); assert.equal(feishu.rows.size, size);
   const again = (await call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" })).body as { proposal: typeof proposal };
   assert.ok(!again.proposal.groups[0]?.options[0]?.changes.some((c) => items.some((i) => i.startsAt < c.entry.endsAt && i.endsAt > c.entry.startsAt)), "草稿占了的时间不再排");

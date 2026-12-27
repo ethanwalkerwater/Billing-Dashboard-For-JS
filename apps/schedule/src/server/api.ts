@@ -159,15 +159,14 @@ export function createApi(deps: Deps) {
 
   /** 往下个月的草稿里加几节，一起上的每人一份；没有草稿就新建。已经进课表的不收 */
   async function addToPlan(me: Me, body: Record<string, unknown>): Promise<Res> {
-    const students = strs(body.students, 20), m = isMonth(body.month) ? body.month : fail(400, "请选择月份");
-    if (!students.length || students.some((id) => !me.core.people.some((p) => p.id === id && p.role === "student"))) fail(400, "请选择学生");
-    const read = () => (Array.isArray(body.items) ? body.items : []).slice(0, 80).map((x) => ({ ...readItem(x, newId), id: newId() }));
-    const items = read();
-    if (!items.length || items.some((i) => monthKey(i.startsAt) !== m)) fail(400, "只能加这个月的课");
+    const m = isMonth(body.month) ? body.month : fail(400, "请选择月份");
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 400).map((x) => ({ student: str(x?.student), item: { ...readItem(x, newId), id: newId() } })), students = [...new Set(items.map((x) => x.student))];
+    if (!items.length || items.some((x) => monthKey(x.item.startsAt) !== m)) fail(400, "只能加这个月的课");
+    if (students.some((id) => !me.core.people.some((p) => p.id === id && p.role === "student"))) fail(400, "请选择学生");
     const saved = await store.plans(m), next = students.map((studentId): Plan => {
       const old = saved.find((p) => p.studentId === studentId);
       if (old?.status === "published") fail(409, "这个月的课已经进课表了，请直接改课表");
-      const all = [...(old?.items ?? []), ...read()].sort((a, b) => a.startsAt - b.startsAt);
+      const all = [...(old?.items ?? []), ...items.filter((x) => x.student === studentId).map((x) => x.item)].sort((a, b) => a.startsAt - b.startsAt);
       if (all.length > 80) fail(400, "一份草稿最多 80 节");
       return old ? { ...old, items: all, status: "draft", rev: old.rev + 1 } : { id: newId(), studentId, month: m, status: "draft", items: all, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 };
     });
