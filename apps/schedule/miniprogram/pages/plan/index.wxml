@@ -1,0 +1,28 @@
+<view class="screen {{still}}">
+  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="leave" aria-role="button" aria-label="返回"><view class="i l i-arrow-left"></view></view><view class="b title">{{name}}</view><view class="mark {{tone}}">{{status}}</view></view>
+  <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}"><view class="list rise">
+    <view wx:if="{{message}}" class="said">{{message}}</view>
+    <view wx:for="{{groups}}" wx:key="key" class="gp"><view class="gh"><view class="b">{{item.when}}</view><view class="quiet">{{item.sub}}</view></view>
+      <view class="dates"><view wx:for="{{item.items}}" wx:key="id" wx:for-item="x" class="date {{x.cls}}" data-id="{{x.id}}" bindtap="edit" hover-class="down" aria-role="button"><view wx:if="{{x.stop}}" class="i s i-triangle-alert"></view>{{x.t}}</view></view>
+      <view wx:for="{{item.notes}}" wx:key="*this" class="nt">{{item}}</view>
+    </view>
+    <view wx:if="{{why}}" class="why">{{why}}</view>
+    <input wx:if="{{canSend}}" class="note" value="{{note}}" bindinput="note" placeholder="{{message ? '回家长一句' : '给家长带一句话'}}" placeholder-class="ph" cursor-spacing="100" />
+    <view wx:if="{{canDrop}}" class="del" bindtap="drop" aria-role="button">删除这份草稿</view>
+  </view></scroll-view>
+  <view class="foot" style="padding-bottom: {{bar.safe + 12}}px" wx:if="{{!published}}">
+    <button wx:if="{{dirty}}" class="btn primary full" hover-class="down" disabled="{{busy}}" bindtap="save">{{busy ? '正在保存' : '保存'}}</button>
+    <block wx:else><button wx:if="{{canPublish}}" class="btn full {{sure ? 'primary' : ''}}" hover-class="down" disabled="{{busy || stop || phase < 2}}" bindtap="publish">发布到课表</button><button wx:if="{{canSend}}" class="btn primary full" hover-class="down" disabled="{{busy || stop}}" bindtap="send">{{message ? '回复并再发一次' : '发给家长'}}</button></block>
+  </view>
+  <x-sheet id="sheet" show="{{!!cur}}" title="{{cur.title || ''}}" bind:close="shut">
+    <block wx:if="{{cur}}">
+      <view wx:if="{{cur.note}}" class="said">{{cur.note}}</view>
+      <picker mode="date" value="{{cur.day}}" start="{{range[0]}}" end="{{range[1]}}" bindchange="date"><view class="row"><text class="lb">日期</text><text class="grow b">{{cur.dayText}}</text><view class="i s i-chevron-right"></view></view></picker>
+      <view class="row"><text class="lb">时间</text><picker mode="time" value="{{cur.a}}" data-k="a" bindchange="time"><view class="tm">{{cur.a}}</view></picker><text class="to">至</text><picker mode="time" value="{{cur.b}}" data-k="b" bindchange="time"><view class="tm">{{cur.b}}</view></picker></view>
+      <view wx:for="{{cur.bad}}" wx:key="*this" class="why gap">{{item}}</view>
+      <view class="del" bindtap="cut" aria-role="button">去掉这一节</view>
+    </block>
+    <view slot="foot"><button class="btn primary full" hover-class="down" bindtap="shut">好了</button></view>
+  </x-sheet>
+  <x-snack id="snack" lift="{{bar.safe + 84}}" />
+</view>

@@ -4,7 +4,7 @@
  *   WX_APP_ID=wx… node scripts/build-mini.mjs   正式包
  */
 import { build } from "esbuild";
-import { cpSync, globSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, globSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,9 +13,8 @@ const src = join(root, "miniprogram"), demo = process.argv.includes("--demo"), o
 const appid = process.env.WX_APP_ID || (demo ? "touristappid" : "");
 if (!appid) { console.error("正式包要有小程序的 AppID：WX_APP_ID=wx… npm run build:mini；只看演示用 npm run demo:mini"); process.exit(1); }
 
-// 只清文件不删目录：开发者工具正开着这个目录时，删目录会让它报错
+// 只覆盖不清空：开发者工具正开着这个目录。删过页面后要手动清一次输出目录
 mkdirSync(out, { recursive: true });
-for (const f of globSync("**/*", { cwd: out })) if (statSync(join(out, f), { throwIfNoEntry: false })?.isFile() && f !== "project.private.config.json") rmSync(join(out, f));
 cpSync(src, out, { recursive: true, filter: (f) => !/\.ts$/.test(f) });
 
 await build({
@@ -32,7 +31,7 @@ const KIND = { one: "user", group: "users", drill: "pencil-line", evening: "moon
 const used = [...new Set([...text.matchAll(/(?<![\w-])i-([a-z][a-z-]+)/g)].map((m) => m[1]))];
 const icons = fileURLToPath(import.meta.resolve("lucide-react")).replace(/\/dist\/.*$/, "/dist/esm/icons");
 async function mask(name) {
-  const node = (await import(join(icons, `${name}.mjs`))).__iconNode;
+  const node = (await import(join(icons, `${name}.mjs`))).__iconData?.node;
   if (!node) throw new Error(`图标 ${name} 读不到图形`);
   const body = node.map(([tag, a]) => `<${tag} ${Object.entries(a).filter(([k]) => k !== "key").map(([k, v]) => `${k}='${v}'`).join(" ")}/>`).join("");
   return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'>${body}</svg>`).replace(/'/g, "%27")}")`;

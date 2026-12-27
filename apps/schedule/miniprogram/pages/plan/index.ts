@@ -1,0 +1,67 @@
+import { groupPlan } from "../../../src/domain/agenda";
+import { checkPlan } from "../../../src/domain/plan";
+import type { Conflict } from "../../../src/domain/conflict";
+import { conflictText } from "../../../src/domain/staff";
+import { DAY, WEEKDAYS, at, clock, dateKey, dayLabel, monthRange, weekday } from "../../../src/domain/time";
+import { PLAN_STATUS } from "../../../src/domain/types";
+import type { Entry, Person, Plan, PlanItem } from "../../../src/domain/types";
+import { app, bar, call, held, months, people, tap } from "../../lib";
+
+/** 一位学生下个月的草稿：按固定安排分组看，点哪天改哪天 */
+Page({
+  data: { bar: { safe: 0 }, still: "", name: "", status: "", tone: "", phase: 1, message: "", note: "", groups: [], why: "", stop: false, dirty: false, busy: false, cur: null, range: [], canSend: false, canPublish: false, canDrop: false, published: false, sure: false },
+  async onLoad() {
+    const h = app().hand;
+    app().hand = null;
+    if (!h?.plan) { wx.reLaunch({ url: "/pages/index/index" }); return; }
+    this.others = h.others;
+    const [from, to] = monthRange(h.plan.month);
+    this.setData({ bar: bar(), still: app().motion ? "" : "still", phase: app().me.phase, range: [dateKey(from), dateKey(to - DAY)] });
+    this.people = await people();
+    this.use(h.plan);
+    try { await months<Entry>(from, to, false); this.draw(); } catch (e: any) { this.say(e.message, true); }
+  },
+  use(p: Plan) { this.plan = p; this.items = p.items; this.setData({ name: this.nameOf(p.studentId), status: PLAN_STATUS[p.status], tone: p.status === "changes" ? "warn" : ["confirmed", "published"].includes(p.status) ? "blue" : "", message: p.message, note: p.status === "changes" ? "" : p.note, published: p.status === "published", canSend: ["draft", "changes"].includes(p.status), canPublish: p.status !== "draft" && p.status !== "published", sure: p.status === "confirmed", canDrop: ["draft", "sent"].includes(p.status) }); this.draw(); },
+  nameOf(id: string) { return (this.people as Person[]).find((p) => p.id === id)?.name ?? id; },
+  say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
+  draw() {
+    const items = this.items as PlanItem[], locked = this.plan.status === "published", name = (id: string) => this.nameOf(id);
+    const hits: Map<string, Conflict[]> = locked ? new Map() : checkPlan({ ...this.plan, items }, held<Entry>(), this.others);
+    const stops = [...hits.values()].flat().filter((c) => c.level === "stop");
+    this.hits = hits;
+    this.setData({
+      groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: `${g.title}，${g.teachers.join("、")}，${g.place}`, items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), no = x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, cls: stop ? "clash" : no ? "no" : locked ? "solid" : "" }; }), notes: g.items.filter((x) => x.reply && !x.reply.ok).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
+      stop: stops.length > 0, why: stops[0] ? `${conflictText(stops[0], name)}，改好才能发` : "", dirty: JSON.stringify(items) !== JSON.stringify(this.plan.items),
+    });
+    if (this.data.cur) this.show(this.data.cur.id);
+  },
+  show(id: string) { const x = (this.items as PlanItem[]).find((i) => i.id === id); this.setData({ cur: x ? { id, title: x.title, note: x.reply && !x.reply.ok ? x.reply.note : "", day: dateKey(x.startsAt), dayText: `${dayLabel(x.startsAt)} ${WEEKDAYS[weekday(x.startsAt)]}`, a: clock(x.startsAt), b: clock(x.endsAt), bad: (this.hits.get(id) ?? []).slice(0, 2).map((c: Conflict) => conflictText(c, (y: string) => this.nameOf(y))) } : null }); },
+  edit(e: any) { if (this.plan.status === "published") return; tap(); this.show(e.currentTarget.dataset.id); },
+  shut() { this.setData({ cur: null }); },
+  move(p: (x: PlanItem) => Partial<PlanItem>) { const id = this.data.cur.id; this.items = (this.items as PlanItem[]).map((x) => (x.id === id ? { ...x, ...p(x) } : x)).sort((a, b) => a.startsAt - b.startsAt); this.draw(); },
+  date(e: any) { this.move((x: PlanItem) => { const s = at(e.detail.value, clock(x.startsAt)); return { startsAt: s, endsAt: s + x.endsAt - x.startsAt }; }); },
+  time(e: any) { const k = e.currentTarget.dataset.k; this.move((x: PlanItem) => { const t = at(dateKey(x.startsAt), e.detail.value); return k === "a" ? { startsAt: t, endsAt: t + x.endsAt - x.startsAt } : t > x.startsAt ? { endsAt: t } : {}; }); },
+  cut() { const id = this.data.cur.id; this.items = (this.items as PlanItem[]).filter((x) => x.id !== id); this.setData({ cur: null }); this.draw(); },
+  note(e: any) { this.setData({ note: e.detail.value }); },
+  async act(fn: () => Promise<{ plan?: Plan }>, text: string, away = false) {
+    this.setData({ busy: true });
+    try { const r = await fn(); tap("medium"); if (away) { app().hand = { done: text, logs: [] }; wx.navigateBack(); } else { this.use(r.plan!); this.say(text); } } catch (e: any) { this.say(e.message, true); }
+    this.setData({ busy: false });
+  },
+  id() { return { id: this.plan.id, rev: this.plan.rev }; },
+  save() { void this.act(() => call("PUT", "/plans", { ...this.id(), items: this.items, note: this.data.note }), "已保存"); },
+  send() { void this.act(() => call("POST", "/plans/send", { ...this.id(), note: this.data.note }), `已发给${this.data.name}的家长`, true); },
+  publish() { this.ask(this.plan.status === "confirmed" ? "发布到课表？" : "家长还没同意，仍然发布？", `${this.items.length} 节课会写进正式课表`, false); },
+  /** 有要留意的（换校区赶、学生标了空出）先说清楚，再问一次 */
+  ask(title: string, content: string, allowWarn: boolean) {
+    wx.showModal({ title, content, confirmText: "发布", success: (r: any) => { if (r.confirm) void this.go(allowWarn); } });
+  },
+  async go(allowWarn: boolean) {
+    this.setData({ busy: true });
+    try { await call("POST", "/plans/publish", { ...this.id(), requestId: `pub-${this.plan.id}-${this.plan.rev}`, allowWarn }); tap("medium"); app().hand = { done: `${this.items.length} 节课进了课表`, logs: [] }; wx.navigateBack(); }
+    catch (e: any) { if (e.confirm) this.ask("有要留意的，仍然发布？", (e.conflicts as Conflict[]).slice(0, 3).map((c) => conflictText(c, (y: string) => this.nameOf(y))).join("；"), true); else this.say(e.message, true); }
+    this.setData({ busy: false });
+  },
+  drop() { wx.showModal({ title: "删除这份草稿？", content: this.plan.status === "sent" ? "家长已经看到了，删掉后他们那边会消失" : "删了找不回来", confirmText: "删除", confirmColor: "#c2410c", success: (r: any) => { if (r.confirm) void this.act(() => call("POST", "/plans/drop", this.id()), "草稿已删除", true); } }); },
+  leave() { if (!this.data.dirty) { wx.navigateBack(); return; } wx.showModal({ title: "改动还没保存", confirmText: "不要了", cancelText: "接着改", success: (r: any) => { if (r.confirm) wx.navigateBack(); } }); },
+});

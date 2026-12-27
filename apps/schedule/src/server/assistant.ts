@@ -120,7 +120,7 @@ async function leave(i: Intent, ctx: Ctx, name: (id: string) => string): Promise
     return {
       title,
       options: [...fixes.map((f) => ({
-        title: f.kind === "sub" ? `${name(f.label)}代课` : `挪到${dayLabel(f.entry.startsAt)}${WEEKDAYS[weekday(f.entry.startsAt)]} ${clock(f.entry.startsAt)}`,
+        title: f.kind === "sub" ? `${name(f.label)}代课` : `挪到${dayLabel(f.entry.startsAt)} ${WEEKDAYS[weekday(f.entry.startsAt)]} ${clock(f.entry.startsAt)}`,
         detail: f.kind === "sub" ? "时间不变" : "老师不变",
         changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: withCalendar(f.entry, ctx.people) }],
         warnings: findConflicts({ ...f.entry, id: e.id }, rest),

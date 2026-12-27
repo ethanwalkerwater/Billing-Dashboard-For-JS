@@ -1,0 +1,24 @@
+<view class="screen {{still}}">
+  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="leave" aria-role="button" aria-label="返回"><view class="i l i-arrow-left"></view></view><view class="b title">{{isNew ? '新建日程' : '改日程'}}</view></view>
+  <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}"><view class="form">
+    <view class="seg"><view class="thumb" style="transform: translateX({{famAt * 100}}%)"></view><view wx:for="{{families}}" wx:key="id" class="sg {{famAt === index ? 'on' : ''}}" data-f="{{item.id}}" bindtap="family" aria-role="radio">{{item.t}}</view></view>
+    <view wx:if="{{kinds.length > 1}}" class="chips"><view wx:for="{{kinds}}" wx:key="id" class="chip low {{f.kind === item.id ? 'on' : ''}}" data-k="{{item.id}}" bindtap="kind"><view class="i s k-{{item.id}}"></view>{{item.t}}</view></view>
+    <view class="row"><text class="lb">{{fam === 'lesson' ? '科目' : '名称'}}</text><input class="grow in" value="{{f.title}}" bindinput="title" placeholder="{{fam === 'lesson' ? '选下面的或自己写' : fam === 'meeting' ? '例会' : '空出'}}" placeholder-class="ph" /></view>
+    <view wx:if="{{subjects.length && !f.title}}" class="chips"><view wx:for="{{subjects}}" wx:key="*this" class="chip low" data-t="{{item}}" bindtap="subject">{{item}}</view></view>
+    <view class="row" hover-class="dim" data-r="teacher" bindtap="pick"><text class="lb">老师</text><text class="grow in {{who.t ? '' : 'ph'}}">{{who.t || '选老师'}}</text><view class="i s i-chevron-right far"></view></view>
+    <view wx:if="{{hasKids}}" class="row" hover-class="dim" data-r="student" bindtap="pick"><text class="lb">学生</text><text class="grow in {{who.s ? '' : 'ph'}}">{{who.s || '选学生'}}</text><view class="i s i-chevron-right far"></view></view>
+    <picker mode="date" value="{{day}}" bindchange="date"><view class="row"><text class="lb">日期</text><text class="grow in">{{dayText}}</text><view class="i s i-chevron-right far"></view></view></picker>
+    <view class="row"><text class="lb">时间</text><picker mode="time" value="{{a}}" data-k="a" bindchange="time"><view class="tm">{{a}}</view></picker><text class="to">至</text><picker mode="time" value="{{b}}" data-k="b" bindchange="time"><view class="tm">{{b}}</view></picker><text class="grow quiet len">{{len}}</text></view>
+    <view wx:if="{{fam !== 'block'}}" class="chips"><view wx:for="{{places}}" wx:key="*this" class="chip low {{f.place === item ? 'on' : ''}}" data-p="{{item}}" bindtap="place">{{item}}</view></view>
+    <picker wx:if="{{isNew && fam !== 'block'}}" range="{{repeats}}" value="{{rep}}" bindchange="repeat"><view class="row"><text class="lb">重复</text><text class="grow in">{{repeats[rep]}}</text><view class="i s i-chevron-right far"></view></view></picker>
+    <view wx:for="{{seats}}" wx:key="id" class="seat {{item.cancel ? 'off' : ''}}"><text class="grow b nm">{{item.name}}</text><input class="price" type="digit" value="{{item.price}}" data-id="{{item.id}}" bindinput="price" placeholder="单价" placeholder-class="ph" /><picker range="{{tiers}}" value="{{item.at}}" data-id="{{item.id}}" bindchange="cancel"><view class="tier">{{item.cancel || '正常上课'}}<view class="i s i-chevron-down"></view></view></picker></view>
+    <textarea wx:if="{{fam === 'meeting'}}" class="area" value="{{f.info}}" bindinput="info" placeholder="会议内容" placeholder-class="ph" auto-height maxlength="1000" show-confirm-bar="{{false}}" />
+    <view wx:if="{{!isNew && !locked && !past}}" class="del" bindtap="remove" aria-role="button">删除这个日程</view>
+  </view></scroll-view>
+  <view class="foot" style="padding-bottom: {{bar.safe + 12}}px">
+    <view wx:if="{{locked}}" class="quiet tc">现在课表以飞书为准，这里只能看</view>
+    <block wx:else><view wx:if="{{bad.length}}" class="bads {{stop ? 'stop' : ''}} rise"><view class="hd"><view class="i s i-triangle-alert"></view>{{stop ? '撞课，不能保存' : '请留意'}}</view><view wx:for="{{bad}}" wx:key="*this">{{item}}</view></view>
+    <button class="btn primary full" hover-class="down" disabled="{{busy || missing || stop}}" bindtap="save">{{busy ? '正在写入' : missing || (sure && bad.length ? '知道了，仍然保存' : '保存')}}</button></block>
+  </view>
+  <x-snack id="snack" lift="{{bar.safe + 84}}" />
+</view>

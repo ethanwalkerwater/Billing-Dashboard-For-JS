@@ -19,12 +19,14 @@ button::after { border: 0; }
 .b { font-weight: 600; }
 
 .btn { display: flex; align-items: center; justify-content: center; height: 48px; padding: 0 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); font-size: 16px; font-weight: 500; line-height: 1; transition: transform .15s var(--ease), background .15s, opacity .15s; }
+/* 小程序自带按钮有固定宽度和淡色禁用样式，都要盖掉 */
+.btn.btn { width: auto; min-width: 0; margin: 0; }
 .btn.full { width: 100%; }
 .btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; }
 .btn.plain { border-color: transparent; }
 .btn.warn { background: var(--act); border-color: var(--act); color: #fff; }
 .btn.sm { height: 40px; padding: 0 14px; font-size: 15px; }
-.btn[disabled] { opacity: .45; }
+.btn.btn[disabled] { border-color: transparent !important; background: var(--fill) !important; color: var(--muted) !important; }
 .down { transform: scale(.975); }
 .dim { background: var(--ground); }
 
@@ -34,6 +36,7 @@ button::after { border: 0; }
 .chip.low { height: 34px; padding: 0 11px; border-radius: 8px; font-size: 14px; }
 .mark { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--fill); color: var(--text); font-size: 13px; font-weight: 500; white-space: nowrap; }
 .mark.act { background: var(--act-bg); color: var(--act); } .mark.warn { background: var(--warn-bg); color: var(--warn); } .mark.blue { background: var(--tint); color: var(--tint-ink); }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .area { width: 100%; min-height: 84px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; font-size: 16px; line-height: 1.5; }
 .ph { color: #85858f; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 88px 24px; color: var(--muted); }

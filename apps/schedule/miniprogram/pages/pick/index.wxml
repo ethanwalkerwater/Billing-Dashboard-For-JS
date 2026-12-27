@@ -1,0 +1,10 @@
+<view class="screen {{still}}">
+  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="leave" aria-role="button" aria-label="返回"><view class="i l i-arrow-left"></view></view><view class="b title">{{title}}</view></view>
+  <view class="find"><view class="i i-search"></view><input class="grow" value="{{q}}" bindinput="type" focus placeholder="名字、科目或学号尾号" placeholder-class="ph" confirm-type="search" /><view wx:if="{{q}}" class="i i-x" bindtap="clear"></view></view>
+  <scroll-view wx:if="{{chosen.length}}" class="chosen" scroll-x enhanced show-scrollbar="{{false}}"><view class="row"><view wx:for="{{chosen}}" wx:key="id" class="tok" data-id="{{item.id}}" bindtap="toggle">{{item.name}}<view class="i s i-x"></view></view></view></scroll-view>
+  <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}"><view class="list">
+    <view wx:for="{{list}}" wx:key="id" class="pp" hover-class="dim" data-id="{{item.id}}" bindtap="toggle" aria-role="button"><view class="grow"><text class="b">{{item.name}}</text><text class="quiet sub">{{item.sub}}</text></view><view wx:if="{{item.on}}" class="i i-check tick"></view></view>
+    <view wx:if="{{!list.length}}" class="empty">没有找到「{{q}}」</view>
+  </view></scroll-view>
+  <view wx:if="{{multi}}" class="foot" style="padding-bottom: {{bar.safe + 12}}px"><button class="btn {{chosen.length ? 'primary' : ''}} full" hover-class="down" bindtap="ok">{{chosen.length ? '选好了，' + chosen.length + ' 位' : '不选人'}}</button></view>
+</view>

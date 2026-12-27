@@ -1,0 +1,22 @@
+<view class="screen {{still}}" style="padding-top: {{bar.top + bar.h}}px">
+  <view wx:if="{{state !== 'load'}}" class="login rise">
+    <view class="logo big"></view>
+    <view class="hi">菁仕课表</view>
+    <block wx:if="{{demo}}">
+      <button wx:for="{{roles}}" wx:key="id" class="btn full role" hover-class="down" data-r="{{item.id}}" bindtap="as">{{item.t}}</button>
+    </block>
+    <block wx:elif="{{state === 'bind'}}">
+      <view class="ask">请输入教务老师发给你的邀请码</view>
+      <view class="codes {{bad ? 'bad' : ''}}" bindtap="focus">
+        <view wx:for="{{cells}}" wx:key="i" class="cell {{item.c ? 'full' : ''}} {{item.on ? 'on' : ''}} {{index === 4 ? 'gap' : ''}}">{{item.c}}</view>
+        <input class="real" focus="{{typing}}" value="{{code}}" maxlength="12" bindinput="type" bindblur="blur" cursor-spacing="140" aria-label="邀请码" />
+      </view>
+      <view class="why" wx:if="{{bad}}">{{bad}}</view>
+      <button class="btn primary full go" hover-class="down" disabled="{{code.length < 8 || busy}}" bindtap="enter">{{busy ? '正在核对' : '看课表'}}</button>
+    </block>
+    <block wx:else>
+      <view class="why">{{bad}}</view>
+      <button class="btn full go" hover-class="down" bindtap="start">再试一次</button>
+    </block>
+  </view>
+</view>
