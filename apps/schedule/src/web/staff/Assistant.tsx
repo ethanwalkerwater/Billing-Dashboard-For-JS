@@ -7,12 +7,12 @@ import { call, invalidate } from "../client";
 import { ConflictMark } from "../ui";
 import { conflictText, useStaff } from "./model";
 
-const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "顾明澈下周什么时候有空", "按最近的规律起草下个月课表"];
+const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "周六下午 3 点到 5 点哪些老师有空", "取消林听澜明天的课", "按最近的规律起草下个月课表"];
 const ghostsOf = (o?: ProposalOption): Entry[] => (o?.changes ?? []).flatMap((c, i) => (c.op === "remove" ? [] : [{ ...c.entry, id: `ghost-${i}`, rev: 0 } as Entry]));
 
 /** 说一句话，AI 给方案；方案先以虚线落在课表上，点了才真的改 */
 export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: () => void; demo: boolean }) {
-  const { apply, name, me } = useStaff();
+  const { apply, name, me, create } = useStaff();
   const [text, setText] = useState("");
   const [said, setSaid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -21,7 +21,7 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
   const [pick, setPick] = useState<Record<number, number>>({});
   const [done, setDone] = useState<Set<number>>(new Set());
   const box = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { box.current?.focus(); return () => onGhosts([]); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { box.current?.focus({ preventScroll: true }); return () => onGhosts([]); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const show = (q: Proposal, sel: Record<number, number>, skip: Set<number>) => onGhosts(q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : ghostsOf(g.options[sel[i]]))).map((e, i) => ({ ...e, id: `ghost-${i}` })), q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : (g.options[sel[i]]?.changes ?? []).flatMap((c) => (c.op === "create" ? [] : [c.id])))));
   const ask = async (line: string) => {
@@ -49,7 +49,7 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
     <aside className="ai" aria-label="AI 排课">
       <header><Sparkles size={16} /><h2>AI 排课</h2><button className="icon" aria-label="关闭" onClick={onClose}><X size={18} /></button></header>
       <div className="ai-body" aria-live="polite">
-        {!said && <ul className="tries">{(demo ? TRY : TRY.slice(3)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul>}
+        {!said && <ul className="tries">{(demo ? TRY : TRY.slice(4)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul>}
         {said && <p className="said">{said}</p>}
         {busy && !p && <p className="thinking"><i /><i /><i /><span className="sr">正在找时间</span></p>}
         {err && <p className="why">{err}</p>}
@@ -64,6 +64,7 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
           </div>)}
           {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
           {p.draft && <button className="btn primary sm" disabled={busy} onClick={plan}>{busy ? "正在起草" : "开始起草"}</button>}
+          {p.who && <ul className="free">{p.who.list.map((t) => <li key={t.id}><b>{t.id}</b><span>{t.note || t.subjects.slice(0, 2).join("、")}</span><button className="btn sm" onClick={() => create({ startsAt: p.who!.from, endsAt: p.who!.to, teachers: [t.id] })}>排课</button></li>)}</ul>}
           {p.free && <ul className="free">{p.free.days.map((d) => <li key={d.day}><b>{dayLabel(d.day)} {WEEKDAYS[weekday(d.day)]}</b><span>{d.spans.length ? d.spans.map(([a, b]) => `${fmt(a, d.day)}–${fmt(b, d.day)}`).join("，") : "排满了"}</span></li>)}</ul>}
         </div>}
       </div>

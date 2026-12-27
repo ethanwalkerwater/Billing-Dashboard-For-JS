@@ -1,6 +1,6 @@
 import { ArrowLeft, Check, ChevronRight, MapPin, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { byDay, dayWord, groupPlan, localTime, untilText } from "@/domain/agenda";
+import { byDay, dayWord, feeHint, groupPlan, localTime, untilText } from "@/domain/agenda";
 import type { Lesson, PlanLesson } from "@/domain/agenda";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, span, weekStart, weekday } from "@/domain/time";
 import { KINDS, familyOf } from "@/domain/types";
@@ -49,7 +49,7 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
       <div className="agenda" key={`${week}|${child}`} ref={list}>
         {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{week === weekStart(now) ? "这周剩下的几天没有课" : "这一周没有课"}</p>{week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => (
           <section key={day} data-day={day}><h2>{dayWord(day, now) || WEEKDAYS[weekday(day)]}<span>{dayLabel(day)}{dayWord(day, now) && ` ${WEEKDAYS[weekday(day)]}`}</span></h2>
-            {ls.map((l) => { const asked = reqs.data?.requests.find((r) => r.entryId === l.id && r.status === "open"); const isNext = l === next; return (
+            {ls.map((l) => { const asked = reqs.data?.requests.find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); const isNext = l === next; return (
               <button key={l.id} className={`ls${isNext ? " next" : ""}${l.cancelled ? " off" : ""}${l.endsAt <= now ? " over" : ""}`} onClick={() => setOpen(l)}>
                 <time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time>
                 <div><b>{l.title}</b><p>{family ? l.teachers.join("、") : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info}</p>
@@ -58,7 +58,7 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
               </button>); })}
           </section>))}
       </div>
-      {open && <LessonSheet l={open} me={me} asked={reqs.data?.requests.find((r) => r.entryId === open.id)} onClose={() => setOpen(null)} />}
+      {open && <LessonSheet l={open} me={me} asked={reqs.data?.requests.find((r) => r.entryId === open.id && r.status !== "withdrawn" && (!open.child || r.personId === open.child))} onClose={() => setOpen(null)} />}
       {review && plan && <Review plan={plan} child={zh(me.people.find((p) => p.id === child)?.name ?? "")} onClose={() => { setReview(false); invalidate("/plans"); }} />}
     </div>
   );
@@ -70,14 +70,17 @@ function LessonSheet({ l, me, asked, onClose }: { l: Lesson; me: Me; asked?: Cha
   const [reason, setReason] = useState<"sick" | "personal">("personal");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const can = !l.cancelled && l.endsAt > me.now && !asked && !["team", "duo"].includes(l.kind);
+  const hint = kind === "leave" && me.role === "family" ? feeHint(l, me.now, reason) : "";
+  const withdraw = async () => { setBusy(true); try { await call("POST", "/requests/withdraw", { id: asked!.id }); invalidate("/requests"); toast({ text: "已撤回" }); onClose(); } catch (e) { invalidate("/requests"); toast({ text: (e as Error).message, bad: true }); } setBusy(false); };
+  const can = !l.cancelled && l.endsAt > me.now && !asked && !["team", "duo"].includes(l.kind) && !(asked as ChangeRequest | undefined);
   const send = async () => { setBusy(true); try { await call("POST", "/requests", { entryId: l.id, child: l.child, kind, reason, note }); invalidate("/requests"); toast({ text: "已告诉教务，处理好会显示在这里" }); onClose(); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(false); };
   return (
-    <Sheet title={l.title} onClose={onClose} footer={kind && <button className="btn primary big" disabled={busy || (kind === "move" && !note.trim())} onClick={send}>{busy ? "正在提交" : "交给教务"}</button>}>
+    <Sheet title={l.title} onClose={onClose} dirty={!!note.trim()} footer={kind && <button className="btn primary big" disabled={busy || (kind === "move" && !note.trim())} onClick={send}>{busy ? "正在提交" : "交给教务"}</button>}>
       <dl className="facts"><dt>时间</dt><dd>{dayLabel(l.startsAt)} {WEEKDAYS[weekday(l.startsAt)]} {span(l.startsAt, l.endsAt)}{localTime(l) && <span className="quiet">{localTime(l)}</span>}</dd><dt>老师</dt><dd>{l.teachers.join("、")}</dd>{l.students && l.students.length > 0 && <><dt>学生</dt><dd>{l.students.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、")}</dd></>}<dt>地点</dt><dd>{l.place === "网课" ? "线上" : `${l.place}校区`}</dd>{l.info && <><dt>内容</dt><dd>{l.info}</dd></>}<dt>类型</dt><dd className="with-glyph"><Glyph kind={l.kind as Kind} size={14} />{KINDS[l.kind as Kind].label}</dd></dl>
-      {asked && <p className="plan-state">{asked.status === "open" ? "教务正在处理你的申请" : `${asked.status === "done" ? "已处理" : "没能改"}${asked.reply ? `：${asked.reply}` : ""}`}</p>}
+      {asked && <p className="plan-state">{asked.status === "open" ? <>{asked.kind === "move" ? "换时间的申请教务正在看" : "请假教务正在处理"}<button disabled={busy} onClick={withdraw}>撤回</button></> : `${asked.status === "done" ? "已处理" : "没能改"}${asked.reply ? `：${asked.reply}` : ""}`}</p>}
       {can && <div className="ask"><div className="ask-kind"><button aria-pressed={kind === "leave"} onClick={() => setKind("leave")}>这节{familyOf(l.kind as Kind) === "meeting" ? "来不了" : "请假"}</button><button aria-pressed={kind === "move"} onClick={() => setKind("move")}>换个时间</button></div>
         {kind === "leave" && <div className="chips" role="radiogroup" aria-label="原因">{([["personal", "有事"], ["sick", "生病"]] as const).map(([v, t]) => <button key={v} role="radio" aria-checked={reason === v} onClick={() => setReason(v)}>{t}</button>)}</div>}
+        {hint && <p className="fee">{hint}</p>}
         {kind && <textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} aria-label="说明" placeholder={kind === "move" ? "想换到什么时候，比如周末下午" : "可以不写"} />}</div>}
     </Sheet>
   );
@@ -86,17 +89,21 @@ function LessonSheet({ l, me, asked, onClose }: { l: Lesson; me: Me; asked?: Cha
 /** 一屏一条固定安排，说行或者点出哪几天不行 */
 function Review({ plan, child, onClose }: { plan: FamilyPlan; child: string; onClose: () => void }) {
   const groups = useMemo(() => groupPlan(plan.items), [plan.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [i, setI] = useState(0);
+  // 点到一半退出去接电话，回来接着点
+  const key = `schedule-review-${plan.id}-${plan.rev}`;
+  const [saved] = useState(() => { try { return JSON.parse(localStorage.getItem(key) ?? "null") as { i: number; no: Record<string, string>; message: string } | null; } catch { return null; } });
+  const [i, setI] = useState(Math.min(saved?.i ?? 0, groups.length));
   const [back, setBack] = useState(false);
-  const [no, setNo] = useState<Record<string, string>>(() => Object.fromEntries(plan.items.filter((x) => x.reply && !x.reply.ok).map((x) => [x.id, x.reply!.note])));
+  const [no, setNo] = useState<Record<string, string>>(() => saved?.no ?? Object.fromEntries(plan.items.filter((x) => x.reply && !x.reply.ok).map((x) => [x.id, x.reply!.note])));
   const [asking, setAsking] = useState(false);
-  const [message, setMessage] = useState(plan.message);
+  const [message, setMessage] = useState(saved?.message ?? plan.message);
   const [state, setState] = useState<"" | "busy" | "done">("");
   const [err, setErr] = useState("");
   const g = groups[i], m = Number(plan.month.slice(5));
   const picked = g?.items.filter((x) => x.id in no) ?? [];
   useEffect(() => { setAsking(!!g && g.items.some((x) => x.id in no)); }, [i]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { const old = document.body.style.overflow; document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = old; }; }, []);
+  useEffect(() => { if (state !== "done") localStorage.setItem(key, JSON.stringify({ i, no, message })); else localStorage.removeItem(key); }, [key, i, no, message, state]);
   const step = (n: number) => { setBack(n < 0); setI(i + n); };
   const fine = () => { const x = { ...no }; g.items.forEach((k) => delete x[k.id]); setNo(x); setAsking(false); step(1); };
   const send = async () => { setState("busy"); setErr(""); try { await call("POST", "/plans/reply", { id: plan.id, rev: plan.rev, notes: no, message }); setState("done"); } catch (e) { setErr((e as Error).message); setState(""); } };
@@ -105,7 +112,7 @@ function Review({ plan, child, onClose }: { plan: FamilyPlan; child: string; onC
     <div className="review" role="dialog" aria-modal="true" aria-label={`${m} 月排课`}>
       <header><button className="icon" aria-label={i ? "上一条" : "关闭"} onClick={() => (i && state !== "done" ? step(-1) : onClose())}><ArrowLeft size={20} /></button><div className="prog" aria-hidden>{[...groups, 0].map((_, k) => <i key={k} className={k < i || state === "done" ? "full" : k === i ? "on" : ""} />)}</div></header>
       {state === "done" ? <div className="q finish"><svg viewBox="0 0 56 56" width="56" height="56" aria-hidden><circle cx="28" cy="28" r="26" /><path d="M17 29l8 8 15-17" /></svg><h2>{n ? "已经告诉教务" : `${child} ${m} 月的课确认好了`}</h2><p>{n ? `想改的 ${n} 节，教务调好后会再请你看` : "教务放进课表后，这里就能看到"}</p><button className="btn primary big" onClick={onClose}>回到课表</button></div>
-        : g ? <div className={`q${back ? " back" : ""}`} key={i}><h2>{g.items.length > 1 ? g.when.split(" ")[0].replace("周", "每周") : dayLabel(g.items[0].startsAt)}<br />{g.when.split(" ")[1]}</h2><p className="q-sub">{g.title}，{g.teachers.join("、")}<br />{g.place === "网课" ? "线上" : `${g.place}校区`}</p>
+        : g ? <div className={`q${back ? " back" : ""}`} key={i}>{i === 0 && plan.note && <p className="from-staff">{plan.note}</p>}<h2>{g.items.length > 1 ? g.when.split(" ")[0].replace("周", "每周") : dayLabel(g.items[0].startsAt)}<br />{g.when.split(" ")[1]}</h2><p className="q-sub">{g.title}，{g.teachers.join("、")}<br />{g.place === "网课" ? "线上" : `${g.place}校区`}</p>
           <div className="dates" hidden={g.items.length < 2 && !asking} role="group" aria-label="上课日期">{g.items.map((x) => <button key={x.id} disabled={!asking} aria-pressed={asking ? x.id in no : undefined} onClick={() => setNo((o) => { const c = { ...o }; if (x.id in c) delete c[x.id]; else c[x.id] = picked[0] ? no[picked[0].id] : ""; return c; })}>{dayLabel(x.startsAt)}</button>)}</div>
           {asking && <div className="q-ask">{g.items.length > 1 && <p>点一下不行的日期</p>}{picked.length > 0 && <textarea rows={2} autoFocus value={no[picked[0].id]} onChange={(e) => setNo((o) => ({ ...o, ...Object.fromEntries(picked.map((x) => [x.id, e.target.value])) }))} placeholder="想换到什么时候，可以不写" aria-label="说明" />}</div>}
           <div className="q-act">{asking ? <><button className="btn primary big" onClick={() => step(1)}>{picked.length ? `这 ${picked.length} 天不行，下一条` : "下一条"}</button><button className="btn ghost big" onClick={fine}>都可以了</button></> : <><button className="btn primary big" onClick={fine}><Check size={18} />可以</button><button className="btn big" onClick={() => { setAsking(true); if (g.items.length < 2) setNo((o) => ({ ...o, [g.items[0].id]: "" })); }}>{g.items.length > 1 ? "有几天不行" : "这天不行"}</button></>}</div></div>

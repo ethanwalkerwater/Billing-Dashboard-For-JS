@@ -1,0 +1,7 @@
+<swiper class="weeks" current="{{index}}" bindchange="turn" duration="260" easing-function="easeOutCubic">
+  <swiper-item wx:for="{{weeks}}" wx:key="id">
+    <view class="row">
+      <view wx:for="{{item.days}}" wx:key="d" wx:for-item="x" class="d {{x.today ? 'today' : ''}} {{x.sel ? 'sel' : ''}} {{!x.count && !pick ? 'none' : ''}}" data-d="{{x.d}}" bindtap="day" hover-class="down" aria-role="button" aria-label="周{{x.w}} {{x.n}} 日，{{x.count}} 个日程"><text class="w">{{x.w}}</text><view class="n">{{x.n}}</view><view class="dots"><view wx:for="{{x.dots}}" wx:key="*this" wx:for-item="z"></view></view></view>
+    </view>
+  </swiper-item>
+</swiper>

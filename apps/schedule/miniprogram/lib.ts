@@ -1,0 +1,44 @@
+import type { Lesson } from "../src/domain/agenda";
+import { DAY, WEEKDAYS, dateKey, dayStart, monthKey, weekStart } from "../src/domain/time";
+import { KINDS, familyOf } from "../src/domain/types";
+import type { Entry, Kind, Person } from "../src/domain/types";
+
+export const app = () => getApp();
+export const call = <T>(method: string, path: string, body?: unknown): Promise<T> => app().call(method, path, body);
+export const now = (): number => app().now();
+export const requestId = () => `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+export const zh = (s: string) => (/^[\u4e00-\u9fa5]/.test(s) ? s.split(" ")[0] : s);
+export const glyph = (k: Kind) => `k-${k}`;
+export const familyName = (k: Kind) => familyOf(k);
+export const kindLabel = (k: Kind) => KINDS[k].label;
+export const tap = (type: "light" | "medium" = "light") => wx.vibrateShort({ type, fail() {} });
+
+/** 状态栏和右上角胶囊的位置，自己画标题栏要避开 */
+export function bar() {
+  const w = wx.getWindowInfo(), m = wx.getMenuButtonBoundingClientRect();
+  return { top: w.statusBarHeight, h: Math.max(44, (m.top - w.statusBarHeight) * 2 + m.height), right: w.windowWidth - m.left + 8, safe: Math.max(0, w.screenHeight - (w.safeArea?.bottom ?? w.screenHeight)) };
+}
+
+type Listed<T> = { entries: T[]; stamp?: string; same?: boolean };
+/** 按月取课表：先给手上有的，再问服务端变没变，没变只回一个标记 */
+export async function months<T extends Entry | Lesson>(from: number, to: number, fresh = true): Promise<T[]> {
+  const cache = app().cache as Record<string, Listed<T>>;
+  const keys = [...new Set([monthKey(from), monthKey(to - 1)])];
+  await Promise.all(keys.map(async (m) => {
+    const old = cache[m];
+    if (old && !fresh) return;
+    const r = await call<Listed<T>>("GET", `/entries?month=${m}${old?.stamp ? `&have=${old.stamp}` : ""}`);
+    if (!r.same) cache[m] = r;
+  }));
+  return keys.flatMap((m) => cache[m]?.entries ?? []);
+}
+export const held = <T>(): T[] => Object.values(app().cache as Record<string, Listed<T>>).flatMap((x) => x.entries);
+export async function people(): Promise<Person[]> { const a = app(); return (a.people ??= ((await call<{ people: Person[] }>("GET", "/people")).people)); }
+
+export const WEEKS = 14, THIS_WEEK = 4;
+export const weekAt = (i: number, t: number) => weekStart(t) + (i - THIS_WEEK) * 7 * DAY;
+export function strip(t: number, list: { startsAt: number; cancelled?: boolean }[], sel: number | null) {
+  const n = new Map<number, number>();
+  for (const l of list) if (!l.cancelled) n.set(dayStart(l.startsAt), (n.get(dayStart(l.startsAt)) ?? 0) + 1);
+  return Array.from({ length: WEEKS }, (_, i) => ({ id: i, days: WEEKDAYS.map((w, k) => { const d = weekAt(i, t) + k * DAY, c = n.get(d) ?? 0; return { d, w: w.slice(1), n: Number(dateKey(d).slice(8)), dots: Math.min(c, 3), count: c, today: d === dayStart(t), sel: d === sel, past: d < dayStart(t) }; }) }));
+}

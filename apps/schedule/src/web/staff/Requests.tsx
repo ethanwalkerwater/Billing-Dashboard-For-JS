@@ -1,13 +1,13 @@
-import { useState } from "react";
-import { DAY, HOUR, WEEKDAYS, clock, dayLabel, dayStart, weekday } from "@/domain/time";
-import { readCommand } from "@/domain/ai";
-import { propose } from "@/domain/solver";
+import { useRef, useState } from "react";
+import { findConflicts } from "@/domain/conflict";
+import { DAY, HOUR, WEEKDAYS, clock, dateKey, dayLabel, dayStart, weekday } from "@/domain/time";
+import { moveSlots } from "@/domain/staff";
 import { CANCEL_TIERS } from "@/domain/types";
 import type { ChangeRequest, Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import { Failed, Glyph, Segmented, Skeleton, useToast } from "../ui";
 import { useEntries } from "./Board";
-import { slotText, useStaff } from "./model";
+import { conflictText, slotText, useStaff } from "./model";
 
 export interface RequestRow extends ChangeRequest { who: string; entry: Entry | null }
 export const useRequests = () => useGet<{ requests: RequestRow[] }>("/requests");
@@ -28,20 +28,26 @@ export function Requests() {
 const ago = (ms: number) => (ms < HOUR ? `${Math.max(1, Math.round(ms / 60000))} 分钟前` : ms < DAY ? `${Math.round(ms / HOUR)} 小时前` : `${Math.round(ms / DAY)} 天前`);
 
 function Row({ r }: { r: RequestRow }) {
-  const { now, me, open } = useStaff();
+  const { now, me, open, name } = useStaff();
   const toast = useToast();
   const [tier, setTier] = useState(r.tier || (r.role === "student" && r.entry?.kind !== "evening" ? "提前取消-0%" : ""));
   const [pick, setPick] = useState(-1);
+  const [own, setOwn] = useState<{ day: string; start: string } | null>(null);
+  const back = useRef<HTMLInputElement>(null);
   const [reply, setReply] = useState("");
   const [gone, setGone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [warn, setWarn] = useState(false);
   const e = r.entry;
   const near = useEntries(dayStart(now), dayStart(now) + 21 * DAY);
-  const slots = r.kind === "move" && e && r.status === "open" && near.entries ? options(e, near.entries, now, r.note) : [];
+  const slots = r.kind === "move" && e && r.status === "open" && near.entries ? moveSlots(e, near.entries, now, r.note) : [];
+
+  const chosen = own ? (() => { const s = Date.parse(`${own.day}T${own.start}:00+08:00`); return e && s > now ? { startsAt: s, endsAt: s + e.endsAt - e.startsAt } : null; })() : slots[pick] ?? null;
+  const bad = own && chosen && e ? findConflicts({ ...e, ...chosen }, near.entries ?? []) : [];
 
   const finish = async (status: "done" | "rejected") => {
-    const next = e && status === "done" ? (r.kind === "move" ? { ...e, ...slots[pick] } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: tier || "提前取消-0%" } : s)) }) : null;
+    if (status === "rejected" && !reply.trim()) { toast({ text: "写一句为什么，对方会看到", bad: true }); back.current?.focus(); return; }
+    const next = e && status === "done" ? (r.kind === "move" ? { ...e, ...chosen! } : { ...e, seats: e.seats.map((s) => (r.role === "teacher" || s.students.includes(r.personId) ? { ...s, cancel: tier || "提前取消-0%" } : s)) }) : null;
     setBusy(true);
     try {
       await call("POST", "/requests/resolve", { id: r.id, status, reply, requestId: requestId(), allowWarn: warn, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
@@ -58,28 +64,14 @@ function Row({ r }: { r: RequestRow }) {
         <p><b>{r.who}</b>{r.role === "teacher" ? "老师" : ""}{r.kind === "move" ? "想换时间" : r.reason === "sick" ? "请病假" : "请假"}<span className="quiet">{ago(now - r.createdAt)}</span></p>
         {e ? <button className="req-entry" onClick={() => open(e)}><Glyph kind={e.kind} size={14} />{slotText(e)} {e.title}</button> : <span className="quiet">这节课已经不在课表里</span>}
         {r.note && <blockquote>{r.note}</blockquote>}
-        {r.status !== "open" && <p className="quiet">{r.status === "done" ? "已处理" : "没同意"}{r.reply && `：${r.reply}`}</p>}
+        {r.status !== "open" && <p className="quiet">{r.status === "done" ? "已处理" : r.status === "withdrawn" ? "对方撤回了" : "没同意"}{r.reply && `：${r.reply}`}</p>}
       </div>
       {r.status === "open" && <div className="req-act">
-        {r.kind === "move" ? near.entries && (slots.length ? <div className="chips" role="radiogroup" aria-label="改到">{slots.map((s, i) => <button key={s.startsAt} role="radio" aria-checked={i === pick} onClick={() => setPick(i)}>{dayLabel(s.startsAt)} {WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</button>)}</div> : <p className="quiet">三周内没有师生都空的时间</p>) : r.role === "student" && e?.kind !== "evening" && <label className="tier"><span>收费</span><select value={tier} onChange={(x) => setTier(x.target.value)}>{CANCEL_TIERS.map((t) => <option key={t}>{t}</option>)}</select></label>}
-        <input value={reply} onChange={(x) => setReply(x.target.value)} placeholder="给对方回一句" aria-label="回复" />
+        {r.kind === "move" ? near.entries && (<div className="chips" role="radiogroup" aria-label="改到">{slots.map((s, i) => <button key={s.startsAt} role="radio" aria-checked={!own && i === pick} onClick={() => { setOwn(null); setPick(i); }}>{dayLabel(s.startsAt)} {WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</button>)}{e && <button role="radio" aria-checked={!!own} onClick={() => setOwn({ day: dateKey(Math.max(e.startsAt, now)), start: clock(e.startsAt) })}>自选时间</button>}{own && <span className="own"><input type="date" aria-label="日期" min={dateKey(now)} value={own.day} onChange={(x) => setOwn({ ...own, day: x.target.value })} /><input type="time" step={900} aria-label="开始" value={own.start} onChange={(x) => setOwn({ ...own, start: x.target.value })} />{!chosen ? <span className="quiet">选一个之后的时间</span> : bad[0] && <span className="why">{conflictText(bad[0], name)}</span>}</span>}</div>) : r.role === "student" && e?.kind !== "evening" && <label className="tier"><span>收费</span><select value={tier} onChange={(x) => setTier(x.target.value)}>{CANCEL_TIERS.map((t) => <option key={t}>{t}</option>)}</select></label>}
+        <input ref={back} value={reply} onChange={(x) => setReply(x.target.value)} placeholder="给对方回一句" aria-label="回复" />
         <button className="btn sm" disabled={busy} onClick={() => finish("rejected")}>不同意</button>
-        <button className="btn sm primary" disabled={busy || me.phase < 3 || !e || (r.kind === "move" && pick < 0)} onClick={() => finish("done")}>{warn ? "知道了，仍然保存" : r.kind === "move" ? "改时间" : "取消这节课"}</button>
+        <button className="btn sm primary" disabled={busy || me.phase < 3 || !e || (r.kind === "move" && (!chosen || bad.some((c) => c.level === "stop")))} onClick={() => finish("done")}>{warn ? "知道了，仍然保存" : r.kind === "move" ? "改时间" : "取消这节课"}</button>
       </div>}
     </div></li>
   );
-}
-
-/** 换时间：同一位老师、同样长，三周内师生都空的前几个，每天最多一个 */
-function options(e: Entry, all: Entry[], now: number, note: string) {
-  // 对方写了「周日下午」就先找周日下午，找不到再看别的时间
-  const { window } = readCommand(note, [], now, []);
-  const days = [...note.matchAll(/(?:周|星期|礼拜)([一二三四五六日天])/g)].map((m) => "一二三四五六日".indexOf(m[1].replace("天", "日")));
-  const want = { window, weekdays: days.length ? days : /周末/.test(note) ? [5, 6] : [] };
-  const s = e.seats[0];
-  const search = (weekdays: number[], window: [number, number]) => propose({ students: [...new Set(e.seats.flatMap((x) => x.students))], teachers: s.teachers, types: s.types, kind: e.kind, place: e.place, minutes: (e.endsAt - e.startsAt) / 60000, perWeek: 1, from: dayStart(now) + DAY, to: dayStart(now) + 21 * DAY, weekdays, window }, all.filter((x) => x.id !== e.id), now);
-  const wanted = want.weekdays.length || want.window ? search(want.weekdays, want.window ?? [540, 1290]) : [];
-  const found = wanted.length ? wanted : search([], [540, 1290]);
-  const seen = new Set<number>();
-  return found.flatMap((o) => o.slots).filter((x) => { const d = dayStart(x.startsAt); return !seen.has(d) && !!seen.add(d); }).sort((a, b) => a.startsAt - b.startsAt).slice(0, 5).map(({ startsAt, endsAt }) => ({ startsAt, endsAt }));
 }

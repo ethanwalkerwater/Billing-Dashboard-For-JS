@@ -13,7 +13,8 @@
     "build:mini": "node scripts/build-mini.mjs",
     "build:functions": "node scripts/build-functions.mjs",
     "deploy:functions": "npm run build:functions && node scripts/deploy-function.mjs",
-    "deploy:web": "node ../../scripts/deploy-preflight.mjs && npm run build && tcb hosting deploy dist /schedule -e jingshi-test-d5gp401i44a0fa7a7"
+    "deploy:web": "node ../../scripts/deploy-preflight.mjs && npm run build && tcb hosting deploy dist /schedule -e jingshi-test-d5gp401i44a0fa7a7",
+    "demo:mini": "node scripts/build-mini.mjs --demo"
   },
   "dependencies": {
     "@cloudbase/js-sdk": "^3.9.4",

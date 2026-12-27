@@ -117,7 +117,7 @@ export interface Plan {
 }
 
 /** 请假 / 调课申请：老师和家长只提交，教务处理完课表才变 */
-export type RequestStatus = "open" | "done" | "rejected";
+export type RequestStatus = "open" | "done" | "rejected" | "withdrawn";
 export interface ChangeRequest {
   id: string;
   entryId: string;

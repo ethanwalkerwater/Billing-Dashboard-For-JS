@@ -1,0 +1,9 @@
+<wxs src="./index.wxs" module="drag" />
+<view class="wrap {{shown ? 'on' : ''}}" wx:if="{{mounted}}" catchtouchmove="stop">
+  <view class="mask" bindtap="close" aria-role="button" aria-label="关闭"></view>
+  <view class="panel" bindtransitionend="gone" aria-role="dialog">
+    <view class="top" bindtouchstart="{{drag.start}}" catchtouchmove="{{drag.move}}" bindtouchend="{{drag.end}}"><view class="grab"></view><view class="title">{{title}}</view></view>
+    <scroll-view scroll-y class="body" enhanced show-scrollbar="{{false}}"><view class="in"><slot /></view></scroll-view>
+    <view class="foot"><slot name="foot" /></view>
+  </view>
+</view>

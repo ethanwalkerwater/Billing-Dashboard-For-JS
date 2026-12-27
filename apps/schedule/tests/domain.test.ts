@@ -1,3 +1,4 @@
+import { buildEntry, formOf, missingIn } from "../src/domain/staff";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -145,4 +146,25 @@ test("改人沿用原来的飞书行：留下的学生单价和优惠不丢，�
   const [c, a] = reseat(e.seats, fresh, true);
   assert.deepEqual([a.rid, a.price, a.promo, a.teachers], [e.seats[0].rid, "500", "赠课", ["Chris"]]);
   assert.deepEqual([c.rid, c.price, c.cancel], [e.seats[1].rid, "", ""], "换进来的人不继承别人的单价和取消");
+});
+
+test("编辑表单来回一趟不丢飞书行、单价和取消档位", () => {
+  const seat = (rid: string, stu: string, price: string, cancel = "") => ({ rid, teachers: ["甲"], students: [stu], types: ["AP微积分"], method: "1v2班课", price, cancel, promo: "八折", info: "", tz: null, calendar: "ou_1" });
+  const e = { id: "e1", kind: "group" as const, title: "AP微积分", startsAt: 1e12, endsAt: 1e12 + 72e5, place: "文定", rev: 3, seats: [seat("r1", "s1", "400"), seat("r2", "s2", "450", "2h-50%")] };
+  assert.deepEqual(buildEntry(formOf(e), e, []).seats, e.seats);
+  const gone = buildEntry({ ...formOf(e), students: ["s2"] }, e, []);
+  assert.deepEqual(gone.seats.map((s) => [s.rid, s.price, s.cancel]), [["r2", "450", "2h-50%"]]);
+  assert.equal(missingIn({ ...formOf(e), students: [] }), "还没选学生");
+});
+
+test("AI 读得懂：谁有空、取消谁的课、学生请假", () => {
+  const now = Date.parse("2026-12-23T14:20:00+08:00");
+  const people = [{ id: "韩书言", role: "teacher" as const, name: "韩书言", active: true }, { id: "s1", role: "student" as const, name: "林听澜", active: true }];
+  const who = readCommand("周六19点哪些老师有空", people, now);
+  assert.deepEqual([who.type, dateKey(who.from!), who.toStart], ["who", "2026-12-26", 1140]);
+  const span = readCommand("周六下午 3 点到 5 点谁有空", people, now);
+  assert.deepEqual([span.type, span.toStart, span.minutes], ["who", 900, 120]);
+  assert.equal(readCommand("取消明天韩书言的课", people, now).type, "cancel");
+  assert.equal(readCommand("林听澜明天请假", people, now).type, "cancel");
+  assert.equal(readCommand("韩书言明天请假", people, now).type, "leave");
 });

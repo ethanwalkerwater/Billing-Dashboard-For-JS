@@ -1,0 +1,1 @@
+<view class="snack {{on ? 'on' : ''}} {{bad ? 'bad' : ''}}" style="bottom: {{lift}}px" aria-live="polite"><view class="i {{bad ? 'i-circle-alert' : 'i-check'}}"></view><text class="tx">{{text}}</text><view wx:if="{{action}}" class="do" bindtap="act" aria-role="button">{{action}}</view></view>

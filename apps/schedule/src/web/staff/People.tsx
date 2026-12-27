@@ -3,7 +3,7 @@ import { useDeferredValue, useState } from "react";
 import type { Person } from "@/domain/types";
 import { call, invalidate, useGet } from "../client";
 import type { AccountRow, PeopleData } from "../client";
-import { Segmented, Sheet, Skeleton, useToast } from "../ui";
+import { Segmented, Sheet, Skeleton, SureButton, useToast } from "../ui";
 import { useStaff } from "./model";
 
 /** 名单和谁能看：给家长、老师发邀请码 */
@@ -40,7 +40,7 @@ function Invite({ person, accounts, people, onClose }: { person: Person; account
   const text = r && `微信搜索小程序「菁仕课表」，输入邀请码 ${code}，就能看${family ? `${person.name.split(" ")[0]}的` : "自己的"}课表。${Math.max(1, Math.round((r.until - now) / 864e5))} 天内有效。`;
   return (
     <Sheet title={person.name} onClose={onClose}>
-      {accounts.map((a) => <div className="acct" key={a.id}><div><b>{a.name}</b><span className="quiet">{a.bound ? `绑了 ${a.bound} 个微信` : "还没绑微信"}{a.people.length > 1 && `，还能看${a.people.filter((x) => x !== person.id).map((x) => people.find((p) => p.id === x)?.name).join("、")}`}</span></div>{a.bound > 0 && <button className="btn sm" disabled={busy} onClick={() => revoke(a)}>全部解绑</button>}</div>)}
+      {accounts.map((a) => <div className="acct" key={a.id}><div><b>{a.name}</b><span className="quiet">{a.bound ? `绑了 ${a.bound} 个微信` : "还没绑微信"}{a.people.length > 1 && `，还能看${a.people.filter((x) => x !== person.id).map((x) => people.find((p) => p.id === x)?.name).join("、")}`}</span></div>{a.bound > 0 && <SureButton sure="确定解绑" disabled={busy} onSure={() => revoke(a)}>全部解绑</SureButton>}</div>)}
       {r ? <div className="code"><b>{code}</b><p>{text}</p><button className="btn primary" onClick={() => navigator.clipboard.writeText(text!).then(() => toast({ text: "已复制，粘到微信发出去" }), () => toast({ text: "没复制成，请手动选中", bad: true }))}><Copy size={16} />复制这段话</button></div>
         : <button className="btn primary" disabled={busy} onClick={make}>{accounts.length ? "再发一个邀请码" : family ? "给家长发邀请码" : "给老师发邀请码"}</button>}
     </Sheet>

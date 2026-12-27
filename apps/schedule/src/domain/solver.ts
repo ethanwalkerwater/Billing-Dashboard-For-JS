@@ -2,8 +2,8 @@ import { DAY, MINUTE, dayStart, minuteOfDay, overlaps, weekday, weekStart } from
 import { findConflicts } from "./conflict";
 import type { Conflict } from "./conflict";
 import { makeSeats, methodFor } from "./feishu";
-import { teachersOf } from "./types";
-import type { Entry, EntryInput, Kind } from "./types";
+import { familyOf, isCancelled, teachersOf } from "./types";
+import type { Entry, EntryInput, Kind, Person } from "./types";
 
 export interface Ask {
   students: string[];
@@ -139,4 +139,14 @@ export function coverFor(e: Entry, entries: Entry[], now: number, awayUntil: num
     }
   }
   return fixes;
+}
+
+/** 某个时间段哪些老师能上：有课有会的排除，标了占用的排后面并注明 */
+export function freeTeachers(people: Person[], entries: Entry[], from: number, to: number): { id: string; subjects: string[]; note: string }[] {
+  const near = entries.filter((e) => !isCancelled(e) && e.startsAt < to && e.endsAt > from);
+  return people.filter((p) => p.role === "teacher" && p.active).flatMap((p) => {
+    const mine = near.filter((e) => e.seats.some((s) => !s.cancel && s.teachers.includes(p.id)));
+    if (mine.some((e) => familyOf(e.kind) !== "block")) return [];
+    return [{ id: p.id, subjects: p.subjects ?? [], note: mine.length ? `标了「${mine[0].title}」` : "" }];
+  }).sort((a, b) => Number(!!a.note) - Number(!!b.note));
 }

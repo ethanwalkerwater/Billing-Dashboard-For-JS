@@ -2,9 +2,10 @@ dist/
 dist-demo/
 dist-functions/
 dist-mini/
+dist-mini-demo/
 node_modules/
 .env
 .env.local
 server.env
 cloudbaserc.local.json
-miniprogram/project.private.config.json
+project.private.config.json

@@ -180,6 +180,7 @@ export function createApi(deps: Deps) {
     const request = (await store.requests()).find((r) => r.id === id);
     if (request?.status !== "open") return fail(409, "这条申请已经处理过了", { stale: true });
     const status = body.status === "rejected" ? "rejected" : "done";
+    if (status === "rejected" && !str(body.reply)) return fail(400, "不同意要写一句原因，对方会看到");
     // 先改课表再关申请：课表没改成，申请还在待处理里
     if (status === "done" && body.changes) {
       need(me, 3, "直接改课表");
@@ -231,7 +232,9 @@ export function createApi(deps: Deps) {
     if (path === "/entries") {
       const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
       if (role !== "staff" && (m < addMonths(monthKey(now()), -3) || m > addMonths(monthKey(now()), 3))) fail(400, "只能看前后三个月");
-      return ok({ entries: await entriesFor(me, m), syncedAt: me.core.settings.syncedAt[m] ?? null });
+      const syncedAt = me.core.settings.syncedAt[m] ?? null, stamp = `${me.account.id.slice(-6)}-${stampOf(await month(m))}`;
+      // 整月课表有几百 KB，没变就不重发
+      return ok(query.have === stamp ? { same: true, stamp, syncedAt } : { entries: await entriesFor(me, m), stamp, syncedAt });
     }
     if (path === "/plans" && method === "GET") {
       const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
@@ -257,6 +260,12 @@ export function createApi(deps: Deps) {
       return ok({ requests: list.map((r) => ({ ...r, who: name(r.personId), entry: ids.get(r.entryId) ?? null })) });
     }
     if (path === "/requests" && method === "POST") return ask(me, body);
+    if (path === "/requests/withdraw" && method === "POST") {
+      const r = (await store.requests()).find((x) => x.id === str(body.id) && people.includes(x.personId)) ?? fail(404, "没有找到这条申请");
+      if (!(await store.closeRequest(r.id, { status: "withdrawn", reply: "" }))) fail(409, "教务已经处理了，不能撤回", { stale: true });
+      await drop("requests");
+      return ok({});
+    }
 
     // ---------- 下面都是教务 ----------
     staff(me);
@@ -267,11 +276,16 @@ export function createApi(deps: Deps) {
     }
     if (path === "/undo" && method === "POST") {
       need(me, 3, "直接改课表");
-      const log = (await store.logById(str(body.id))) ?? fail(404, "没有这条记录");
-      const [cur] = await store.byIds([log.entryId]);
-      if ((cur?.rev ?? 0) !== (log.after?.rev ?? 0)) fail(409, "这个日程后来又改过，不能直接撤回");
-      const change: Change = !log.before ? { op: "remove", id: cur.id, rev: cur.rev } : !log.after ? { op: "create", entry: { ...log.before, seats: log.before.seats.map((s) => ({ ...s, rid: null })) } } : { op: "update", id: cur.id, rev: cur.rev, entry: restore(log.before, cur) };
-      return ok(await apply(deps, me.account.name, [change], { requestId: `undo-${log.id}`.slice(0, 64), via: "undo", allowWarn: true }));
+      // 一次保存改了几个，就一起撤回，不留一半
+      const ids = Array.isArray(body.ids) ? strs(body.ids) : [str(body.id)];
+      const logs = await Promise.all(ids.map(async (id) => (await store.logById(id)) ?? fail(404, "没有这条记录")));
+      const now = new Map((await store.byIds(logs.map((l) => l.entryId))).map((e) => [e.id, e]));
+      const changes = logs.map((log): Change => {
+      const cur = now.get(log.entryId)!;
+      if ((cur?.rev ?? 0) !== (log.after?.rev ?? 0)) fail(409, logs.length > 1 ? "其中有日程后来又改过，请到「并行」里逐条撤回" : "这个日程后来又改过，不能直接撤回");
+      return !log.before ? { op: "remove", id: cur.id, rev: cur.rev } : !log.after ? { op: "create", entry: { ...log.before, seats: log.before.seats.map((s) => ({ ...s, rid: null })) } } : { op: "update", id: cur.id, rev: cur.rev, entry: restore(log.before, cur) };
+      });
+      return ok(await apply(deps, me.account.name, changes, { requestId: `undo-${logs[0].id}`.slice(0, 64), via: "undo", allowWarn: true }));
     }
     if (path === "/plans/draft" && method === "POST") return draft(body);
     if (path === "/plans" && method === "PUT") {
@@ -287,7 +301,10 @@ export function createApi(deps: Deps) {
     if (path === "/plans/send" && method === "POST") {
       const plan = await ownPlan(body.id);
       if (plan.status === "published" || !plan.items.length) fail(400, "这份草稿不能发");
-      return ok({ plan: await savePlan({ ...plan, status: "sent", sentAt: now(), message: "", rev: plan.rev + 1 }) });
+      const [from, to] = monthRange(plan.month);
+      if ([...checkPlan(plan, await range(from, to), await plansOf(plan.month)).values()].flat().some((c) => c.level === "stop")) fail(409, "草稿里有撞课，改好再发给家长");
+      const note = body.note === undefined ? plan.note : str(body.note, 500);
+      return ok({ plan: await savePlan({ ...plan, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1 }) });
     }
     if (path === "/plans/publish" && method === "POST") return publish(me, body);
     if (path === "/plans/drop" && method === "POST") {
@@ -360,6 +377,12 @@ export function createApi(deps: Deps) {
     },
   };
 }
+/** 这个月课表的指纹：哪个日程改过、多了、少了都会变 */
+function stampOf(entries: Entry[]): string {
+  let a = 5381, b = 52711;
+  for (const c of entries.map((e) => `${e.id}:${e.rev}`).join()) { const n = c.charCodeAt(0); a = ((a * 33) ^ n) >>> 0; b = ((b * 31) ^ n) >>> 0; }
+  return `${entries.length}-${a.toString(36)}${b.toString(36)}`;
+}
 const ok = (body: unknown): Res => ({ status: 200, body });
 /** 撤回：时间、人、价格回到从前，但席位用现在的飞书行；后来新加的行去掉 */
 function restore(before: Entry, cur: Entry): EntryInput {
@@ -371,11 +394,11 @@ function restore(before: Entry, cur: Entry): EntryInput {
 export const CONSUMERS = [
   { id: "birthday", name: "老师生日", reads: "本月课时" },
   { id: "ielts", name: "雅思正向率", reads: "课程类型、临时取消" },
-  { id: "blacklist", name: "排课黑名单", reads: "课表变更事件" },
-  { id: "workbench", name: "菁仕工作台", reads: "五个月快照" },
-  { id: "classroom", name: "菁仕课堂录课", reads: "老师近几天的课，record_id 是录音主键" },
+  { id: "blacklist", name: "排课黑名单", reads: "课表改动的提醒" },
+  { id: "workbench", name: "菁仕工作台", reads: "前后五个月的课" },
+  { id: "classroom", name: "菁仕课堂录课", reads: "老师近几天的课，录音跟着课走" },
   { id: "feedback", name: "月度课程反馈", reads: "整月课表" },
   { id: "cancel", name: "学生取消课程", reads: "读课表并写「临时取消」" },
-  { id: "income", name: "薪资预警", reads: "课程总价格公式" },
-  { id: "billing", name: "课时账单、老师收入、家长报告", reads: "导出的 CSV" },
+  { id: "income", name: "薪资预警", reads: "课程总价格" },
+  { id: "billing", name: "课时账单、老师收入、家长报告", reads: "每月导出的表格" },
 ];

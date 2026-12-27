@@ -1,3 +1,4 @@
+import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayStart, minuteOfDay, weekday } from "./time";
 
 /** 老师和家长手机上看的那份：网页和小程序共用 */
@@ -35,4 +36,11 @@ export function groupPlan(items: PlanLesson[]): PlanGroup[] {
     m.set(key, g);
   }
   return [...m.values()];
+}
+
+/** 家长请假前先说清楚收不收费；档位由规则算，最后以教务为准。晚托班按月算，不提 */
+export function feeHint(l: Pick<Lesson, "startsAt" | "kind">, now: number, reason: "sick" | "personal"): string {
+  if (l.kind === "evening") return "";
+  const { rate } = cancellationTier({ startMs: l.startsAt }, now, reason);
+  return rate ? `离上课不到 ${rate === 0.3 ? 6 : 2} 小时，按规则可能要收这节课的 ${Math.round(rate * 100)}%，以教务回复为准` : "";
 }

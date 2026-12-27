@@ -3,8 +3,9 @@ import { findConflicts } from "../domain/conflict";
 import type { Conflict } from "../domain/conflict";
 import { mask, promptFor, readCommand, readModel } from "../domain/ai";
 import type { Intent } from "../domain/ai";
+import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { patternsOf } from "../domain/plan";
-import { coverFor, propose } from "../domain/solver";
+import { coverFor, freeTeachers, propose } from "../domain/solver";
 import { familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
 import type { Change, Entry, EntryInput, Person } from "../domain/types";
 
@@ -16,6 +17,8 @@ export interface Proposal {
   groups: { title: string; options: ProposalOption[] }[];
   /** 起草下月课表：交给草稿页去做 */
   draft?: { students: string[]; month: string };
+  /** 某个时段有空的老师；mild = 有占用或要换校区 */
+  who?: { from: number; to: number; list: { id: string; subjects: string[]; note: string }[] };
   free?: { teacher: string; days: { day: number; spans: [number, number][] }[] };
   /** 缺信息时要问的一句 */
   ask?: string;
@@ -43,6 +46,8 @@ export async function assist(text: string, ctx: Ctx): Promise<Proposal> {
     case "arrange": return { ...(await arrange(intent, ctx, recent, name)), by };
     case "leave": return { ...(await leave(intent, ctx, name)), by };
     case "move": return { ...(await move(intent, ctx, name)), by };
+    case "cancel": return { ...(await cancel(intent, ctx, name, /病|发烧|不舒服/.test(text))), by };
+    case "who": return { ...(await whoIsFree(intent, ctx)), by };
     case "free": return { ...(await free(intent, ctx, name)), by };
     case "plan": {
       const month = intent.from ? monthKey(intent.from) : addMonths(monthKey(now), 1);
@@ -163,6 +168,30 @@ async function move(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<
   return out;
 }
 
+/** 取消一段时间里某个人的课。学生只取消自己的席位，同班别人照上 */
+async function cancel(i: Intent, ctx: Ctx, name: (id: string) => string, sick: boolean): Promise<Part> {
+  const who = [...i.students, ...i.teachers];
+  const from = Math.max(i.from ?? dayStart(ctx.now), ctx.now), to = i.to ?? dayStart(ctx.now) + DAY;
+  const mine = (e: Entry, s: Entry["seats"][number]) => !s.cancel && (i.students.length ? i.students.some((x) => s.students.includes(x)) && (!i.teachers.length || i.teachers.some((t) => s.teachers.includes(t))) : i.teachers.some((t) => s.teachers.includes(t))) && familyOf(e.kind) === "lesson";
+  const hit = (await ctx.load(from - DAY, to)).filter((e) => e.startsAt >= from && e.startsAt < to && e.seats.some((s) => mine(e, s)) && (!i.subject || e.seats.some((s) => s.types.includes(i.subject))));
+  const heard = `取消${who.map(name).join("、")}${dayLabel(from)}${to - from > DAY ? `到${dayLabel(to - 1)}` : ""}的课，共 ${hit.length} 节`;
+  const groups = hit.slice(0, 20).map((e) => {
+    const tier = i.students.length ? cancellationTier({ startMs: e.startsAt }, ctx.now, sick ? "sick" : "personal").tier : "提前取消-0%";
+    const make = (t: string) => [{ op: "update" as const, id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => (mine(e, s) ? { ...s, cancel: t } : s)) } }];
+    const text = (t: string) => (t.endsWith("-0%") ? "不收费" : `按规则收 ${t.split("-")[1]}`);
+    const opts = e.kind === "evening" ? ["提前取消-0%"] : [...new Set([tier, "提前取消-0%"])];
+    return { title: `${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)} ${e.title}`, options: opts.map((t) => ({ title: `取消，${text(t)}`, detail: "", changes: make(t), warnings: [] })) };
+  });
+  return { heard, groups, ...(hit.length ? {} : { ask: "这段时间没有要取消的课。" }) };
+}
+
+/** 某个时间段哪些老师能上：没有课和会的都列出来，有占用或要赶校区的注明 */
+async function whoIsFree(i: Intent, ctx: Ctx): Promise<Part> {
+  if (i.from === null || (i.toStart === null && !i.window)) return { heard: "", groups: [], ask: "想看哪天几点？例如「周六下午 3 点到 5 点哪些老师有空」。" };
+  const from = dayStart(i.from) + (i.toStart ?? i.window![0]) * MINUTE, to = i.toStart !== null ? from + (i.minutes ?? 120) * MINUTE : dayStart(i.from) + i.window![1] * MINUTE;
+  const list = freeTeachers(ctx.people, await ctx.load(from - DAY, to + DAY), from, to).filter((t) => !i.subject || t.subjects.includes(i.subject));
+  return { heard: `${dayLabel(from)}${WEEKDAYS[weekday(from)]} ${span(from, to)}，${list.length} 位老师有空`, groups: [], who: { from, to, list } };
+}
 async function free(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<Part> {
   const teacher = i.teachers[0];
   const from = i.from ?? dayStart(ctx.now), to = Math.min(i.to ?? from + 7 * DAY, from + 31 * DAY);

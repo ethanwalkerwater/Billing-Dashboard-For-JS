@@ -1,0 +1,6 @@
+.wrap { position: fixed; inset: 0; z-index: 50; }
+.mask { position: absolute; inset: 0; background: rgba(9, 9, 11, .42); opacity: 0; transition: opacity .28s; }
+.panel { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; max-height: 86vh; border-radius: 16px 16px 0 0; background: var(--paper); transform: translateY(100%); transition: transform .36s var(--ease); }
+.on .mask { opacity: 1; } .on .panel { transform: none; }
+.top { flex: none; padding: 8px 20px 10px; } .grab { width: 36px; height: 4px; margin: 0 auto 14px; border-radius: 2px; background: #d4d4d8; } .title { font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+.body { flex: 1 1 auto; min-height: 0; max-height: 66vh; } .in { padding: 6px 20px 20px; } .foot { flex: none; padding: 0 20px calc(16px + env(safe-area-inset-bottom)); }

@@ -3,7 +3,7 @@ import type { Person } from "./types";
 
 /** 一句话读成的意图。大模型只负责到这一步，怎么排由 solver 算，撞课永远由代码判断 */
 export interface Intent {
-  type: "arrange" | "leave" | "move" | "plan" | "free" | "unknown";
+  type: "arrange" | "leave" | "cancel" | "move" | "plan" | "free" | "who" | "unknown";
   students: string[];
   teachers: string[];
   subject: string;
@@ -108,7 +108,9 @@ function readRange(s: string, now: number): [number, number] | null {
 
 /** 常见说法直接读，不花钱、不等网络；读不全的返回 unknown，再交给大模型 */
 export function readCommand(text: string, people: Person[], now: number, subjects: string[] = []): Intent {
-  const { masked: s, names } = mask(text, people);
+  const { masked, names } = mask(text, people);
+  // 「下午 3 点」中间的空格去掉再读
+  const s = masked.replace(/(\d)\s+(?=[点月号日个小])/g, "$1").replace(/(上午|早上|中午|下午|晚上|到|至)\s+(?=\d)/g, "$1");
   const out = blankIntent();
   for (const [, p] of names) (p.role === "student" ? out.students : out.teachers).push(p.id);
   out.subject = [...subjects].sort((a, b) => b.length - a.length).find((x) => x && s.toLowerCase().includes(x.toLowerCase())) ?? "";
@@ -125,7 +127,15 @@ export function readCommand(text: string, people: Person[], now: number, subject
   const range = readRange(s, now);
   if (range) [out.from, out.to] = range;
 
-  if (/请假|不在|出差|来不了/.test(s) && out.teachers.length) out.type = "leave";
+  if (/(哪些|哪位|哪个|哪几位|有没有)老师|谁/.test(s) && /有空|空闲|能上|能代|没课/.test(s)) {
+    out.type = "who";
+    const two = new RegExp(`${N}(?:[:：]\\d{2}|点半?)\\s*(?:到|至|~|—|-)\\s*(.+)`).exec(s);
+    out.toStart = readClock(s);
+    const end = two ? readClock((/上午|下午|晚/.exec(s)?.[0] ?? "") + two[2]) : null;
+    if (out.toStart !== null && end !== null && end > out.toStart) out.minutes = end - out.toStart;
+  }
+  else if ((/取消/.test(s) || (/请假|来不了|生病|病假/.test(s) && !out.teachers.length)) && names.size) out.type = "cancel";
+  else if (/请假|不在|出差|来不了/.test(s) && out.teachers.length) out.type = "leave";
   else if (/改到|挪到|移到|调到|换到|改成|推迟|提前到/.test(s)) {
     const [head, tail] = s.split(/改到|挪到|移到|调到|换到|改成|推迟到?|提前到/);
     const src = readRange(head, now);
@@ -146,7 +156,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
 /** 给大模型的说明。代号由 mask 生成，回来后再换回真人 */
 export function promptFor(masked: string, now: number, subjects: string[]): string {
   return `你把教务老师的一句话读成 JSON，只输出 JSON，不解释。今天是 ${dateKey(now)}，周${"一二三四五六日"[weekday(now)]}，北京时间。
-字段：type（arrange 给学生排课 / leave 老师请假找代课 / move 改一节课的时间 / plan 按本月规律起草下月课表 / free 查老师空闲 / unknown）、students（S 开头的代号数组）、teachers（T 开头的代号数组）、subject（只能取：${subjects.slice(0, 80).join("、")}；没提就空串）、perWeek（每周几次，没说为 null）、minutes（一次多少分钟，没说为 null）、weekdays（0=周一…6=周日，没限定为空数组）、windowStart 和 windowEnd（当天可排时间 "HH:MM"，没说为 null）、fromDate 和 toDate（涉及日期 "YYYY-MM-DD"，含首尾，没说为 null）、moveToDate、moveToTime（改到哪天几点，没有为 null）。
+字段：type（arrange 给学生排课 / leave 老师请假找代课 / cancel 取消某人的课或学生请假 / who 查某个时间哪些老师有空 / move 改一节课的时间 / plan 按本月规律起草下月课表 / free 查老师空闲 / unknown）、students（S 开头的代号数组）、teachers（T 开头的代号数组）、subject（只能取：${subjects.slice(0, 80).join("、")}；没提就空串）、perWeek（每周几次，没说为 null）、minutes（一次多少分钟，没说为 null）、weekdays（0=周一…6=周日，没限定为空数组）、windowStart 和 windowEnd（当天可排时间 "HH:MM"，没说为 null）、fromDate 和 toDate（涉及日期 "YYYY-MM-DD"，含首尾，没说为 null）、moveToDate、moveToTime（改到哪天几点，没有为 null）。
 S1、T1 这类代号代表人，原样填回，不要编造没出现的代号。
 这句话：${masked}`;
 }
@@ -177,7 +187,7 @@ export function readModel(raw: string, names: Map<string, Person>, subjects: str
   out.toDay = day(j.moveToDate);
   out.toStart = hm(j.moveToTime);
   const people = out.students.length + out.teachers.length;
-  const ok: Record<string, boolean> = { arrange: out.students.length > 0, leave: out.teachers.length > 0, free: out.teachers.length > 0, plan: true, move: people > 0 && (out.toDay !== null || out.toStart !== null) };
+  const ok: Record<string, boolean> = { arrange: out.students.length > 0, leave: out.teachers.length > 0, cancel: people > 0, who: true, free: out.teachers.length > 0, plan: true, move: people > 0 && (out.toDay !== null || out.toStart !== null) };
   if (ok[String(j.type)]) out.type = j.type as Intent["type"];
   return out;
 }

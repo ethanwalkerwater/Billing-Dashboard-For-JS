@@ -18,18 +18,20 @@ function summary(before: Entry | null, after: Entry | null): string {
   return `修改 ${describe(after)}`;
 }
 
+/** logs 给「撤回」用：一次改了几个，就一起撤 */
+export interface Applied { entries: Entry[]; logs: string[] }
 export interface ApplyOptions { requestId: string; via: LogRow["via"]; allowWarn?: boolean; plan?: (made: Entry[]) => Plan }
 
 /**
  * 改正式课表的唯一入口。顺序：查版本和撞课 → 确认飞书没被人改过 → 写飞书 → 一个事务落库。
  * 飞书是并行期的真源：中途断了，用同一个 requestId 重发会接着做；不重发，下次同步会把飞书的样子拉回来。
  */
-export async function apply(deps: Deps, actor: string, changes: Change[], opt: ApplyOptions): Promise<{ entries: Entry[] }> {
+export async function apply(deps: Deps, actor: string, changes: Change[], opt: ApplyOptions): Promise<Applied> {
   const { store, feishu } = deps;
   if (!changes.length || changes.length > 60) fail(400, "一次改 1 到 60 处");
   if (!/^[\w-]{8,64}$/.test(opt.requestId)) fail(400, "缺少这次保存的编号");
   const op = await store.op(opt.requestId);
-  if (op?.state === "done") return op.result as { entries: Entry[] };
+  if (op?.state === "done") return op.result as Applied;
   const { phase } = await store.settings();
 
   const ids = changes.flatMap((c) => (c.op === "create" ? [] : [c.id]));
@@ -111,7 +113,7 @@ export async function apply(deps: Deps, actor: string, changes: Change[], opt: A
     ...after.map((e) => ({ before: before.get(e.id) ?? null, after: e as Entry | null })),
     ...changes.filter((c) => c.op === "remove").map((c) => ({ before: before.get((c as { id: string }).id)!, after: null })),
   ].map((x) => ({ id: deps.newId(), at: deps.now(), actor, via: opt.via, summary: summary(x.before, x.after), entryId: (x.after ?? x.before)!.id, ...x }));
-  const result = { entries: after };
+  const result: Applied = { entries: after, logs: logs.map((l) => l.id) };
   const ok = await store.commit({
     upserts: after, removes: changes.flatMap((c) => (c.op === "remove" ? [{ id: c.id, rev: c.rev }] : [])), logs,
     op: { id: opt.requestId, state: "done", actor, result }, plan: opt.plan?.(after),

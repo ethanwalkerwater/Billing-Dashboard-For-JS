@@ -1,6 +1,6 @@
 import { Ban, Check, ChevronDown, Flag, House, MessageCircle, MessagesSquare, Moon, PencilLine, Presentation, Search, TriangleAlert, User, Users, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Kind, Person } from "@/domain/types";
 
@@ -8,6 +8,15 @@ import type { Kind, Person } from "@/domain/types";
 const GLYPH: Record<Kind, typeof User> = { one: User, group: Users, drill: PencilLine, evening: Moon, exam: Flag, team: Presentation, duo: MessagesSquare, parent: House, consult: MessageCircle, block: Ban };
 export function Glyph({ kind, size = 12 }: { kind: Kind; size?: number }) { const I = GLYPH[kind]; return <I size={size} strokeWidth={2.2} aria-hidden />; }
 
+/** 单选组：左右方向键换，焦点跟着走 */
+function arrow<T>(e: KeyboardEvent<HTMLElement>, ids: T[], value: T, onChange: (v: T) => void) {
+  const d = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[e.key];
+  if (!d) return;
+  e.preventDefault();
+  const k = (ids.indexOf(value) + d + ids.length) % ids.length;
+  onChange(ids[k]);
+  (e.currentTarget.querySelectorAll("[role=radio]")[k] as HTMLElement).focus();
+}
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: { id: T; label: ReactNode }[]; onChange: (v: T) => void; label: string }) {
   const root = useRef<HTMLDivElement>(null);
   const [thumb, setThumb] = useState<{ x: number; w: number }>();
@@ -22,25 +31,27 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
     return () => o.disconnect();
   }, [value, options.length]);
   return (
-    <div className="seg" role="radiogroup" aria-label={label} ref={root}>
+    <div className="seg" role="radiogroup" aria-label={label} ref={root} onKeyDown={(e) => arrow(e, options.map((o) => o.id), value, onChange)}>
       {thumb && <i className="seg-thumb" style={{ transform: `translateX(${thumb.x}px)`, width: thumb.w }} />}
-      {options.map((o) => <button key={o.id} role="radio" aria-checked={o.id === value} onClick={() => onChange(o.id)}>{o.label}</button>)}
+      {options.map((o) => <button key={o.id} role="radio" aria-checked={o.id === value} tabIndex={o.id === value ? 0 : -1} onClick={() => onChange(o.id)}>{o.label}</button>)}
     </div>
   );
 }
 
 /** 浮在页面上的右侧面板。Esc 关、焦点圈在里面，关上后回到原来的位置 */
-export function Sheet({ title, onClose, children, footer, wide }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+export function Sheet({ title, onClose, children, footer, wide, dirty }: { dirty?: boolean; title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [leaving, setLeaving] = useState(false);
+  const [asking, setAsking] = useState(false);
   const close = useCallback(() => { setLeaving(true); setTimeout(onClose, document.documentElement.dataset.motion === "on" ? 180 : 0); }, [onClose]);
-  useEffect(() => { const d = ref.current!; if (!d.open) d.showModal(); }, []);
+  const leave = () => (dirty ? setAsking(true) : close());
+  useEffect(() => { const d = ref.current!, from = document.activeElement as HTMLElement | null; if (!d.open) d.showModal(); return () => { const again = from?.dataset.flip ? document.querySelector<HTMLElement>(`[data-flip="${CSS.escape(from.dataset.flip)}"]`) : from; again?.focus({ preventScroll: true }); }; }, []);
   return createPortal(
-    <dialog ref={ref} className={`sheet${wide ? " wide" : ""}${leaving ? " leaving" : ""}`} onCancel={(e) => { e.preventDefault(); close(); }} onMouseDown={(e) => { if (e.target === ref.current) close(); }}>
+    <dialog ref={ref} className={`sheet${wide ? " wide" : ""}${leaving ? " leaving" : ""}`} onCancel={(e) => { e.preventDefault(); leave(); }} onMouseDown={(e) => { if (e.target === ref.current) leave(); }}>
       <div className="sheet-in">
-        <header><h2>{title}</h2><button className="icon" onClick={close} aria-label="关闭"><X size={18} /></button></header>
+        <header><h2>{title}</h2><button className="icon" onClick={leave} aria-label="关闭"><X size={18} /></button></header>
         <div className="sheet-body">{children}</div>
-        {footer && <footer>{footer}</footer>}
+        {asking ? <footer className="asking" role="alertdialog" aria-label="还没保存"><b>改动还没保存</b><div className="grow" /><button className="btn" onClick={close}>不要了</button><button className="btn primary" autoFocus onClick={() => setAsking(false)}>接着改</button></footer> : footer && <footer>{footer}</footer>}
       </div>
     </dialog>, document.body);
 }
@@ -53,7 +64,7 @@ export function Toasts({ children }: { children: ReactNode }) {
   const n = useRef(0);
   const push = useCallback((t: Omit<ToastItem, "id">) => {
     const id = ++n.current;
-    set((x) => [...x.slice(-2), { ...t, id }]);
+    set([{ ...t, id }]); // 只留最新一条，叠起来会盖住课表
     setTimeout(() => set((x) => x.filter((i) => i.id !== id)), t.action ? 8000 : 4000);
   }, []);
   return <ToastCtx.Provider value={push}>{children}
@@ -102,6 +113,13 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
       </ul>}
     </div>
   );
+}
+
+/** 删了找不回来的操作：点一下先变成确认，4 秒不点就变回去 */
+export function SureButton({ className = "btn sm", label, sure, disabled, onSure, children }: { className?: string; label?: string; sure: string; disabled?: boolean; onSure: () => void; children: ReactNode }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); }, [armed]);
+  return <button className={armed ? `${className.replace("ghost", "")} danger` : className} aria-label={armed ? sure : label} disabled={disabled} onBlur={() => setArmed(false)} onClick={() => { if (armed) { setArmed(false); onSure(); } else setArmed(true); }}>{armed ? sure : children}</button>;
 }
 
 export const Skeleton = ({ rows = 6 }: { rows?: number }) => <div className="skeleton" aria-label="加载中">{Array.from({ length: rows }, (_, i) => <i key={i} style={{ width: `${92 - ((i * 17) % 38)}%` }} />)}</div>;

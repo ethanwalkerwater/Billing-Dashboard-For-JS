@@ -214,3 +214,42 @@ test("老师请假：多人会议照开、少一个人；一对一能取消；�
   assert.equal(feishu.rows.get("rA3")!["临时取消"], "提前取消-0%");
   assert.equal((await month()).filter((e) => e.kind === "team" || e.kind === "duo").length, 1);
 });
+
+test("课表没变只回标记，变了才重发", async () => {
+  const { call } = await setup();
+  const first = (await call("教务", "GET", "/entries?month=2026-12")).body as { entries: Entry[]; stamp: string };
+  const again = (await call("教务", "GET", `/entries?month=2026-12&have=${first.stamp}`)).body as { same?: boolean; entries?: unknown };
+  assert.equal(again.same, true); assert.equal(again.entries, undefined);
+  const e = first.entries[0];
+  assert.equal((await call("教务", "POST", "/changes", { requestId: "stamp-0001", allowWarn: true, changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, place: "滨江" } }] })).status, 200);
+  assert.ok(((await call("教务", "GET", `/entries?month=2026-12&have=${first.stamp}`)).body as { entries?: unknown }).entries);
+});
+
+test("一次改几个可以一起撤回", async () => {
+  const { call, month } = await setup();
+  const two = (await month()).filter((e) => e.startsAt > at("2026-12-24", "00:00")).slice(0, 2);
+  const r = await call("教务", "POST", "/changes", { requestId: "batch-0001", allowWarn: true, changes: two.map((e) => ({ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "提前取消-0%" })) } })) });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await call("教务", "POST", "/undo", { ids: (r.body as { logs: string[] }).logs })).status, 200);
+  const after = await month();
+  for (const e of two) assert.deepEqual(after.find((x) => x.id === e.id)!.seats, e.seats);
+});
+
+test("有撞课的草稿发不出去；不同意要写原因；申请可以自己撤回", async () => {
+  const { call, month } = await setup();
+  const e = (await month()).find((x) => x.kind === "one" && x.startsAt > at("2026-12-24", "00:00"))!;
+  const stu = e.seats[0].students[0];
+  await call("教务", "POST", "/plans/draft", { month: "2026-12", students: [stu], empty: true });
+  const plan = ((await call("教务", "GET", "/plans?month=2026-12")).body as { plans: { id: string; rev: number }[] }).plans[0];
+  const other = (await month()).find((x) => x.id !== e.id && x.seats[0].teachers.length && !x.seats[0].students.includes(stu) && x.startsAt > at("2026-12-24", "00:00")) ?? e;
+  const item = { kind: "one", title: "IG数学", startsAt: other.startsAt, endsAt: other.endsAt, place: other.place, teachers: other.seats[0].teachers, types: ["IG数学"], method: "1v1", price: "800" };
+  const saved = (await call("教务", "PUT", "/plans", { id: plan.id, rev: plan.rev, items: [item] })).body as { plan: { rev: number } };
+  assert.equal((await call("教务", "POST", "/plans/send", { id: plan.id, rev: saved.plan.rev })).status, 409);
+  const mine = (await month()).find((x) => x.seats.some((s) => s.students.includes("s1")) && x.startsAt > at("2026-12-28", "00:00"))!;
+  const ask = async () => ((await call("家长", "POST", "/requests", { entryId: mine.id, kind: "leave", reason: "sick" })).body as { request: { id: string } }).request.id;
+  const id = await ask();
+  assert.equal((await call("教务", "POST", "/requests/resolve", { id, status: "rejected", reply: "" })).status, 400);
+  assert.equal((await call("别家", "POST", "/requests/withdraw", { id })).status, 404);
+  assert.equal((await call("家长", "POST", "/requests/withdraw", { id })).status, 200);
+  assert.notEqual(await ask(), id);
+});

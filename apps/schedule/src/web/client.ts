@@ -38,7 +38,11 @@ export function useGet<T>(path: string | null): { data: T | undefined; error: st
   current.current = path;
   const reload = useCallback(async () => {
     if (!path) return;
-    try { cache.set(path, await call<T>("GET", path)); if (current.current === path) setError(""); } catch (e) { if (current.current === path) setError((e as Error).message); }
+    try {
+      const old = cache.get(path) as { stamp?: string } | undefined;
+      const got = await call<T & { same?: boolean }>("GET", old?.stamp ? `${path}&have=${old.stamp}` : path);
+      if (!got.same) cache.set(path, got);
+      if (current.current === path) setError(""); } catch (e) { if (current.current === path) setError((e as Error).message); }
     if (current.current === path) tick((n) => n + 1);
   }, [path]);
   useEffect(() => { void reload(); }, [reload]);

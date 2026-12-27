@@ -55,7 +55,7 @@ create table if not exists public.sched_requests (
   id text primary key,
   entry_id text not null,
   person_id text not null,
-  status text not null check (status in ('open','done','rejected')),
+  status text not null check (status in ('open','done','rejected','withdrawn')),
   created_at timestamptz not null,
   data jsonb not null
 );

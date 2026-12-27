@@ -4,6 +4,7 @@ import { dayStart } from "@/domain/time";
 import type { Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import type { Me, PeopleData } from "../client";
+import logo from "../logo-blue.svg";
 import { applyMotion, motionOn } from "../motion";
 import { useToast } from "../ui";
 import { Assistant } from "./Assistant";
@@ -39,7 +40,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
 
   const ctx = useMemo((): StaffCtx => {
     const list = people.data?.people ?? [], byId = new Map(list.map((p) => [p.id, p.name]));
-    const send = async (changes: Parameters<StaffCtx["apply"]>[0]["changes"], via: string, id: string, allowWarn: boolean) => call<{ entries?: Entry[] }>("POST", "/changes", { changes, via, requestId: id, allowWarn });
+    const send = async (changes: Parameters<StaffCtx["apply"]>[0]["changes"], via: string, id: string, allowWarn: boolean) => call<{ entries?: Entry[]; logs?: string[] }>("POST", "/changes", { changes, via, requestId: id, allowWarn });
     return {
       me, people: list, now: me.now, name: (id) => byId.get(id) ?? id,
       open: (e) => { const layer = (e as Block).layer; if (layer !== "ghost") setEdit({ entry: e, readOnly: layer === "draft" }); },
@@ -51,9 +52,8 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
           const r = await send(changes, via, id, true);
           setFresh(new Set((r.entries ?? []).map((e) => e.id)));
           invalidate("/entries"); invalidate("/logs");
-          // 只改了一个日程时，给一个马上反悔的机会
-          const last = changes.length === 1 ? (await call<{ logs: { id: string }[] }>("GET", "/logs").catch(() => null))?.logs[0] : undefined;
-          toast({ text: done, action: last && { label: "撤回", run: () => void call("POST", "/undo", { id: last.id }).then(() => { invalidate("/entries"); invalidate("/logs"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } });
+          const ids = r.logs ?? [];
+          toast({ text: done, action: ids.length ? { label: ids.length > 1 ? `撤回这 ${ids.length} 个` : "撤回", run: () => void call("POST", "/undo", { ids }).then(() => { invalidate("/entries"); invalidate("/logs"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
           return true;
         } catch (e) {
           if (e instanceof ApiError && e.extra.stale) invalidate("/entries");
@@ -70,7 +70,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
     <Ctx.Provider value={ctx}>
       <div className={`shell${ai && page === "board" ? " with-ai" : ""}`}>
         <nav className="side" aria-label="主导航">
-          <div className="brand"><img src={`${import.meta.env.BASE_URL}logo-blue.svg`} alt="" width={26} height={25} /><div><b>菁仕教育</b><span>课表</span></div></div>
+          <div className="brand"><img src={logo} alt="" width={26} height={25} /><div><b>菁仕教育</b><span>课表</span></div></div>
           <div className="nav">{PAGES.map(([p, t, I]) => <button key={p} title={t} aria-current={p === page ? "page" : undefined} onClick={() => go(p)}><I size={16} /><span>{t}</span>{p === "requests" && todo > 0 && <span className="count">{todo}</span>}</button>)}</div>
           <div className="account">{menu && <div className="menu up" role="menu"><button role="menuitemcheckbox" aria-checked={motion} onClick={() => { applyMotion(!motion); setMotion(!motion); }}>动效：{motion ? "开" : "关"}</button><button role="menuitem" onClick={logout}>退出登录</button></div>}
             <button aria-expanded={menu} onClick={() => setMenu(!menu)}><i>{me.name.slice(0, 1)}</i><span>{me.name}</span><ChevronsUpDown size={14} /></button></div>

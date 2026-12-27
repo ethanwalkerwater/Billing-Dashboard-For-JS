@@ -6,6 +6,7 @@ import { applyMotion } from "./motion";
 import { Skeleton, Toasts } from "./ui";
 import { StaffApp } from "./staff/StaffApp";
 import { MeApp } from "./me/MeApp";
+import logo from "./logo-blue.svg";
 import "./styles.css";
 
 const DEMO = import.meta.env.MODE === "demo";
@@ -51,7 +52,7 @@ function Login({ err, feishu, done }: { err: string; feishu?: () => Promise<void
   const [bad, setBad] = useState(err);
   const [busy, setBusy] = useState(false);
   const enter = async (e: React.FormEvent) => { e.preventDefault(); setBusy(true); setBad(""); try { const r = await call<{ token: string }>("POST", "/login/invite", { code }); token.set(r.token); done(); } catch (x) { setBad((x as Error).message); } setBusy(false); };
-  return <main className="login"><img src={`${import.meta.env.BASE_URL}logo-blue.svg`} alt="菁仕教育" width={44} height={42} /><h1>菁仕课表</h1>
+  return <main className="login"><img src={logo} alt="菁仕教育" width={44} height={42} /><h1>菁仕课表</h1>
     <button className="btn primary big" disabled={busy} onClick={() => { setBusy(true); feishu?.().catch((e: Error) => { setBad(e.message); setBusy(false); }); }}>教务和老师用飞书登录</button>
     <form onSubmit={enter}><label className="field"><span>家长用邀请码</span><input value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" autoComplete="off" placeholder="8 位，教务老师会发给你" /></label><button className="btn big" disabled={busy || code.replace(/[\s-]/g, "").length < 8}>看课表</button></form>
     {bad && <p className="why" role="alert">{bad}</p>}</main>;

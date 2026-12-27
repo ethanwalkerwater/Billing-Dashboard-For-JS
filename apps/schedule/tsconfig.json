@@ -34,6 +34,7 @@
     "src",
     "tests",
     "functions",
-    "vite.config.ts"
+    "vite.config.ts",
+    "miniprogram"
   ]
 }
