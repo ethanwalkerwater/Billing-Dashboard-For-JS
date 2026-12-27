@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createApi } from "../src/server/api";
+import type { Res } from "../src/server/api";
+import { FakeFeishu, MemorySnap, MemoryStore } from "../src/server/memory";
+import type { Account, Deps } from "../src/server/ports";
+import { hash, sign, verify } from "../src/server/token";
+import { at } from "../src/domain/time";
+import type { Entry, Person } from "../src/domain/types";
+
+const T0 = at("2026-12-26", "10:00");
+const people: Person[] = [
+  { id: "s1", role: "student", name: "林知夏", active: true }, { id: "s2", role: "student", name: "陈一诺", active: true },
+  { id: "陈老师", role: "teacher", name: "陈老师", openId: "ou_c", active: true }, { id: "Chris", role: "teacher", name: "Chris", active: true },
+];
+const account = (id: string, role: Account["role"], who: string[]): Account => ({ id, role, name: id, people: who, ver: 1, active: true, inviteHash: null, inviteUntil: 0, wx: [], feishuUid: null });
+
+async function setup(phase: 1 | 2 | 3 = 3) {
+  const store = new MemoryStore(), feishu = new FakeFeishu(), snap = new MemorySnap();
+  let n = 0, clock = T0;
+  const secret = "test";
+  const deps: Deps = { store, feishu, snap, now: () => clock, newId: () => `id${++n}`, token: { sign: (s) => sign(s, secret), verify: (t) => verify(t, secret, clock), hash }, wx: async (c) => `wx_${c}` };
+  store.persons = people;
+  store.set.phase = phase;
+  for (const a of [account("教务", "staff", []), account("陈", "teacher", ["陈老师"]), account("家长", "family", ["s1"]), account("别家", "family", ["s2"])]) store.accs.set(a.id, a);
+  const lesson = (id: string, on: string, from: string, to: string, o: Record<string, unknown> = {}) => feishu.rows.set(id, { "课程类型": ["IG数学"], "老师": ["陈老师"], "老师-日历": [{ id: "ou_c" }], "学生": ["s1"], "上课时间": at(on, from), "下课时间": at(on, to), "上课地点": "文定", "课程单价": "800", "授课类型": "1v1", "临时取消": null, "价格优惠": null, "会议信息": null, "时差": null, ...o });
+  for (const [i, d] of ["2026-12-08", "2026-12-15", "2026-12-22", "2026-12-29"].entries()) lesson(`rA${i}`, d, "18:00", "20:00");
+  lesson("rB1", "2026-12-30", "10:00", "12:00", { "授课类型": "1v2班课" }); lesson("rB2", "2026-12-30", "10:00", "12:00", { "授课类型": "1v2班课", "学生": ["s2"], "课程单价": "600" });
+  lesson("rM1", "2026-12-28", "09:00", "10:00", { "课程类型": ["例会"], "学生": [], "授课类型": "其他会议", "课程单价": null });
+  const api = createApi(deps);
+  const call = (who: string, method: string, path: string, body?: unknown): Promise<Res> => {
+    const [p, q] = path.split("?");
+    return api.handle({ method, path: p, query: Object.fromEntries(new URLSearchParams(q)), body, token: sign({ a: who, v: 1, exp: clock + 1e9 }, secret) });
+  };
+  await call("教务", "POST", "/sync/pull", { month: "2026-12" });
+  const month = async (m = "2026-12") => ((await call("教务", "GET", `/entries?month=${m}`)).body as { entries: Entry[] }).entries;
+  return { store, feishu, snap, call, month, api, tick: (ms: number) => { clock += ms; } };
+}
+const err = (r: Res) => (r.body as { error: string }).error;
+
+test("老师和家长只看到自己的，拿不到单价、取消档位和别的学生", async () => {
+  const { call } = await setup();
+  const family = JSON.stringify((await call("家长", "GET", "/entries?month=2026-12")).body);
+  assert.ok(family.includes("IG数学"));
+  for (const secret of ["\"800\"", "\"600\"", "price", "cancel\"", "陈一诺", "s2", "例会", "rB2"]) assert.ok(!family.includes(secret), secret);
+  const teacher = JSON.stringify((await call("陈", "GET", "/entries?month=2026-12")).body);
+  assert.ok(teacher.includes("陈一诺") && teacher.includes("例会"));
+  for (const secret of ["\"800\"", "\"600\"", "price", "calendar"]) assert.ok(!teacher.includes(secret), secret);
+  for (const [m, p, b] of [["POST", "/changes", { changes: [] }], ["GET", "/people"], ["POST", "/ai", { text: "x" }], ["GET", "/logs"], ["POST", "/settings", { phase: 3 }], ["POST", "/sync/pull", { month: "2026-12" }], ["POST", "/plans/publish", {}], ["POST", "/invites", {}], ["POST", "/undo", {}]] as const) {
+    assert.equal((await call("陈", m, p, b)).status, 403, p); assert.equal((await call("家长", m, p, b)).status, 403, p);
+  }
+});
+
+test("看课表不碰数据库", async () => {
+  const { call, store } = await setup();
+  await call("家长", "GET", "/entries?month=2026-12");
+  const before = store.reads;
+  for (const who of ["家长", "陈", "教务"]) await call(who, "GET", "/entries?month=2026-12");
+  assert.equal(store.reads, before);
+});
+
+test("改时间：先写飞书再落库，只写变了的字段；重发不重复", async () => {
+  const { call, month, feishu } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  const body = { requestId: "req-00000001", changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, startsAt: at("2026-12-29", "15:00"), endsAt: at("2026-12-29", "17:00") } }] };
+  assert.equal((await call("教务", "POST", "/changes", body)).status, 200);
+  assert.equal(feishu.rows.get("rA3")!["上课时间"], at("2026-12-29", "15:00"));
+  assert.equal(feishu.rows.get("rA3")!["课程单价"], "800");
+  const writes = feishu.writes;
+  assert.equal((await call("教务", "POST", "/changes", body)).status, 200);
+  assert.equal(feishu.writes, writes);
+  assert.equal((await call("教务", "POST", "/changes", { ...body, requestId: "req-00000002" })).status, 409, "旧版本不能覆盖");
+});
+
+test("新建班课：一个学生一行，拿到 record_id 才算成功；飞书断了能用同一个编号接着做", async () => {
+  const { call, month, feishu } = await setup();
+  const seat = (s: string) => ({ rid: null, teachers: ["Chris"], students: [s], types: ["雅思"], method: "1v2班课", price: "500", cancel: "", promo: "", info: "", tz: null, calendar: "" });
+  const body = { requestId: "req-00000009", changes: [{ op: "create", entry: { kind: "group", title: "雅思", startsAt: at("2026-12-31", "10:00"), endsAt: at("2026-12-31", "12:00"), place: "文定", seats: [seat("s1"), seat("s2")] } }] };
+  feishu.failOn = "create";
+  assert.equal((await call("教务", "POST", "/changes", body)).status, 500);
+  assert.ok(!(await month()).some((e) => e.title === "雅思"));
+  const size = feishu.rows.size;
+  assert.equal((await call("教务", "POST", "/changes", body)).status, 200);
+  assert.equal(feishu.rows.size, size + 2);
+  const made = (await month()).find((e) => e.title === "雅思")!;
+  assert.ok(made.seats.every((s) => s.rid?.startsWith("rec")));
+  assert.deepEqual(((await call("教务", "POST", "/sync/check", { month: "2026-12" })).body as { diffs: unknown[] }).diffs, []);
+});
+
+test("撞课不保存；提醒类要确认；飞书里刚被改过就停下并换成最新", async () => {
+  const { call, month, feishu } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  const to = (from: string, end: string, place = "文定") => ({ op: "update", id: e.id, rev: e.rev, entry: { ...e, place, startsAt: at("2026-12-30", from), endsAt: at("2026-12-30", end) } });
+  const hit = await call("教务", "POST", "/changes", { requestId: "req-aaaaaaa1", changes: [to("11:00", "13:00")] });
+  assert.equal(hit.status, 409); assert.match(err(hit), /撞/);
+  const warn = await call("教务", "POST", "/changes", { requestId: "req-aaaaaaa2", changes: [to("12:10", "14:00", "滨江")] });
+  assert.equal((warn.body as { confirm: boolean }).confirm, true);
+  feishu.rows.get("rA3")!["课程单价"] = "900";
+  const drift = await call("教务", "POST", "/changes", { requestId: "req-aaaaaaa3", changes: [to("14:00", "16:00")] });
+  assert.match(err(drift), /飞书里被改过/);
+  assert.equal((await month()).find((x) => x.id === e.id)!.seats[0].price, "900");
+  assert.equal(feishu.rows.get("rA3")!["上课时间"], at("2026-12-29", "18:00"));
+});
+
+test("飞书里手工改、删、加，事件一来新课表跟上，对账没有差异", async () => {
+  const { api, call, month, feishu } = await setup();
+  feishu.rows.get("rB2")!["上课时间"] = at("2026-12-30", "09:00");
+  feishu.rows.delete("rA3");
+  feishu.rows.set("rN", { ...feishu.rows.get("rA0")!, "上课时间": at("2026-12-31", "18:00"), "下课时间": at("2026-12-31", "20:00") });
+  await api.onFeishuChange(["rB2", "rA3", "rN"]);
+  const es = await month();
+  assert.ok(!es.some((e) => e.seats.some((s) => s.rid === "rA3")));
+  assert.ok(es.some((e) => e.seats[0].rid === "rN"));
+  assert.equal(es.filter((e) => e.kind === "group").length, 2);
+  assert.deepEqual(((await call("教务", "POST", "/sync/check", { month: "2026-12" })).body as { diffs: unknown[] }).diffs, []);
+});
+
+test("下月草稿：起草、发、家长回、发布；发布前飞书一行都不多", async () => {
+  const { call, feishu, month } = await setup(2);
+  const size = feishu.rows.size;
+  assert.equal(((await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] })).body as { made: number }).made, 1);
+  const plans = async (who: string) => ((await call(who, "GET", "/plans?month=2027-01")).body as { plans: { id: string; rev: number; status: string; items: { id: string }[] }[] }).plans;
+  assert.equal((await plans("家长")).length, 0, "没发的家长看不到");
+  let [p] = await plans("教务");
+  assert.equal(p.items.length, 4);
+  assert.equal((await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev })).status, 200);
+  assert.equal((await plans("别家")).length, 0);
+  [p] = await plans("家长");
+  assert.ok(!JSON.stringify(p).includes("price"));
+  assert.equal((await call("别家", "POST", "/plans/reply", { id: p.id, rev: p.rev })).status, 404);
+  assert.equal((await call("家长", "POST", "/plans/reply", { id: p.id, rev: p.rev, notes: {} })).status, 200);
+  [p] = await plans("教务");
+  assert.equal(p.status, "confirmed");
+  assert.equal(feishu.rows.size, size);
+  const body = { id: p.id, rev: p.rev, requestId: "pub-00000001" };
+  assert.equal((await call("教务", "POST", "/plans/publish", body)).status, 200);
+  assert.equal((await call("教务", "POST", "/plans/publish", body)).status, 200);
+  assert.equal(feishu.rows.size, size + 4);
+  assert.equal((await month("2027-01")).length, 4);
+});
+
+test("请假：老师家长只提交，档位按提交那一刻；教务处理完课表才变", async () => {
+  const { call, month, feishu, tick } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  assert.equal((await call("别家", "POST", "/requests", { entryId: e.id })).status, 404);
+  tick(at("2026-12-29", "17:00") - T0);
+  assert.equal((await call("家长", "POST", "/requests", { entryId: e.id, kind: "leave", reason: "personal", note: "发烧" })).status, 200);
+  assert.equal((await call("家长", "POST", "/requests", { entryId: e.id })).status, 409);
+  const [r] = ((await call("教务", "GET", "/requests")).body as { requests: { id: string; tier: string; entry: Entry }[] }).requests;
+  assert.equal(r.tier, "2h-50%");
+  assert.equal(feishu.rows.get("rA3")!["临时取消"], null);
+  const changes = [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: r.tier })) } }];
+  assert.equal((await call("教务", "POST", "/requests/resolve", { id: r.id, status: "done", changes, requestId: "res-00000001" })).status, 200);
+  assert.equal(feishu.rows.get("rA3")!["临时取消"], "2h-50%");
+});
+
+test("AI 只提议不动课表；撤回能回到原样", async () => {
+  const { call, month, feishu } = await setup();
+  const size = feishu.rows.size, writes = feishu.writes;
+  const { proposal } = (await call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" })).body as { proposal: { groups: { options: { changes: unknown[] }[] }[] } };
+  assert.ok(proposal.groups[0].options[0].changes.length >= 7);
+  assert.equal(feishu.writes, writes); assert.equal(feishu.rows.size, size);
+  const done = await call("教务", "POST", "/changes", { requestId: "ai-000000001", via: "ai", changes: proposal.groups[0].options[0].changes });
+  assert.equal(done.status, 200, err(done));
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  await call("教务", "POST", "/changes", { requestId: "req-bbbbbbb1", changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "提前取消-0%" })) } }] });
+  const [log] = ((await call("教务", "GET", "/logs")).body as { logs: { id: string }[] }).logs;
+  assert.equal((await call("教务", "POST", "/undo", { id: log.id })).status, 200);
+  assert.equal(feishu.rows.get("rA3")!["临时取消"], null);
+});
+
+test("按步切换：没对过账不能往下走；只看的时候不能改", async () => {
+  const { call, month, feishu } = await setup(1);
+  const [e] = await month();
+  assert.equal((await call("教务", "POST", "/changes", { requestId: "req-ccccccc1", changes: [{ op: "remove", id: e.id, rev: e.rev }] })).status, 409);
+  assert.equal((await call("教务", "POST", "/settings", { phase: 2 })).status, 409);
+  await call("教务", "POST", "/sync/check", { month: "2026-12" });
+  assert.equal((await call("教务", "POST", "/settings", { phase: 2 })).status, 200);
+  feishu.rows.get("rA1")!["课程单价"] = "1";
+  await call("教务", "POST", "/sync/check", { month: "2026-12" });
+  assert.equal((await call("教务", "POST", "/settings", { phase: 3 })).status, 409, "有差异不能切");
+});
+
+test("邀请码绑定、微信直接登录、停用后旧登录失效", async () => {
+  const { call } = await setup();
+  const { code } = (await call("教务", "POST", "/invites", { role: "family", people: ["s2"], name: "陈妈妈" })).body as { code: string };
+  assert.equal((await call("", "POST", "/login/invite", { code: "AAAA2222" })).status, 400);
+  assert.equal((await call("", "POST", "/login/wx", { wxCode: "mom" })).status, 404);
+  const r = await call("", "POST", "/login/invite", { code: `${code.slice(0, 4)} ${code.slice(4).toLowerCase()}`, wxCode: "mom" });
+  assert.equal((r.body as { me: { role: string } }).me.role, "family");
+  assert.equal((await call("", "POST", "/login/wx", { wxCode: "mom" })).status, 200);
+  await call("教务", "POST", "/accounts/revoke", { id: "别家" });
+  assert.equal((await call("别家", "GET", "/me")).status, 401);
+});

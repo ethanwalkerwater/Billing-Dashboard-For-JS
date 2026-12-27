@@ -1,0 +1,381 @@
+import { randomBytes } from "node:crypto";
+
+import { DAY, HOUR, addMonths, dayStart, isMonth, monthKey, monthRange } from "../domain/time";
+import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
+import { checkPlan, draftItems, patternsOf, publishChanges } from "../domain/plan";
+import { CANCEL_TIERS, KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
+import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, Seat } from "../domain/types";
+import { assist } from "./assistant";
+import { Fail, fail } from "./ports";
+import type { Account, Deps, Phase, Settings } from "./ports";
+import { absorb, apply, checkMonth, loadMonth, pullMonth } from "./write";
+
+export interface Req { method: string; path: string; query: Record<string, string>; body: unknown; token: string }
+export interface Res { status: number; body: unknown }
+interface Core { people: Person[]; accounts: Account[]; settings: Settings }
+interface Me { account: Account; core: Core }
+
+const SESSION = 30 * DAY, STAFF_SESSION = 12 * HOUR, INVITE = 7 * DAY;
+/** 去掉容易看错的 0 O 1 I L，口头报也不会错 */
+const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const inviteCode = () => [...randomBytes(8)].map((b) => ALPHABET[b % ALPHABET.length]).join("");
+
+const rec = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+const str = (v: unknown, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
+const strs = (v: unknown, max = 60) => (Array.isArray(v) ? v : []).map((x) => str(x)).filter(Boolean).slice(0, max);
+const time = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 1.6e12 && v < 4e12 ? v : fail(400, "时间不对"));
+
+export function readEntry(v: unknown): EntryInput {
+  const e = rec(v);
+  if (!(str(e.kind) in KINDS)) fail(400, "请选择类型");
+  const seats = (Array.isArray(e.seats) ? e.seats : []).slice(0, 40).map((x): Seat => {
+    const s = rec(x);
+    const cancel = str(s.cancel);
+    if (cancel && !(CANCEL_TIERS as readonly string[]).includes(cancel)) fail(400, "取消档位不对");
+    const price = str(s.price, 12);
+    if (price && !/^\d+(\.\d+)?$/.test(price)) fail(400, "单价只能填数字");
+    return { rid: str(s.rid) || null, teachers: strs(s.teachers), students: strs(s.students), types: strs(s.types), method: str(s.method, 30), price, cancel, promo: str(s.promo, 30), info: str(s.info, 1000), tz: typeof s.tz === "number" ? s.tz : null, calendar: str(s.calendar) };
+  });
+  return { kind: str(e.kind) as Entry["kind"], title: str(e.title, 80), startsAt: time(e.startsAt), endsAt: time(e.endsAt), place: str(e.place, 20), seats, seriesId: str(e.seriesId) || null };
+}
+function readChanges(v: unknown): Change[] {
+  return (Array.isArray(v) ? v : []).map((x): Change => {
+    const c = rec(x);
+    if (c.op === "create") return { op: "create", entry: readEntry(c.entry) };
+    const id = str(c.id), rev = Number(c.rev);
+    if (!id || !Number.isInteger(rev)) fail(400, "改动不完整");
+    if (c.op === "update") return { op: "update", id, rev, entry: readEntry(c.entry) };
+    return c.op === "remove" ? { op: "remove", id, rev } : fail(400, "改动不完整");
+  });
+}
+function readItem(v: unknown, newId: () => string): PlanItem {
+  const i = rec(v);
+  if (!(str(i.kind) in KINDS)) fail(400, "请选择类型");
+  const item: PlanItem = { id: str(i.id, 40) || newId(), kind: str(i.kind) as PlanItem["kind"], title: str(i.title, 80), startsAt: time(i.startsAt), endsAt: time(i.endsAt), place: str(i.place, 20), teachers: strs(i.teachers), types: strs(i.types), method: str(i.method, 30), price: str(i.price, 12), reply: null, entryId: null };
+  if (item.endsAt <= item.startsAt || !item.title || !item.teachers.length) fail(400, "草稿里有一节没填完整");
+  return item;
+}
+
+export function createApi(deps: Deps) {
+  const { store, snap, now, newId } = deps;
+
+  async function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+    const hit = (await snap.get(key).catch(() => null)) as T | null;
+    if (hit !== null) return hit;
+    const value = await load();
+    await snap.put(key, value).catch((e) => console.error("[schedule] 快照没写成", key, e));
+    return value;
+  }
+  const core = () => cached<Core>("core", async () => ({ people: await store.people(), accounts: await store.accounts(), settings: await store.settings() }));
+  const month = (m: string) => cached<Entry[]>(`m:${m}`, () => loadMonth(deps, m));
+  /** 跨月读，走快照 */
+  async function range(from: number, to: number): Promise<Entry[]> {
+    const out: Entry[] = [];
+    for (let m = monthKey(from); m <= monthKey(to); m = addMonths(m, 1)) out.push(...(await month(m)));
+    return out.filter((e) => e.startsAt < to && e.endsAt > from);
+  }
+  const drop = (key: string) => snap.put(key, null);
+
+  const issue = (a: Account) => deps.token.sign({ a: a.id, v: a.ver, exp: now() + (a.role === "staff" ? STAFF_SESSION : SESSION) });
+  async function login(a: Account): Promise<Res> { return ok({ token: issue(a), me: whoami(a, await core()) }); }
+  const whoami = (a: Account, c: Core) => ({
+    role: a.role, name: a.name, people: a.people.map((id) => ({ id, name: c.people.find((p) => p.id === id)?.name ?? id })), phase: c.settings.phase, now: now(),
+  });
+  async function session(req: Req): Promise<Me> {
+    const s = deps.token.verify(req.token);
+    if (!s) return fail(401, "请先登录");
+    const c = await core();
+    const account = c.accounts.find((a) => a.id === s.a);
+    if (!account?.active || account.ver !== s.v) return fail(401, "登录已失效，请重新登录");
+    return { account, core: c };
+  }
+  const staff = (me: Me) => { if (me.account.role !== "staff") fail(403, "只有教务可以操作"); };
+  const need = (me: Me, phase: Phase, what: string) => { if (me.core.settings.phase < phase) fail(409, `现在还不能${what}，请先在「并行」里切到下一步`); };
+
+  // ---------- 看：按身份裁剪。老师和家长的接口里没有单价、取消档位和别的学生 ----------
+  const nameOf = (c: Core) => { const m = new Map(c.people.map((p) => [p.id, p.name])); return (id: string) => m.get(id) ?? id; };
+  function forTeacher(e: Entry, teacher: string, name: (id: string) => string) {
+    const seats = e.seats.filter((s) => s.teachers.includes(teacher));
+    return { id: e.id, kind: e.kind, title: e.title, startsAt: e.startsAt, endsAt: e.endsAt, place: e.place, cancelled: seats.every((s) => s.cancel !== ""), teachers: teachersOf(e), info: seats[0]?.info ?? "",
+      students: [...new Set(seats.flatMap((s) => s.students))].map((id) => ({ name: name(id), cancelled: seats.filter((s) => s.students.includes(id)).every((s) => s.cancel !== "") })) };
+  }
+  function forFamily(e: Entry, child: string) {
+    const seats = e.seats.filter((s) => s.students.includes(child));
+    return { id: e.id, kind: e.kind, title: e.title, startsAt: e.startsAt, endsAt: e.endsAt, place: e.place, cancelled: seats.every((s) => s.cancel !== ""), teachers: [...new Set(seats.flatMap((s) => s.teachers))], tz: seats[0]?.tz ?? null, child };
+  }
+  async function entriesFor(me: Me, m: string) {
+    const all = await month(m);
+    const name = nameOf(me.core);
+    const { role, people } = me.account;
+    if (role === "staff") return all;
+    if (role === "teacher") return all.filter((e) => people.some((t) => teachersOf(e).includes(t))).map((e) => forTeacher(e, people.find((t) => teachersOf(e).includes(t))!, name));
+    // 家长不看占用段；会议只看家长会和咨询
+    return people.flatMap((child) => all.filter((e) => studentsOf(e).includes(child) && familyOf(e.kind) !== "block").map((e) => forFamily(e, child)));
+  }
+
+  // ---------- 下月草稿 ----------
+  async function ownPlan(id: unknown): Promise<Plan> { return (await store.plan(str(id))) ?? fail(404, "这份草稿已经不在了"); }
+  const savePlan = async (p: Plan) => { if (!(await store.savePlan(p))) fail(409, "这份草稿刚被别人改过，请刷新", { stale: true }); await drop(`p:${p.month}`); return p; };
+  const plansOf = (m: string) => cached<Plan[]>(`p:${m}`, () => store.plans(m));
+  async function planView(m: string) {
+    const [plans, entries] = [await plansOf(m), await month(m)];
+    return plans.map((p) => ({ ...p, conflicts: Object.fromEntries(checkPlan(p, entries, plans)) }));
+  }
+  const familyPlan = (p: Plan) => ({ id: p.id, studentId: p.studentId, month: p.month, status: p.status, message: p.message, note: p.note, rev: p.rev, items: p.items.map(({ price: _p, method: _m, types: _t, entryId: _e, ...i }) => i) });
+
+  async function draft(body: Record<string, unknown>): Promise<Res> {
+    const m = isMonth(body.month) ? body.month : fail(400, "请选择月份");
+    const [start] = monthRange(m);
+    const before = Math.min(start, dayStart(now()) + 7 * DAY);
+    const [recent, target, existing] = [await range(before - 28 * DAY, before), await month(m), await plansOf(m)];
+    let made = 0; const skipped: string[] = [];
+    for (const studentId of strs(body.students, 200)) {
+      if (existing.some((p) => p.studentId === studentId)) { skipped.push(studentId); continue; }
+      // 这个月已经有正式课的时段不重复起草
+      const own = target.filter((e) => studentsOf(e).includes(studentId));
+      const items = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now() && !own.some((e) => e.startsAt < i.endsAt && e.endsAt > i.startsAt));
+      if (!items.length && !body.empty) { skipped.push(studentId); continue; }
+      if (await store.savePlan({ id: newId(), studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 })) made++; else skipped.push(studentId);
+    }
+    await drop(`p:${m}`);
+    return ok({ made, skipped });
+  }
+
+  async function publish(me: Me, body: Record<string, unknown>): Promise<Res> {
+    need(me, 2, "发布草稿");
+    const plan = await ownPlan(body.id);
+    if (plan.status === "published") return ok({ plan });
+    if (plan.rev !== Number(body.rev)) fail(409, "这份草稿刚被改过，请看过再发布", { stale: true });
+    const [from, to] = monthRange(plan.month);
+    const entries = await store.between(from, to);
+    const list = publishChanges(plan, entries, (t) => me.core.people.find((p) => p.id === t)?.openId ?? "");
+    if (!list.length) fail(400, "这份草稿是空的");
+    const publishedPlan = (made: Entry[]): Plan => ({ ...plan, status: "published", rev: plan.rev + 1, items: plan.items.map((i) => { const at = list.findIndex((x) => x.itemId === i.id); return at < 0 ? i : { ...i, entryId: made[at].id }; }) });
+    await apply(deps, me.account.name, list.map((x) => x.change), { requestId: str(body.requestId, 64), via: "plan", allowWarn: body.allowWarn === true, plan: publishedPlan });
+    await drop(`p:${plan.month}`);
+    return ok({ made: list.length });
+  }
+
+  // ---------- 请假、调课 ----------
+  const requestsNow = () => cached<ChangeRequest[]>("requests", async () => (await store.requests()).slice(0, 300));
+  async function ask(me: Me, body: Record<string, unknown>): Promise<Res> {
+    const { role, people } = me.account;
+    if (role === "staff") return fail(400, "教务可以直接改课表");
+    const [entry] = await store.byIds([str(body.entryId)]);
+    const mine = entry && people.find((p) => (role === "teacher" ? teachersOf(entry) : studentsOf(entry)).includes(p) && (!body.child || p === body.child));
+    if (!entry || !mine) return fail(404, "没有找到这节课");
+    if (entry.endsAt <= now()) fail(400, "已经下课，不能再申请");
+    if (isCancelled(entry)) fail(400, "这节课已经取消了");
+    const reason = body.reason === "sick" ? "sick" : "personal", kind = body.kind === "move" ? "move" : "leave";
+    if ((await requestsNow()).some((r) => r.entryId === entry.id && r.personId === mine && r.status === "open")) fail(409, "这节课已经提交过，教务正在处理");
+    // 晚托班按月计费，没有按节的档位；老师请假也不按学生档位收费
+    const tier = role === "family" && entry.kind !== "evening" ? cancellationTier({ startMs: entry.startsAt }, now(), reason).tier : "";
+    const row: ChangeRequest = { id: newId(), entryId: entry.id, personId: mine, role: role === "teacher" ? "teacher" : "student", kind, reason, note: str(body.note, 500), tier: kind === "leave" ? tier : "", createdAt: now(), status: "open", reply: "" };
+    await store.addRequest(row);
+    await drop("requests");
+    return ok({ request: row });
+  }
+  async function resolve(me: Me, body: Record<string, unknown>): Promise<Res> {
+    const id = str(body.id);
+    const request = (await store.requests()).find((r) => r.id === id);
+    if (request?.status !== "open") return fail(409, "这条申请已经处理过了", { stale: true });
+    const status = body.status === "rejected" ? "rejected" : "done";
+    // 先改课表再关申请：课表没改成，申请还在待处理里
+    if (status === "done" && body.changes) {
+      need(me, 3, "直接改课表");
+      await apply(deps, me.account.name, readChanges(body.changes), { requestId: str(body.requestId, 64), via: "manual", allowWarn: body.allowWarn === true });
+    }
+    if (!(await store.closeRequest(id, { status, reply: str(body.reply, 500) }))) fail(409, "这条申请刚被别人处理了", { stale: true });
+    await drop("requests");
+    return ok({});
+  }
+
+  async function invite(body: Record<string, unknown>): Promise<Res> {
+    const role = body.role === "teacher" ? "teacher" : body.role === "staff" ? "staff" : "family";
+    const people = strs(body.people, 6), c = await core();
+    if (role !== "staff" && (!people.length || people.some((p) => !c.people.some((x) => x.id === p && x.role === (role === "teacher" ? "teacher" : "student"))))) fail(400, "请选择人");
+    const code = inviteCode();
+    const same = c.accounts.find((a) => a.role === role && role !== "staff" && a.people.join() === people.join());
+    const name = str(body.name, 40) || people.map(nameOf(c)).join("、");
+    if (!name) fail(400, "请填写姓名");
+    const a: Account = { ...(same ?? { id: newId(), role, ver: 1, active: true, wx: [], feishuUid: null }), name, people, inviteHash: deps.token.hash(code), inviteUntil: now() + INVITE } as Account;
+    await store.saveAccount(a); await drop("core");
+    return ok({ code, until: a.inviteUntil });
+  }
+  async function useInvite(body: Record<string, unknown>): Promise<Res> {
+    const code = str(body.code, 20).toUpperCase().replace(/[\s-]/g, "");
+    const h = deps.token.hash(code);
+    const a = (await store.accounts()).find((x) => x.active && x.inviteHash === h && x.inviteUntil > now());
+    if (!a) return fail(400, "邀请码不对或已过期，请向教务老师要新的");
+    // 家长端：爸爸妈妈各自的微信都能用同一个码绑，七天内有效；教务和老师的码用一次就作废
+    const wx = body.wxCode && deps.wx ? await deps.wx(str(body.wxCode)) : null;
+    const next: Account = { ...a, wx: wx && !a.wx.includes(wx) ? [...a.wx, wx] : a.wx, ...(a.role === "family" ? {} : { inviteHash: null }) };
+    await store.saveAccount(next); await drop("core");
+    return login(next);
+  }
+
+  async function route(req: Req): Promise<Res> {
+    const { method, path, query } = req;
+    const body = rec(req.body);
+    if (path === "/login/invite" && method === "POST") return useInvite(body);
+    if (path === "/login/wx" && method === "POST") {
+      const openid = deps.wx ? await deps.wx(str(body.wxCode)) : fail(400, "小程序登录还没配置");
+      const a = (await core()).accounts.find((x) => x.active && x.wx.includes(openid));
+      return a ? login(a) : fail(404, "这个微信还没有绑定", { bind: true });
+    }
+    const me = await session(req);
+    const name = nameOf(me.core);
+    const { role, people } = me.account;
+
+    if (path === "/me") return ok(whoami(me.account, me.core));
+    if (path === "/entries") {
+      const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
+      if (role !== "staff" && (m < addMonths(monthKey(now()), -3) || m > addMonths(monthKey(now()), 3))) fail(400, "只能看前后三个月");
+      return ok({ entries: await entriesFor(me, m), syncedAt: me.core.settings.syncedAt[m] ?? null });
+    }
+    if (path === "/plans" && method === "GET") {
+      const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
+      if (role === "staff") return ok({ plans: await planView(m) });
+      if (role === "teacher") return ok({ plans: [] });
+      return ok({ plans: (await plansOf(m)).filter((p) => people.includes(p.studentId) && p.status !== "draft").map(familyPlan) });
+    }
+    if (path === "/plans/reply" && method === "POST") {
+      const plan = await ownPlan(body.id);
+      if (role !== "family" || !people.includes(plan.studentId) || plan.status === "draft") fail(404, "没有找到这份排课");
+      if (plan.status === "published") fail(409, "这份排课已经进课表了，要改请在那节课上提交申请");
+      if (plan.rev !== Number(body.rev)) fail(409, "教务刚更新了这份排课，请看最新的", { stale: true });
+      const notes = rec(body.notes);
+      const items = plan.items.map((i) => ({ ...i, reply: i.id in notes ? { ok: false, note: str(notes[i.id], 200) } : { ok: true, note: "" } }));
+      const message = str(body.message, 500);
+      const changes = items.some((i) => !i.reply.ok) || message !== "";
+      return ok({ plan: familyPlan(await savePlan({ ...plan, items, message, status: changes ? "changes" : "confirmed", repliedAt: now(), rev: plan.rev + 1 })) });
+    }
+    if (path === "/requests" && method === "GET") {
+      const list = await requestsNow();
+      if (role !== "staff") return ok({ requests: list.filter((r) => people.includes(r.personId)).map(({ tier: _t, ...r }) => r) });
+      const ids = new Map((await store.byIds([...new Set(list.map((r) => r.entryId))].slice(0, 200))).map((e) => [e.id, e]));
+      return ok({ requests: list.map((r) => ({ ...r, who: name(r.personId), entry: ids.get(r.entryId) ?? null })) });
+    }
+    if (path === "/requests" && method === "POST") return ask(me, body);
+
+    // ---------- 下面都是教务 ----------
+    staff(me);
+    if (path === "/people") return ok({ people: me.core.people, accounts: me.core.accounts.map(({ inviteHash, wx, feishuUid: _f, ...a }) => ({ ...a, bound: wx.length, invited: !!inviteHash && a.inviteUntil > now() })) });
+    if (path === "/changes" && method === "POST") {
+      need(me, 3, "直接改课表");
+      return ok(await apply(deps, me.account.name, readChanges(body.changes), { requestId: str(body.requestId, 64), via: body.via === "ai" ? "ai" : "manual", allowWarn: body.allowWarn === true }));
+    }
+    if (path === "/undo" && method === "POST") {
+      need(me, 3, "直接改课表");
+      const log = (await store.logById(str(body.id))) ?? fail(404, "没有这条记录");
+      const [cur] = await store.byIds([log.entryId]);
+      if ((cur?.rev ?? 0) !== (log.after?.rev ?? 0)) fail(409, "这个日程后来又改过，不能直接撤回");
+      const change: Change = !log.before ? { op: "remove", id: cur.id, rev: cur.rev } : !log.after ? { op: "create", entry: { ...log.before, seats: log.before.seats.map((s) => ({ ...s, rid: null })) } } : { op: "update", id: cur.id, rev: cur.rev, entry: restore(log.before, cur) };
+      return ok(await apply(deps, me.account.name, [change], { requestId: `undo-${log.id}`.slice(0, 64), via: "undo", allowWarn: true }));
+    }
+    if (path === "/plans/draft" && method === "POST") return draft(body);
+    if (path === "/plans" && method === "PUT") {
+      const plan = await ownPlan(body.id);
+      if (plan.status === "published") fail(409, "已经进课表了，请直接改课表");
+      if (plan.rev !== Number(body.rev)) fail(409, "这份草稿刚被改过，请刷新", { stale: true });
+      const old = new Map(plan.items.map((i) => [i.id, i]));
+      const items = (Array.isArray(body.items) ? body.items : []).slice(0, 80).map((x) => readItem(x, newId)).sort((a, b) => a.startsAt - b.startsAt)
+        // 教务没动的那几节保留家长的回复，动过的要重新问
+        .map((i) => { const was = old.get(i.id); return was && was.startsAt === i.startsAt && was.endsAt === i.endsAt && was.place === i.place && was.teachers.join() === i.teachers.join() ? { ...i, reply: was.reply } : i; });
+      return ok({ plan: await savePlan({ ...plan, items, note: str(body.note, 500), status: "draft", rev: plan.rev + 1 }) });
+    }
+    if (path === "/plans/send" && method === "POST") {
+      const plan = await ownPlan(body.id);
+      if (plan.status === "published" || !plan.items.length) fail(400, "这份草稿不能发");
+      return ok({ plan: await savePlan({ ...plan, status: "sent", sentAt: now(), message: "", rev: plan.rev + 1 }) });
+    }
+    if (path === "/plans/publish" && method === "POST") return publish(me, body);
+    if (path === "/plans/drop" && method === "POST") {
+      const plan = await ownPlan(body.id);
+      if (plan.status === "published") fail(409, "已经进课表了，不能删");
+      if (!(await store.dropPlan(plan.id, Number(body.rev)))) fail(409, "这份草稿刚被改过，请刷新", { stale: true });
+      await drop(`p:${plan.month}`);
+      return ok({});
+    }
+    if (path === "/requests/resolve" && method === "POST") return resolve(me, body);
+    if (path === "/ai" && method === "POST") {
+      const text = str(body.text, 300);
+      if (!text) fail(400, "请说一句要做什么");
+      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, llm: deps.llm });
+      // 自动执行只放行最稳的：一组、一个方案、没有任何提醒
+      const only = proposal.groups.length === 1 && proposal.groups[0].options.length === 1 ? proposal.groups[0].options[0] : null;
+      if (me.core.settings.aiAuto && me.core.settings.phase >= 3 && only && !only.warnings.length) {
+        await apply(deps, me.account.name, only.changes, { requestId: `ai-${newId()}`, via: "ai" });
+        return ok({ proposal, applied: true });
+      }
+      return ok({ proposal, applied: false });
+    }
+    if (path === "/logs") return ok({ logs: await store.logs(100) });
+    if (path === "/invites" && method === "POST") return invite(body);
+    if (path === "/accounts/revoke" && method === "POST") {
+      const a = (await store.accounts()).find((x) => x.id === str(body.id)) ?? fail(404, "没有这个账号");
+      if (a.id === me.account.id) fail(400, "不能停用自己");
+      await store.saveAccount({ ...a, ver: a.ver + 1, wx: [], inviteHash: null }); await drop("core");
+      return ok({});
+    }
+    if (path === "/settings" && method === "POST") {
+      const s = await store.settings();
+      const phase = Number(body.phase ?? s.phase) as Phase;
+      if (![1, 2, 3, 4].includes(phase)) fail(400, "没有这一步");
+      if (phase === 4 && s.moved.length < CONSUMERS.length) fail(409, "还有服务在读飞书课表，全部迁走才能停用飞书");
+      if (phase > s.phase && (!s.checked || s.checked.diffs > 0 || now() - s.checked.at > DAY)) fail(409, "往下一步切之前，24 小时内要对过账，而且没有差异");
+      const moved = body.moved === undefined ? s.moved : strs(body.moved).filter((x) => CONSUMERS.some((k) => k.id === x));
+      await store.saveSettings({ ...s, phase, moved, aiAuto: typeof body.aiAuto === "boolean" ? body.aiAuto : s.aiAuto }); await drop("core");
+      return ok({ settings: await store.settings() });
+    }
+    if (path === "/sync") return ok({ settings: me.core.settings, consumers: CONSUMERS });
+    if (path === "/sync/pull" && method === "POST") {
+      const m = isMonth(body.month) ? body.month : fail(400, "请选择月份");
+      if (me.core.settings.phase === 4) fail(409, "飞书已经停用");
+      return ok({ changed: await pullMonth(deps, m) });
+    }
+    if (path === "/sync/check" && method === "POST") return ok(await checkMonth(deps, isMonth(body.month) ? body.month : fail(400, "请选择月份")));
+    if (path === "/sync/people" && method === "POST") { const p = await deps.feishu.people(); if (!p.length) fail(502, "飞书没有返回名单，没有更新"); await store.savePeople(p); await drop("core"); return ok({ count: p.length }); }
+    return fail(404, "没有这个接口");
+  }
+
+  return {
+    /** 飞书登录后（云函数已核对身份）换本系统的登录。教务名单在账号表里 */
+    async feishuLogin(uid: string, name: string, role: "staff" | "teacher", people: string[]): Promise<Res> {
+      const all = await store.accounts();
+      const old = all.find((a) => a.feishuUid === uid);
+      if (old && !old.active) return { status: 403, body: { error: "账号已停用，请联系管理员" } };
+      const a: Account = old ? { ...old, role, name, people } : { id: newId(), role, name, people, ver: 1, active: true, inviteHash: null, inviteUntil: 0, wx: [], feishuUid: uid };
+      if (JSON.stringify(old) !== JSON.stringify(a)) { await store.saveAccount(a); await drop("core"); }
+      return login(a);
+    },
+    /** 飞书课表事件：feedback-api 验签后转来，只带 record_id，内容回读 */
+    onFeishuChange: (rids: string[]) => absorb(deps, [...new Set(rids)].slice(0, 200)),
+    async handle(req: Req): Promise<Res> {
+      try { return await route(req); } catch (e) {
+        if (e instanceof Fail) return { status: e.status, body: { error: e.message, ...e.extra } };
+        console.error("[schedule]", req.method, req.path, e);
+        return { status: 500, body: { error: "没有成功，请再试一次" } };
+      }
+    },
+  };
+}
+const ok = (body: unknown): Res => ({ status: 200, body });
+/** 撤回：时间、人、价格回到从前，但席位用现在的飞书行；后来新加的行去掉 */
+function restore(before: Entry, cur: Entry): EntryInput {
+  const have = new Set(cur.seats.map((s) => s.rid));
+  return { ...before, seats: before.seats.map((s) => (have.has(s.rid) ? s : { ...s, rid: null })) };
+}
+
+/** 现在读飞书课表的服务，按建议的迁移顺序：先只读、好回退的，最后是钱 */
+export const CONSUMERS = [
+  { id: "birthday", name: "老师生日", reads: "本月课时" },
+  { id: "ielts", name: "雅思正向率", reads: "课程类型、临时取消" },
+  { id: "blacklist", name: "排课黑名单", reads: "课表变更事件" },
+  { id: "workbench", name: "菁仕工作台", reads: "五个月快照" },
+  { id: "classroom", name: "菁仕课堂录课", reads: "老师近几天的课，record_id 是录音主键" },
+  { id: "feedback", name: "月度课程反馈", reads: "整月课表" },
+  { id: "cancel", name: "学生取消课程", reads: "读课表并写「临时取消」" },
+  { id: "income", name: "薪资预警", reads: "课程总价格公式" },
+  { id: "billing", name: "课时账单、老师收入、家长报告", reads: "导出的 CSV" },
+];

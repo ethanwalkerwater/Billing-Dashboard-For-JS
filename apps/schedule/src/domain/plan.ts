@@ -1,0 +1,84 @@
+import { DAY, addMonths, dayStart, minuteOfDay, monthRange, weekday, MINUTE } from "./time";
+import { findConflicts } from "./conflict";
+import type { Conflict } from "./conflict";
+import { makeSeats } from "./feishu";
+import { familyOf, studentsOf, teachersOf } from "./types";
+import type { Change, Entry, Plan, PlanItem } from "./types";
+
+/** 学生的上课规律：最近四周里同一星期几、同一时间、同一位老师上过两次以上，就当成每周都上 */
+export interface Pattern { weekday: number; start: number; end: number; kind: Entry["kind"]; title: string; place: string; teachers: string[]; types: string[]; method: string; price: string; times: number }
+
+export function patternsOf(studentId: string, entries: Entry[], before: number): Pattern[] {
+  const found = new Map<string, Pattern>();
+  for (const e of entries) {
+    if (e.startsAt >= before || e.startsAt < before - 28 * DAY) continue;
+    if (familyOf(e.kind) !== "lesson" || e.kind === "exam") continue;
+    const seat = e.seats.find((s) => s.students.includes(studentId) && !s.cancel);
+    if (!seat || seat.promo.startsWith("试听")) continue;
+    const p = { weekday: weekday(e.startsAt), start: minuteOfDay(e.startsAt), end: minuteOfDay(e.startsAt) + (e.endsAt - e.startsAt) / MINUTE, kind: e.kind, title: e.title, place: e.place, teachers: seat.teachers, types: seat.types, method: seat.method, price: seat.price };
+    const key = JSON.stringify([p.weekday, p.start, p.end, p.types, p.teachers]);
+    const old = found.get(key);
+    found.set(key, { ...p, times: (old?.times ?? 0) + 1 });
+  }
+  return [...found.values()].filter((p) => p.times >= 2).sort((a, b) => a.weekday - b.weekday || a.start - b.start);
+}
+
+/** 按规律铺满目标月；学生整天「空出」的日子跳过 */
+export function draftItems(patterns: Pattern[], month: string, studentId: string, entries: Entry[], newId: () => string): PlanItem[] {
+  const [from, to] = monthRange(month);
+  const off = new Set(entries.filter((e) => e.kind === "block" && e.endsAt - e.startsAt >= 12 * 60 * MINUTE && studentsOf(e).includes(studentId)).map((e) => dayStart(e.startsAt)));
+  const out: PlanItem[] = [];
+  for (let day = from; day < to; day += DAY) {
+    if (off.has(day)) continue;
+    for (const p of patterns) {
+      if (p.weekday !== weekday(day)) continue;
+      const { weekday: _w, start, end, times: _t, ...rest } = p;
+      out.push({ id: newId(), ...rest, startsAt: day + start * MINUTE, endsAt: day + end * MINUTE, reply: null, entryId: null });
+    }
+  }
+  return out;
+}
+
+export const itemSlot = (item: PlanItem, studentId: string) => ({
+  kind: item.kind, startsAt: item.startsAt, endsAt: item.endsAt, place: item.place,
+  seats: makeSeats(item.kind, { teachers: item.teachers, students: [studentId], types: item.types, method: item.method }),
+});
+/** 草稿变成虚拟日程，叠在课表上看、互相查冲突用 */
+export const planEntries = (plan: Plan): Entry[] => (plan.status === "published" ? [] : plan.items.map((i) => ({ id: `d_${i.id}`, title: i.title, rev: 0, ...itemSlot(i, plan.studentId) })));
+
+/** 班课：同老师同时间同地点已经开着，就是加进去，不算撞 */
+export function hostOf(item: PlanItem, entries: Entry[]): Entry | undefined {
+  if (item.kind !== "group" && item.kind !== "drill" && item.kind !== "evening") return undefined;
+  return entries.find((e) => e.kind === item.kind && e.startsAt === item.startsAt && e.endsAt === item.endsAt && e.place === item.place
+    && teachersOf(e).sort().join() === [...item.teachers].sort().join());
+}
+
+/** 草稿每一节会撞上什么：正式课表是硬的，别人的草稿只提醒 */
+export function checkPlan(plan: Plan, entries: Entry[], otherPlans: Plan[] = []): Map<string, Conflict[]> {
+  const drafts = otherPlans.filter((p) => p.id !== plan.id).flatMap(planEntries);
+  const own = planEntries(plan);
+  const out = new Map<string, Conflict[]>();
+  for (const item of plan.items) {
+    if (item.entryId) continue;
+    const host = hostOf(item, entries);
+    const slot = { ...itemSlot(item, plan.studentId), id: `d_${item.id}` };
+    const list = [
+      ...findConflicts(slot, entries, new Set(host ? [host.id] : [])),
+      ...findConflicts(slot, own),
+      ...findConflicts(slot, drafts.filter((d) => !hostOf(item, [d]))).filter((c) => c.level === "stop").map((c) => ({ ...c, level: "warn" as const })),
+    ];
+    if (list.length) out.set(item.id, list);
+  }
+  return out;
+}
+
+/** 发布：草稿变成对正式课表的改动。已经开着的班课加一个席位，其余新建 */
+export function publishChanges(plan: Plan, entries: Entry[], calendarOf: (t: string) => string): { itemId: string; change: Change }[] {
+  return plan.items.filter((i) => !i.entryId).map((item) => {
+    const seats = makeSeats(item.kind, { teachers: item.teachers, students: [plan.studentId], types: item.types, method: item.method, price: item.price, calendarOf });
+    const host = hostOf(item, entries);
+    if (host) return { itemId: item.id, change: { op: "update", id: host.id, rev: host.rev, entry: { ...host, seats: [...host.seats, ...seats] } } as Change };
+    return { itemId: item.id, change: { op: "create", entry: { kind: item.kind, title: item.title, startsAt: item.startsAt, endsAt: item.endsAt, place: item.place, seats } } as Change };
+  });
+}
+export const nextMonth = (month: string) => addMonths(month, 1);

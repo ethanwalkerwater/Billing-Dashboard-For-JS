@@ -1,0 +1,10 @@
+dist/
+dist-demo/
+dist-functions/
+dist-mini/
+node_modules/
+.env
+.env.local
+server.env
+cloudbaserc.local.json
+miniprogram/project.private.config.json

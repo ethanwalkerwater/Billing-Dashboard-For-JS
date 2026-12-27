@@ -1,0 +1,184 @@
+import { DAY, MINUTE, addMonths, dateKey, dayStart, monthKey, monthRange, parseDate, weekday, weekStart } from "./time";
+import type { Person } from "./types";
+
+/** 一句话读成的意图。大模型只负责到这一步，怎么排由 solver 算，撞课永远由代码判断 */
+export interface Intent {
+  type: "arrange" | "leave" | "move" | "plan" | "free" | "unknown";
+  students: string[];
+  teachers: string[];
+  subject: string;
+  perWeek: number | null;
+  minutes: number | null;
+  weekdays: number[];
+  window: [number, number] | null;
+  /** 涉及的日期范围，毫秒 */
+  from: number | null;
+  to: number | null;
+  /** 改期：移到哪天、几点 */
+  toDay: number | null;
+  toStart: number | null;
+}
+export const blankIntent = (): Intent => ({ type: "unknown", students: [], teachers: [], subject: "", perWeek: null, minutes: null, weekdays: [], window: null, from: null, to: null, toDay: null, toStart: null });
+
+const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 日: 7, 天: 7 };
+const digit = (s: string): number => {
+  if (/^\d/.test(s)) return Number(s);
+  if (s.length === 1) return CN[s] ?? NaN;
+  if (s.startsWith("十")) return 10 + (CN[s[1]] ?? 0);
+  return s[1] === "十" ? CN[s[0]] * 10 + (CN[s[2]] ?? 0) : NaN;
+};
+const N = "(\\d{1,2}|[一二两三四五六七八九十]{1,3})";
+
+/** 名字换成代号再发给大模型：学生和老师的真名不出门 */
+export function mask(text: string, people: Person[]): { masked: string; names: Map<string, Person> } {
+  const names = new Map<string, Person>();
+  let masked = text;
+  let s = 0, t = 0;
+  for (const { key, p } of nameKeys(people)) {
+    if (!masked.includes(key)) continue;
+    const old = [...names].find(([, x]) => x.id === p.id)?.[0];
+    const token = old ?? (p.role === "student" ? `S${++s}` : `T${++t}`);
+    names.set(token, p);
+    masked = masked.split(key).join(token);
+  }
+  return { masked, names };
+}
+/** 能叫出这个人的写法，长的优先。同一个叫法对上两个人时不用，避免排错人 */
+function nameKeys(people: Person[]) {
+  const by = new Map<string, Person[]>();
+  for (const p of people) {
+    if (!p.active) continue;
+    const parts = p.name.split(/\s+/).filter((x) => x.length >= 2);
+    for (const key of new Set([p.name, ...parts])) by.set(key, [...(by.get(key) ?? []), p]);
+  }
+  return [...by].filter(([, ps]) => ps.length === 1).map(([key, [p]]) => ({ key, p })).sort((a, b) => b.key.length - a.key.length);
+}
+
+/** 时间词。没说上午下午的 1–7 点按下午算，机构没有凌晨的课 */
+function readClock(s: string): number | null {
+  const m = new RegExp(`(上午|早上|中午|下午|晚上|晚)?\\s*${N}(?:[:：](\\d{2})|点(半|一刻|三刻|${N}分?)?)`).exec(s);
+  if (!m) return null;
+  let h = digit(m[2]);
+  if (/下午|晚/.test(m[1] ?? "") && h < 12) h += 12;
+  else if (!m[1] && h >= 1 && h <= 7) h += 12;
+  const min = m[3] ? Number(m[3]) : m[4] === "半" ? 30 : m[4] === "一刻" ? 15 : m[4] === "三刻" ? 45 : m[5] ? digit(m[5]) : 0;
+  return h * 60 + min;
+}
+
+function readDay(s: string, now: number): number | null {
+  const today = dayStart(now);
+  const rel = /大后天|后天|明天|今天/.exec(s)?.[0];
+  if (rel) return today + { 今天: 0, 明天: 1, 后天: 2, 大后天: 3 }[rel]! * DAY;
+  const md = new RegExp(`(?:${N}月)?${N}[号日]`).exec(s) ?? /(\d{1,2})[/.](\d{1,2})/.exec(s);
+  if (md) {
+    const month = md[1] ? digit(md[1]) : Number(monthKey(now).slice(5));
+    const year = Number(monthKey(now).slice(0, 4)) + (month < Number(monthKey(now).slice(5)) ? 1 : 0);
+    return parseDate(`${year}-${String(month).padStart(2, "0")}-${String(digit(md[2])).padStart(2, "0")}`);
+  }
+  const w = /(下下|下|这|本)?(?:个)?(?:周|星期|礼拜)([一二三四五六日天])/.exec(s);
+  if (w) {
+    const d = weekStart(now) + ({ 下: 7, 下下: 14 }[w[1] ?? ""] ?? 0) * DAY + (CN[w[2]] - 1) * DAY;
+    return !w[1] && d < today ? d + 7 * DAY : d;
+  }
+  return null;
+}
+
+function readRange(s: string, now: number): [number, number] | null {
+  const month = /下个?月/.test(s) ? addMonths(monthKey(now), 1) : /(这|本)个?月/.test(s) ? monthKey(now) : null;
+  if (month) return monthRange(month);
+  const m = new RegExp(`${N}月(?!${N}[号日])`).exec(s);
+  if (m) {
+    const n = digit(m[1]);
+    const y = Number(monthKey(now).slice(0, 4)) + (n < Number(monthKey(now).slice(5)) ? 1 : 0);
+    return monthRange(`${y}-${String(n).padStart(2, "0")}`);
+  }
+  const two = /(.+?)(?:到|至|~|—|-)(.+)/.exec(s);
+  if (two) {
+    const a = readDay(two[1], now);
+    let b = readDay(two[2], now);
+    // 「下周三到周五」的周五跟着前一个日子走
+    if (a !== null && b !== null && b < a) b = readDay(two[2], a);
+    if (a !== null && b !== null && b >= a) return [a, b + DAY];
+  }
+  if (/下(?:个)?(周|星期)(?![一二三四五六日天])/.test(s)) return [weekStart(now) + 7 * DAY, weekStart(now) + 14 * DAY];
+  if (/(这|本)(?:个)?(周|星期)(?![一二三四五六日天])/.test(s)) return [weekStart(now), weekStart(now) + 7 * DAY];
+  const d = readDay(s, now);
+  return d === null ? null : [d, d + DAY];
+}
+
+/** 常见说法直接读，不花钱、不等网络；读不全的返回 unknown，再交给大模型 */
+export function readCommand(text: string, people: Person[], now: number, subjects: string[] = []): Intent {
+  const { masked: s, names } = mask(text, people);
+  const out = blankIntent();
+  for (const [, p] of names) (p.role === "student" ? out.students : out.teachers).push(p.id);
+  out.subject = [...subjects].sort((a, b) => b.length - a.length).find((x) => x && s.toLowerCase().includes(x.toLowerCase())) ?? "";
+  const per = new RegExp(`(?:每周|一周|每星期)[^，。]{0,3}?${N}(?:次|节)`).exec(s);
+  if (per) out.perWeek = digit(per[1]);
+  const days = /(?:每)?(?:周|星期)([一二三四五六日天](?:[、,和\s]?(?:周|星期)?[一二三四五六日天])*)/.exec(s);
+  if (days && /每|、|和/.test(days[0])) out.weekdays = [...new Set([...days[1].matchAll(/[一二三四五六日天]/g)].map((x) => CN[x[0]] - 1))];
+  if (/周末/.test(s)) out.weekdays = [5, 6];
+  if (/工作日|平时/.test(s)) out.weekdays = [0, 1, 2, 3, 4];
+  if (out.weekdays.length && !out.perWeek) out.perWeek = /周末|工作日|平时/.test(s) ? null : out.weekdays.length;
+  const len = new RegExp(`${N}(个)?(半)?(?:个)?小时|(\\d{2,3})\\s*分钟|半小时`).exec(s);
+  if (len) out.minutes = len[4] ? Number(len[4]) : len[1] ? digit(len[1]) * 60 + (len[3] || /个半小时/.test(len[0]) ? 30 : 0) : 30;
+  out.window = /晚上/.test(s) ? [1080, 1290] : /下午/.test(s) ? [720, 1080] : /上午|早上/.test(s) ? [540, 720] : null;
+  const range = readRange(s, now);
+  if (range) [out.from, out.to] = range;
+
+  if (/请假|不在|出差|来不了/.test(s) && out.teachers.length) out.type = "leave";
+  else if (/改到|挪到|移到|调到|换到|改成|推迟|提前到/.test(s)) {
+    const [head, tail] = s.split(/改到|挪到|移到|调到|换到|改成|推迟到?|提前到/);
+    const src = readRange(head, now);
+    if (src) [out.from, out.to] = src;
+    out.toDay = readDay(tail ?? "", out.from ?? now);
+    out.toStart = readClock(tail ?? "");
+    if ((out.toDay !== null || out.toStart !== null) && (out.students.length || out.teachers.length)) out.type = "move";
+  } else if (/有空|空闲|什么时候有|哪些时间|空档/.test(s) && out.teachers.length) out.type = "free";
+  else if (/草稿|下个?月.*(课表|排课)|按(这|本)个?月/.test(s) && !out.perWeek) out.type = "plan";
+  else if (/排|安排|加|找.*时间|约/.test(s) && out.students.length) {
+    out.type = "arrange";
+    // 「排周三下午 3 点」是一节，不是每周
+    if (!out.perWeek && range && range[1] - range[0] <= DAY) out.toStart = readClock(s);
+  }
+  return out;
+}
+
+/** 给大模型的说明。代号由 mask 生成，回来后再换回真人 */
+export function promptFor(masked: string, now: number, subjects: string[]): string {
+  return `你把教务老师的一句话读成 JSON，只输出 JSON，不解释。今天是 ${dateKey(now)}，周${"一二三四五六日"[weekday(now)]}，北京时间。
+字段：type（arrange 给学生排课 / leave 老师请假找代课 / move 改一节课的时间 / plan 按本月规律起草下月课表 / free 查老师空闲 / unknown）、students（S 开头的代号数组）、teachers（T 开头的代号数组）、subject（只能取：${subjects.slice(0, 80).join("、")}；没提就空串）、perWeek（每周几次，没说为 null）、minutes（一次多少分钟，没说为 null）、weekdays（0=周一…6=周日，没限定为空数组）、windowStart 和 windowEnd（当天可排时间 "HH:MM"，没说为 null）、fromDate 和 toDate（涉及日期 "YYYY-MM-DD"，含首尾，没说为 null）、moveToDate、moveToTime（改到哪天几点，没有为 null）。
+S1、T1 这类代号代表人，原样填回，不要编造没出现的代号。
+这句话：${masked}`;
+}
+
+/** 大模型的输出不可信：代号必须是我们给的，日期和数字都要合理，不合格的字段丢掉 */
+export function readModel(raw: string, names: Map<string, Person>, subjects: string[], now: number): Intent {
+  const out = blankIntent();
+  let j: Record<string, unknown>;
+  try { j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) as Record<string, unknown>; } catch { return out; }
+  const pick = (v: unknown, role: Person["role"]) => (Array.isArray(v) ? v : []).map((x) => names.get(String(x))).filter((p): p is Person => p?.role === role).map((p) => p.id);
+  const day = (v: unknown) => {
+    const t = typeof v === "string" && /^20\d{2}-\d{2}-\d{2}$/.test(v) ? parseDate(v) : NaN;
+    return t > now - 60 * DAY && t < now + 400 * DAY ? t : null;
+  };
+  const hm = (v: unknown) => (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? Number(v.slice(0, 2)) * 60 + Number(v.slice(3)) : null);
+  const int = (v: unknown, lo: number, hi: number) => (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : null);
+  out.students = pick(j.students, "student");
+  out.teachers = pick(j.teachers, "teacher");
+  out.subject = subjects.includes(String(j.subject)) ? String(j.subject) : "";
+  out.perWeek = int(j.perWeek, 1, 7);
+  out.minutes = int(j.minutes, 30, 360);
+  out.weekdays = (Array.isArray(j.weekdays) ? j.weekdays : []).filter((x): x is number => int(x, 0, 6) !== null);
+  const a = hm(j.windowStart), b = hm(j.windowEnd);
+  if (a !== null && b !== null && b > a) out.window = [a, b];
+  out.from = day(j.fromDate);
+  const to = day(j.toDate);
+  out.to = to !== null && out.from !== null && to >= out.from ? to + DAY : out.from === null ? null : out.from + DAY;
+  out.toDay = day(j.moveToDate);
+  out.toStart = hm(j.moveToTime);
+  const people = out.students.length + out.teachers.length;
+  const ok: Record<string, boolean> = { arrange: out.students.length > 0, leave: out.teachers.length > 0, free: out.teachers.length > 0, plan: true, move: people > 0 && (out.toDay !== null || out.toStart !== null) };
+  if (ok[String(j.type)]) out.type = j.type as Intent["type"];
+  return out;
+}
+export const minutesOf = (ms: number) => ms / MINUTE;
