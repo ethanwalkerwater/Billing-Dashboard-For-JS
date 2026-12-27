@@ -119,6 +119,20 @@ export function createApi(deps: Deps) {
   // ---------- 下月草稿 ----------
   async function ownPlan(id: unknown): Promise<Plan> { return (await store.plan(str(id))) ?? fail(404, "这份草稿已经不在了"); }
   const savePlan = async (p: Plan) => { if (!(await store.savePlan(p))) fail(409, "这份草稿刚被别人改过，请刷新", { stale: true }); await drop(`p:${p.month}`); return p; };
+  /** 一批一批并着存，最后只刷新一次快照；被别人改过的跳过，不挡住其余几位 */
+  async function saveMany(plans: Plan[]): Promise<Plan[]> {
+    const ok: Plan[] = [];
+    for (let i = 0; i < plans.length; i += 20) ok.push(...(await Promise.all(plans.slice(i, i + 20).map(async (p) => ((await store.savePlan(p)) ? p : null)))).filter((p) => p !== null));
+    for (const m of new Set(ok.map((p) => p.month))) await drop(`p:${m}`);
+    return ok;
+  }
+  const sentPlan = (plan: Plan, note = plan.note): Plan => ({ ...plan, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1, before: { status: plan.status, items: plan.items, message: plan.message, note: plan.note, sentAt: plan.sentAt, repliedAt: plan.repliedAt } });
+  const recalled = ({ before, ...rest }: Plan): Plan => ({ ...rest, ...before!, rev: rest.rev + 1 });
+  /** 要办的那几份，版本对得上的才算 */
+  async function picked(m: string, v: unknown): Promise<Plan[]> {
+    const want = new Map((Array.isArray(v) ? v : []).slice(0, 1500).map((x) => [str(x?.id), Number(x?.rev)]));
+    return (await store.plans(m)).filter((p) => want.get(p.id) === p.rev);
+  }
   const plansOf = (m: string) => cached<Plan[]>(`p:${m}`, () => store.plans(m));
   async function planView(m: string) {
     const [plans, entries] = [await plansOf(m), await month(m)];
@@ -248,7 +262,16 @@ export function createApi(deps: Deps) {
     const role = body.role === "teacher" ? "teacher" : body.role === "staff" ? "staff" : "family";
     gate(role);
     const people = strs(body.people, 6), c = await core();
-    if (role !== "staff" && (!people.length || people.some((p) => !c.people.some((x) => x.id === p && x.role === (role === "teacher" ? "teacher" : "student"))))) fail(400, "请选择人");
+    if (role !== "staff" && !Array.isArray(body.each) && (!people.length || people.some((p) => !c.people.some((x) => x.id === p && x.role === (role === "teacher" ? "teacher" : "student"))))) fail(400, "请选择人");
+    // 一批发：每人一个码，各发各的家长
+    if (Array.isArray(body.each)) {
+      const ids = strs(body.each, 500).filter((id) => c.people.some((x) => x.id === id && x.role === (role === "teacher" ? "teacher" : "student") && x.active) && !c.accounts.some((a) => a.active && a.role === role && a.people.includes(id)));
+      if (role === "staff" || !ids.length) fail(400, "没有要邀请的人");
+      const made = ids.map((id) => ({ id, code: inviteCode() }));
+      for (let i = 0; i < made.length; i += 20) await Promise.all(made.slice(i, i + 20).map(({ id, code }) => store.saveAccount({ id: newId(), role, ver: 1, active: true, wx: [], feishuUid: null, name: nameOf(c)(id), people: [id], inviteHash: deps.token.hash(code), inviteUntil: now() + INVITE })));
+      await drop("core");
+      return ok({ made, until: now() + INVITE });
+    }
     const code = inviteCode();
     const same = c.accounts.find((a) => a.role === role && role !== "staff" && a.people.join() === people.join());
     const name = str(body.name, 40) || people.map(nameOf(c)).join("、");
@@ -380,21 +403,31 @@ export function createApi(deps: Deps) {
         .map((i) => { const was = old.get(i.id); return was && was.startsAt === i.startsAt && was.endsAt === i.endsAt && was.place === i.place && was.teachers.join() === i.teachers.join() ? { ...i, reply: was.reply } : i; });
       return ok({ plan: await savePlan({ ...plan, items, note: str(body.note, 500), status: "draft", rev: plan.rev + 1 }) });
     }
+    // 两百多位一起发：撞课的、没填完的不发，回来说清楚发了几份
+    if (path === "/plans/send-all" && method === "POST") {
+      const m = isMonth(body.month) ? body.month : fail(400, "请选择月份"), list = await picked(m, body.list), [from, to] = monthRange(m), entries = await range(from, to), all = await store.plans(m);
+      const fine = list.filter((p) => p.status !== "published" && p.status !== "sent" && p.items.length > 0 && !p.items.some(itemGap) && ![...checkPlan(p, entries, all).values()].flat().some((c) => c.level === "stop"));
+      const sent = await saveMany(fine.map((p) => sentPlan(p)));
+      return ok({ sent: sent.map((p) => ({ id: p.id, rev: p.rev })), left: (Array.isArray(body.list) ? body.list.length : 0) - sent.length });
+    }
+    if (path === "/plans/recall-all" && method === "POST") {
+      const m = isMonth(body.month) ? body.month : fail(400, "请选择月份"), back = await saveMany((await picked(m, body.list)).filter((p) => p.status === "sent" && p.before).map(recalled));
+      return ok({ back: back.length, left: (Array.isArray(body.list) ? body.list.length : 0) - back.length });
+    }
     if (path === "/plans/send" && method === "POST") {
       const plan = await ownPlan(body.id);
       if (plan.status === "published" || !plan.items.length) fail(400, "这份草稿不能发");
       const [from, to] = monthRange(plan.month);
       if ([...checkPlan(plan, await range(from, to), await plansOf(plan.month)).values()].flat().some((c) => c.level === "stop")) fail(409, "草稿里有撞课，改好再发给家长");
       const note = body.note === undefined ? plan.note : str(body.note, 500);
-      return ok({ plan: await savePlan({ ...plan, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1, before: { status: plan.status, items: plan.items, message: plan.message, note: plan.note, sentAt: plan.sentAt, repliedAt: plan.repliedAt } }) });
+      return ok({ plan: await savePlan(sentPlan(plan, note)) });
     }
     // 发错了：家长还没回之前可以收回，家长原来的话和标记一起回来
     if (path === "/plans/recall" && method === "POST") {
       const plan = await ownPlan(body.id);
       if (plan.status !== "sent" || !plan.before) fail(409, "家长已经回复了，不能收回", { stale: true });
       if (plan.rev !== Number(body.rev)) fail(409, "这份草稿刚被改过，请刷新", { stale: true });
-      const { before, ...rest } = plan;
-      return ok({ plan: await savePlan({ ...rest, ...before!, rev: plan.rev + 1 }) });
+      return ok({ plan: await savePlan(recalled(plan)) });
     }
     if (path === "/plans/publish" && method === "POST") return publish(me, body);
     if (path === "/plans/drop" && method === "POST") {
@@ -405,18 +438,24 @@ export function createApi(deps: Deps) {
       return ok({});
     }
     if (path === "/requests/resolve" && method === "POST") return resolve(me, body);
+    // 「不同意」点错了：没改过课表，只把申请放回来
+    if (path === "/requests/reopen" && method === "POST") {
+      if ((await store.requests()).find((r) => r.id === str(body.id))?.status !== "rejected" || !(await store.reopenRequest(str(body.id)))) fail(409, "这条不能撤回了，对方可能已经重新提交", { stale: true });
+      await drop("requests");
+      return ok({});
+    }
     if (path === "/ai" && method === "POST") {
       const text = str(body.text, 300);
       if (!text) fail(400, "请说一句要做什么");
       const drafts = async (a: number, b: number) => (await Promise.all(monthsIn(a, b).map(plansOf))).flat().flatMap(planEntries).filter((e) => e.startsAt < b && e.endsAt > a);
-      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, drafts, llm: deps.llm }, str(body.before, 300));
+      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, drafts, llm: deps.llm }, (Array.isArray(body.before) ? body.before : [body.before]).map((x) => str(x, 300)).filter(Boolean).slice(-4));
       // 那个月的课已经发布过，就没有草稿可放，直接进课表
       if (proposal.plan && (await plansOf(proposal.plan.month)).some((p) => proposal.plan!.students.includes(p.studentId) && p.status === "published")) delete proposal.plan;
       // 自动执行只放行最稳的：一组、一个方案、没有任何提醒
       const only = proposal.groups.length === 1 && proposal.groups[0].options.length === 1 ? proposal.groups[0].options[0] : null;
-      if (me.core.settings.aiAuto && me.core.settings.phase >= 3 && !proposal.plan && only && !only.warnings.length) {
-        await apply(deps, me.account.name, only.changes, { requestId: `ai-${newId()}`, via: "ai" });
-        return ok({ proposal, applied: true });
+      if (me.core.settings.aiAuto && me.core.settings.phase >= 3 && !proposal.plan && only && !only.warnings.length && !proposal.ask && !proposal.next && !proposal.inPlan && !proposal.careful && only.changes.every((c) => c.op !== "remove")) {
+        const done = await settle(only.changes, true, () => apply(deps, me.account.name, only.changes, { requestId: `ai-direct-${newId()}`, via: "ai" }));
+        return ok({ proposal, applied: true, logs: done.logs, closed: done.closed });
       }
       return ok({ proposal, applied: false });
     }

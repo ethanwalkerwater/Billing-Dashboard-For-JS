@@ -1,4 +1,4 @@
-import { Check, CircleAlert, MoveRight, RotateCcw } from "lucide-react";
+import { ArrowLeftRight, CalendarX2, Check, CircleAlert, MoveRight, RotateCcw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { cancellationTier } from "../../../../course-feedback-tracker/src/cancellation/rules";
@@ -8,7 +8,7 @@ import { alongWith, leaveWays, moveSlots, shortTitle } from "@/domain/staff";
 import { CANCEL_TIERS, TIER_TEXT, isCancelled, studentsOf, teachersOf } from "@/domain/types";
 import type { ChangeRequest, Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
-import { DatePick, Failed, Glyph, Segmented, Select, Skeleton, SureButton, TimePick, useToast } from "../ui";
+import { DatePick, Failed, Segmented, Select, Skeleton, SureButton, TimePick, useToast } from "../ui";
 import { Bar } from "./Bar";
 import { useEntries } from "./Board";
 import { conflictText, short, slotText, useStaff } from "./model";
@@ -54,7 +54,7 @@ export function Requests() {
       <Bar title="待处理"><Segmented label="状态" value={tab} onChange={setTab} options={[{ id: "open", label: `没处理${count ? ` ${count}` : ""}` }, { id: "past", label: "处理过" }]} /></Bar>
       {!data ? error ? <Failed text={error} retry={reload} /> : <Skeleton /> : !list.length ? <div className="empty"><p>{tab === "open" ? "都处理完了" : "还没有处理过的申请"}</p></div>
         : tab === "past" ? <ul className="req-past">{past.map((r) => <Past key={r.id} r={r} all={all} onBack={(id) => { setTab("open"); setSel(id); }} />)}</ul>
-          : <div className="req-split"><ul className="req-nav">{list.map((r) => <li key={r.id}><button className={`k-${r.entry?.kind ?? "block"}${done?.id === r.id ? " done" : ""}`} aria-current={r.id === cur?.id} onClick={() => (small && r.id === cur?.id ? move("-") : move(r.id))}><i className="tile">{done?.id === r.id ? <Check size={16} /> : <Glyph kind={r.entry?.kind ?? "block"} size={16} />}</i><span><b>{short(r.who)}</b>{tail(r)}<small>{r.entry ? `${at(r.entry.startsAt)} ${r.entry.title}` : r.about ?? "已经不在课表里"}</small></span></button>{small && r.id === cur?.id && card}</li>)}</ul>{!small && <div className="req-main" ref={main} style={{ "--tall": `${tall}px` } as CSSProperties}>{card}{past.length > 0 && <><h3>刚处理过</h3><ul className="req-past">{past.slice(0, 3).map((r) => <Past key={r.id} r={r} all={all} onBack={(id) => { setTab("open"); setSel(id); }} />)}</ul></>}</div>}</div>}
+          : <div className="req-split"><ul className="req-nav">{list.map((r) => <li key={r.id}><button className={`k-${r.entry?.kind ?? "block"}${done?.id === r.id ? " done" : ""}`} aria-current={r.id === cur?.id} onClick={() => (small && r.id === cur?.id ? move("-") : move(r.id))}><i className="tile">{done?.id === r.id ? <Check size={16} /> : r.kind === "move" ? <ArrowLeftRight size={16} /> : <CalendarX2 size={16} />}</i><span><b>{short(r.who)}</b>{tail(r)}<small>{r.entry ? `${at(r.entry.startsAt)} ${r.entry.title}` : r.about ?? "已经不在课表里"}</small></span></button>{small && r.id === cur?.id && card}</li>)}</ul>{!small && <div className="req-main" ref={main} style={{ "--tall": `${tall}px` } as CSSProperties}>{card}{past.length > 0 && <><h3>刚处理过</h3><ul className="req-past">{past.slice(0, 3).map((r) => <Past key={r.id} r={r} all={all} onBack={(id) => { setTab("open"); setSel(id); }} />)}</ul></>}</div>}</div>}
     </section>
   );
 }
@@ -65,14 +65,21 @@ function useTakeBack(then?: (id: string) => void) {
   return (ids: string[], requests: string[]) => void call("POST", "/undo", { ids, requests }).then(() => { if (requests[0]) then?.(requests[0]); invalidate("/requests"); invalidate("/entries"); toast({ text: "已撤回，申请回到待处理" }); }, (x: Error) => toast({ text: x.message, bad: true }));
 }
 
+/** 「不同意」点错了：课表没动过，把申请放回待处理就行 */
+function useReopen(then?: (id: string) => void) {
+  const toast = useToast();
+  return (id: string) => void call("POST", "/requests/reopen", { id }).then(() => { then?.(id); invalidate("/requests"); toast({ text: "已撤回，申请回到待处理" }); }, (x: Error) => toast({ text: x.message, bad: true }));
+}
+
 function Past({ r, all, onBack }: { onBack: (id: string) => void; r: RequestRow; all: RequestRow[] }) {
-  const takeBack = useTakeBack(onBack), { me } = useStaff();
+  const takeBack = useTakeBack(onBack), reopen = useReopen(onBack), { me } = useStaff();
   const { open } = useStaff(), e = r.entry, where = e ? `${slotText(e)} ${e.title}` : "";
   return (
     <li>
       <p><b>{short(r.who)}</b>{tail(r)}<span className="quiet">{r.about || where}</span></p>
       <p className="quiet">{[r.status === "done" ? "已同意" : r.status === "withdrawn" ? "对方撤回了" : "没同意", r.result && (TIER_TEXT[r.result] ?? r.result), r.reply && `回复「${r.reply}」`].filter(Boolean).join("，")}</p>
       {e && r.about && r.about !== where && <button className="req-entry" onClick={(ev) => open(e, ev.currentTarget)}>现在是 {where}</button>}
+      {r.status === "rejected" && <SureButton className="btn sm ghost undo" sure="确定撤回" onSure={() => reopen(r.id)}><RotateCcw size={14} />撤回</SureButton>}
       {!!r.logs?.length && me.phase >= 3 && <SureButton className="btn sm ghost undo" sure="确定撤回" onSure={() => takeBack(r.logs!, [r.id, ...all.filter((x) => x.id !== r.id && x.logs?.join() === r.logs!.join()).map((x) => x.id)])}><RotateCcw size={14} />撤回</SureButton>}
     </li>);
 }
@@ -87,7 +94,7 @@ function Card({ r, others, onDone, onBack }: { onBack: (id: string) => void; r: 
   const [pick, setPick] = useState(r.want?.length ? 0 : -1);
   const [more, setMore] = useState(false);
   const [own, setOwn] = useState<{ day: number; min: number } | null>(null);
-  const back = useRef<HTMLInputElement>(null), box = useRef<HTMLElement>(null), last = useRef(Date.now()), takeBack = useTakeBack(onBack);
+  const back = useRef<HTMLInputElement>(null), box = useRef<HTMLElement>(null), last = useRef(Date.now()), takeBack = useTakeBack(onBack), reopen = useReopen(onBack);
   // 刚换到这一条：按钮先灰一下，上一条的连点不会落到这里
   const [cold, setCold] = useState(true);
   useEffect(() => { const t = setTimeout(() => setCold(false), 280); return () => clearTimeout(t); }, []);
@@ -119,7 +126,7 @@ function Card({ r, others, onDone, onBack }: { onBack: (id: string) => void; r: 
       const { logs, closed } = await call<{ logs?: string[]; closed?: string[] }>("POST", "/requests/resolve", { id: r.id, status, reply, requestId: requestId(), allowWarn: warn, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
       const text = status === "rejected" ? "已回复，课表没动" : !direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : r.kind === "move" ? `已改到 ${at(next!.startsAt)}` : "已取消这节课";
       invalidate("/entries");
-      toast({ text: `${short(r.who)}：${text}`, action: logs?.length ? { label: "撤回", run: () => takeBack(logs, [r.id, ...(closed ?? []).filter((x) => x !== r.id)]) } : undefined });
+      toast({ text: `${short(r.who)}：${text}`, action: logs?.length ? { label: "撤回", run: () => takeBack(logs, [r.id, ...(closed ?? []).filter((x) => x !== r.id)]) } : status === "rejected" ? { label: "撤回", run: () => reopen(r.id) } : undefined });
       onDone(r, text, closed ?? []);
     } catch (x) { if (x instanceof ApiError && x.extra.confirm) setWarn(true); if (x instanceof ApiError && x.extra.stale) invalidate("/"); toast({ text: (x as Error).message, bad: true }); setBusy(false); }
   };

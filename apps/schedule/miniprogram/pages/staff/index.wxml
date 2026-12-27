@@ -53,7 +53,7 @@
   </scroll-view>
 
   <block wx:elif="{{tab === 'plans'}}">
-    <view class="tools wide" wx:if="{{plans}}"><button wx:if="{{rest}}" class="btn sm" hover-class="down" disabled="{{busy}}" bindtap="draftAll">给其余 {{rest}} 位起草</button><button wx:if="{{ready}}" class="btn sm primary" hover-class="down" disabled="{{busy || phase < 2}}" bindtap="publishAll">发布已确认的 {{ready}} 份</button></view>
+    <view class="tools wide" wx:if="{{plans}}"><button wx:if="{{rest}}" class="btn sm" hover-class="down" disabled="{{busy}}" bindtap="draftAll">起草 {{rest}} 位</button><button wx:if="{{sendN > 1}}" class="btn sm" hover-class="down" disabled="{{busy}}" bindtap="sendAll">发给 {{sendN}} 位</button><button wx:if="{{ready}}" class="btn sm primary" hover-class="down" disabled="{{busy || phase < 2}}" bindtap="publishAll">发布 {{ready}} 份</button></view>
     <view wx:if="{{plans && stuck}}" class="stuck"><view class="i s i-triangle-alert"></view>{{stuck}}撞课，这次先不发</view>
     <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" refresher-enabled refresher-triggered="{{pulling}}" bindrefresherrefresh="pull"><view class="list rise">
       <view wx:if="{{!plans}}" class="sk"></view>
@@ -63,9 +63,10 @@
   </block>
 
   <block wx:else>
-    <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{aiEnd}}" scroll-with-animation><view class="list talk" id="top">
+    <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{aiEnd}}" scroll-with-animation><view class="list talk">
       <block wx:if="{{!said}}"><view wx:for="{{tries}}" wx:key="*this" class="try rise" style="animation-delay: {{index * 45}}ms" hover-class="dim" data-t="{{item}}" bindtap="ask" aria-role="button">{{item}}</view></block>
-      <view wx:if="{{said}}" class="mine rise">{{said}}</view>
+      <view wx:for="{{talk}}" wx:key="index" class="was"><view class="mine">{{item.said}}</view><view wx:if="{{item.got}}" class="quiet">{{item.got}}</view></view>
+      <view wx:if="{{said}}" id="now" class="mine rise">{{said}}</view>
       <view wx:if="{{thinking}}" class="dots"><view></view><view></view><view></view></view>
       <view wx:if="{{aiErr}}" class="why">{{aiErr}}</view>
       <view wx:if="{{ans}}" class="ans rise">
@@ -77,6 +78,8 @@
         </view>
         <button wx:if="{{ans.left}}" class="btn primary full" hover-class="down" disabled="{{busy || (phase < 3 && !ans.into)}}" bindtap="doit">{{busy ? '正在写入' : ans.into ? '放进 ' + ans.into + ' 月草稿' : phase < 3 ? '现在只能看方案' : ans.ahead ? '排上，其中 ' + ans.ahead + ' 节放草稿' : ans.left > 1 ? '按选好的改这 ' + ans.left + ' 个' : '就这样排'}}</button>
         <button wx:if="{{ans.draft}}" class="btn primary full" hover-class="down" disabled="{{busy}}" bindtap="draftAi">{{busy ? '正在起草' : '开始起草'}}</button>
+        <button wx:if="{{ans.inPlan}}" class="btn sm" hover-class="down" bindtap="toDraft">去 {{ans.inPlan}} 月草稿</button>
+        <view wx:if="{{ans.next}}" class="after" data-t="{{ans.next}}" bindtap="ask" hover-class="down" aria-role="button"><view class="grow"><view class="quiet">还有一件没做</view><view class="b">{{ans.next}}</view></view><view class="i s i-chevron-right far"></view></view>
         <view wx:for="{{ans.rows}}" wx:key="a" class="fr"><view class="grow"><view class="b">{{item.a}}</view><view class="quiet">{{item.b}}</view></view><button wx:if="{{item.t}}" class="btn sm" hover-class="down" data-t="{{item.t}}" data-from="{{item.from}}" data-to="{{item.to}}" bindtap="book">排课</button></view>
       </view>
     </view></scroll-view>

@@ -27,7 +27,7 @@ export function Sync() {
   if (!data) return error ? <Failed text={error} retry={reload} /> : <Skeleton />;
   const { settings: s, consumers } = data;
   const left = consumers.filter((c) => !s.moved.includes(c.id)).length, stale = s.checked && now - s.checked.at > 864e5;
-  const run = async (key: string, fn: () => Promise<string | void>, back?: () => void) => { setBusy(key); try { const t = await fn(); if (t) toast({ text: t, action: back && { label: "撤回", run: back } }); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(""); invalidate("/sync"); invalidate("/logs"); };
+  const run = async (key: string, fn: () => Promise<string | void>, back?: () => void) => { setBusy(key); try { const t = await fn(); if (t) toast({ text: t, solo: true, action: back && { label: "撤回", run: back } }); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(""); invalidate("/sync"); invalidate("/logs"); };
   const month = addMonths(monthKey(now), Number(off)), label = (n: number) => `${Number(addMonths(monthKey(now), n).slice(5))} 月`;
   const check = () => run("check", async () => { const r = await call<{ rows: number; diffs: RowDiff[] }>("POST", "/sync/check", { month }); setDiffs(r.diffs); return r.diffs.length ? `${label(Number(off))}有 ${r.diffs.length} 处不一样` : `${label(Number(off))}核对过了，${r.rows} 行都一样`; });
   const change = (key: string, body: Partial<Settings>, was: Partial<Settings>, text: string) => run(key, async () => { await call("POST", "/settings", body); return text; }, () => void run(key, async () => { await call("POST", "/settings", was); return "已撤回"; }));

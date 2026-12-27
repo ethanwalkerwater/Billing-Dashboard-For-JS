@@ -12,6 +12,8 @@ export interface StaffCtx {
   open: (e: Entry, at?: HTMLElement) => void;
   edit: (e: Entry) => void;
   create: (seed: Partial<EntryInput> & { teachers?: string[]; students?: string[] }, like?: Entry) => void;
+  /** 已经改好了，给一个撤回 */
+  undoable: (done: string, ids: string[], requests: string[], undo?: () => Promise<void>) => void;
   apply: (input: { changes: import("@/domain/types").Change[]; via?: "ai" | "manual"; done: string; undo?: () => Promise<void> }) => Promise<boolean>;
 }
 export const Ctx = createContext<StaffCtx>(null as never);

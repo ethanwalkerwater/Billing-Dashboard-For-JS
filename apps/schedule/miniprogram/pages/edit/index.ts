@@ -1,13 +1,13 @@
 import { findConflicts } from "../../../src/domain/conflict";
 import type { Conflict } from "../../../src/domain/conflict";
-import { itemsOf } from "../../../src/domain/plan";
+import { itemsOf, planEntries } from "../../../src/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel, untilOf } from "../../../src/domain/repeat";
 import type { Every, Repeat } from "../../../src/domain/repeat";
 import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, switchKind, timeOf, uncovered } from "../../../src/domain/staff";
 import type { EntryForm } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, parseDate, span, toMinutes, weekday } from "../../../src/domain/time";
 import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "../../../src/domain/types";
-import type { Change, Entry, Family, Kind, Person } from "../../../src/domain/types";
+import type { Change, Entry, Family, Kind, Person, Plan } from "../../../src/domain/types";
 import { app, bar, call, held, monthDays, months, now, people, requestId, tap } from "../../lib";
 
 const FAMS = Object.keys(FAMILIES) as Family[];
@@ -35,12 +35,18 @@ Page({
   },
   dates(): number[] { const day = dayStart(this.f.startsAt); return this.entry ? [day] : keptDates(this.rep, day); },
   /** 查撞课要用前后的课：改了日期、加了重复就补读那几个月 */
-  async near() { const f = this.f as EntryForm, d = this.dates(); try { await months<Entry>(f.startsAt - 35 * DAY, Math.max(f.endsAt, d[d.length - 1] ?? 0) + (this.entry ? 62 : 1) * DAY, false); this.draw(); } catch (e: any) { this.say(e.message, true); } },
+  async near() { const f = this.f as EntryForm, d = this.dates(); try { await Promise.all([months<Entry>(f.startsAt - 35 * DAY, Math.max(f.endsAt, d[d.length - 1] ?? 0) + (this.entry ? 62 : 1) * DAY, false), this.softs(d)]); this.draw(); } catch (e: any) { this.say(e.message, true); } },
+  /** 以后月份没发布的草稿也算有课，不然会排重 */
+  async softs(dates: number[]) {
+    this.soft ??= {};
+    const month = monthKey(now()), need = this.entry ? [] : [...new Set(dates.map(monthKey))].filter((m) => m > month && !this.soft[m]).slice(0, 4);
+    await Promise.all(need.map(async (m) => { this.soft[m] = (await call<{ plans: Plan[] }>("GET", `/plans?month=${m}`)).plans.flatMap(planEntries).map((e) => ({ ...e, title: `${e.title}（草稿）` })); }));
+  },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
   set(p: Partial<EntryForm>) { this.f = { ...this.f, ...p }; this.setData({ sure: false }); this.draw(); },
 
   draw() {
-    const f = this.f as EntryForm, all = this.people as Person[], pool = held<Entry>(), name = (id: string) => all.find((p) => p.id === id)?.name ?? id, rule = RULES[f.kind], fam = familyOf(f.kind), t = now();
+    const f = this.f as EntryForm, all = this.people as Person[], pool = [...held<Entry>(), ...(Object.values(this.soft ?? {}).flat() as Entry[])], name = (id: string) => all.find((p) => p.id === id)?.name ?? id, rule = RULES[f.kind], fam = familyOf(f.kind), t = now();
     const full: EntryForm = priced(f, pool), day = dayStart(f.startsAt), a = minuteOfDay(f.startsAt), b = Math.round((f.endsAt - day) / MINUTE), whole = isAllDay(f), dates = this.dates() as number[], rep = this.rep as Repeat;
     const missing = missingIn(f) || (!dates.length ? "重复里一天都没选" : ""), base = missing ? [] : changesOf(full, this.was, all), later = this.entry ? followersOf(this.entry, pool) : [];
     this.later = later;
@@ -152,13 +158,14 @@ Page({
 
   // ---------- 保存 ----------
   async write(changes: Change[], done: string, items: ReturnType<typeof itemsOf> = []) {
+    const put: { id: string; rev: number }[] = [];
     this.setData({ busy: true });
     try {
       // 先写课表再放草稿；草稿没放成时再点一次，只补草稿
       const r = this.wrote ?? (changes.length ? await call<{ logs: string[]; closed?: string[] }>("POST", "/changes", { changes, via: "manual", requestId: requestId(), allowWarn: true }) : { logs: [] });
       this.wrote = r;
-      for (const m of new Set(items.map((x) => monthKey(x.startsAt)))) await call("POST", "/plans/add", { month: m, items: items.filter((x) => monthKey(x.startsAt) === m) });
-      tap("medium"); app().hand = { done: r.closed?.length ? `${done}，对应的申请也办结了` : done, logs: r.logs, undo: { requests: r.closed ?? [] } }; wx.navigateBack();
+      for (const m of new Set(items.map((x) => monthKey(x.startsAt)))) put.push(...(await call<{ plans: typeof put }>("POST", "/plans/add", { month: m, items: items.filter((x) => monthKey(x.startsAt) === m) })).plans.map((x) => ({ id: x.id, rev: x.rev })));
+      tap("medium"); app().hand = { done: r.closed?.length ? `${done}，对应的申请也办结了` : done, logs: r.logs, undo: { requests: r.closed ?? [] }, put }; wx.navigateBack();
     } catch (e: any) { this.say(e.message, true); if (e.stale) { await months<Entry>(this.f.startsAt - DAY, this.f.endsAt + DAY); this.draw(); } }
     this.setData({ busy: false });
   },

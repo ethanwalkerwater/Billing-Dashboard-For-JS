@@ -314,6 +314,8 @@ test("找人能打拼音首字母，也能打名字里的字、英文名", () =>
   for (const q of ["ssy", "SS", "时雨", "mia", ""]) assert.ok(matches("宋时雨 Mia", q), q);
   for (const q of ["sy", "ssx", "江"]) assert.ok(!matches("宋时雨 Mia", q), q);
   assert.ok(matches("Emma Zhou", "emma"));
+  for (const q of ["song", "songshiyu", "song shi", "shiyu"]) assert.ok(matches("宋时雨 Mia", q), q);
+  assert.ok(matches("曾一", "zeng")); assert.ok(matches("吕奕", "lv")); assert.ok(!matches("宋时雨", "lin"));
 });
 
 test("请假费用每种情况都说一句：早请假明说不收费", () => {
@@ -376,4 +378,17 @@ test("AI：两个「下周」都从今天算；往后挪、一共几节、只说
 test("草稿：自习没有老师也能存，课没有老师不行", () => {
   assert.equal(itemGap({ kind: "drill", title: "自习", teachers: [] }), "");
   assert.equal(itemGap({ kind: "one", title: "IG数学", teachers: [] }), "IG数学还没选老师");
+});
+
+test("读懂更多说法：几个日子、排到一月底、沈老师、哪一节、以后都", () => {
+  const now = at("2026-12-23", "10:00"), ps: Person[] = [{ id: "a", role: "student", name: "白予墨", active: true }, { id: "t1", role: "teacher", name: "沈知远", active: true }, { id: "t2", role: "teacher", name: "顾明澈", active: true }, { id: "t3", role: "teacher", name: "顾小北", active: true }];
+  const read = (s: string) => readCommand(s, ps, now, ["IG数学"]), on = (l: number[]) => l.map(dateKey);
+  assert.deepEqual(on(read("白予墨明天和周五都请假").days), ["2026-12-24", "2026-12-25"]);
+  assert.deepEqual(on(read("取消白予墨1月5号、7号的课").days), ["2027-01-05", "2027-01-07"]);
+  assert.equal(dateKey(read("给白予墨每周二、四晚上排IG数学，排到一月底").to! - 1), "2027-01-31");
+  assert.deepEqual(read("沈老师明天请假").teachers, ["t1"]); assert.deepEqual(read("顾老师明天请假").teachers, []);
+  assert.deepEqual(read("取消白予墨周五下午的课").only, [[720, 1080]]);
+  const r = read("1月5到9号沈知远请假"); assert.deepEqual([dateKey(r.from!), dateKey(r.to! - 1)], ["2027-01-05", "2027-01-09"]);
+  assert.ok(read("白予墨的课以后都改到周三").every);
+  assert.equal(read("约沈知远和白予墨妈妈开家长会").type, "meet"); assert.equal(read("给白予墨周五的课换个老师").type, "sub"); assert.equal(read("周五晚托加上白予墨").type, "join");
 });

@@ -65,9 +65,9 @@ export function createStore(rest: Rest): Store {
       return !!cur && (await rest(`sched_requests?id=${eq(id)}&status=eq.open`, { method: "PATCH", body: JSON.stringify({ status: patch.status, data: { ...cur, ...patch } }) })).length === 1;
     },
     async reopenRequest(id) {
-      const cur = (await rest<{ data: ChangeRequest }>(`sched_requests?select=data&id=${eq(id)}&status=eq.done`))[0]?.data;
+      const cur = (await rest<{ data: ChangeRequest }>(`sched_requests?select=data&id=${eq(id)}&status=in.(done,rejected)`))[0]?.data;
       if (!cur || (await rest(`sched_requests?select=id&entry_id=${eq(cur.entryId)}&person_id=${eq(cur.personId)}&status=eq.open`)).length) return false;
-      return (await rest(`sched_requests?id=${eq(id)}&status=eq.done`, { method: "PATCH", body: JSON.stringify({ status: "open", data: { ...cur, status: "open", reply: "", result: "", logs: [] } }) })).length === 1;
+      return (await rest(`sched_requests?id=${eq(id)}&status=in.(done,rejected)`, { method: "PATCH", body: JSON.stringify({ status: "open", data: { ...cur, status: "open", reply: "", result: "", logs: [] } }) })).length === 1;
     },
     people: () => kv<Person[]>("people", []), savePeople: (p) => put("people", p),
     accounts: async () => (await all<{ data: Account }>("sched_accounts?select=data&order=id.asc")).map((r) => r.data),

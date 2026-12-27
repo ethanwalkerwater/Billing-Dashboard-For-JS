@@ -22,3 +22,6 @@
 .ps { position: relative; padding-right: 56px; } .undo { position: absolute; right: 0; top: 10px; padding: 6px 4px; color: var(--brand); font-weight: 550; } .stuck { display: flex; align-items: center; gap: 6px; padding: 0 20px 8px; font-size: 14px; color: var(--act); } .heard { white-space: pre-line; line-height: 1.6; }
 .picks { grid-template-columns: 1fr 1fr 1fr; } .pk { padding: 7px 10px; } .pk .b { font-size: 14px; white-space: nowrap; } .ans > .btn.full { position: sticky; bottom: 0; box-shadow: 0 0 0 8px #fff; } .opt .quiet { white-space: pre-line; }
 .choose { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; } .choose .btn { margin: 0; }
+.was { display: grid; gap: 6px; } .was .mine { background: var(--fill); color: var(--ink); } .was .quiet { font-size: 13px; }
+.after { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: 16px; background: var(--tint); } .after .quiet { font-size: 13px; }
+.tools.wide { flex-wrap: wrap; }

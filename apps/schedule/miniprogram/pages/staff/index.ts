@@ -1,6 +1,6 @@
 import { conflictMap, findConflicts } from "../../../src/domain/conflict";
 import { freeTeachers } from "../../../src/domain/solver";
-import { conflictText, foldNights, isClass, alongWith, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
+import { conflictText, foldNights, isClass, itemGap, alongWith, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, monthKey, monthRange, span, toMinutes, weekday } from "../../../src/domain/time";
 import { itemsOf, skippedText, splitAhead } from "../../../src/domain/plan";
 import { CANCEL_TIERS, FAMILIES, TIER_TEXT, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
@@ -21,7 +21,7 @@ Page({
     tabs: [{ id: "board", t: "课表", icon: "i-calendar-days" }, { id: "todo", t: "待处理", icon: "i-inbox" }, { id: "plans", t: "下月排课", icon: "i-calendar-plus" }, { id: "ai", t: "AI 排课", icon: "i-sparkles" }], open: 0,
     weeks: [], view: "week", mi: THIS_MONTH, mdays: [], index: THIS_WEEK, sel: 0, isToday: true, who: null, free: null, idle: [], rows: null, listKey: "", layers: (Object.keys(FAMILIES) as Family[]).map((id) => ({ id, t: FAMILIES[id], on: true })),
     todo: null, past: null, me: "", month: 1, monthNames: [], tiers: CANCEL_TIERS.map((t) => TIER_TEXT[t]), when: [], plans: null, rest: 0, ready: 0,
-    tries: TRIES, text: "", said: "", thinking: false, aiErr: "", ans: null, kb: 0, aiEnd: "",
+    tries: TRIES, text: "", said: "", talk: [], sendN: 0, thinking: false, aiErr: "", ans: null, kb: 0, aiEnd: "",
   },
   onLoad() {
     if (!app().me) { wx.reLaunch({ url: "/pages/index/index" }); return; }
@@ -34,7 +34,7 @@ Page({
     if (!app().me) return;
     const a = app();
     if (a.hand?.person !== undefined) { this.setData({ who: a.hand.person }); a.hand = null; }
-    if (a.hand?.done) { const { done, logs, undo } = a.hand; a.hand = null; if (!logs?.length || this.data.tab !== "board") this.booked = null; this.done(done, logs, undo); } else this.booked = null;
+    if (a.hand?.done) { const { done, logs, undo, put } = a.hand; a.hand = null; if (!logs?.length || this.data.tab !== "board") this.booked = null; this.done(done, logs, undo, put?.length ? async () => { for (const x of put) await call("POST", "/plans/unadd", x); } : undefined); } else this.booked = null;
     void this.load();
   },
   monthAt(i: number) { return addMonths(monthKey(now()), i); },
@@ -44,7 +44,7 @@ Page({
   tab(e: any) { const tab = e.currentTarget.dataset.id; if (tab === this.data.tab) return; tap(); this.setData({ tab, kb: 0 }); this.title(); void this.load(); },
   say(text: string, bad = false, action?: string, run?: () => void) { this.selectComponent("#snack").show({ text, bad, action, run }); },
   /** 改完给一次反悔的机会，一次改几个就一起撤 */
-  done(text: string, ids: string[], more: Record<string, string | string[]> = {}, also?: () => Promise<unknown>) { this.say(text, false, ids?.length ? "撤回" : undefined, async () => { try { await call("POST", "/undo", { ids, ...more }); await also?.(); this.say(more.plan ? "已撤回，草稿还在" : more.requests?.length ? "已撤回，申请回到待处理" : "已撤回"); } catch (e: any) { this.say(e.message, true); } void this.load(); }); },
+  done(text: string, ids: string[], more: Record<string, string | string[]> = {}, also?: () => Promise<unknown>) { this.say(text, false, ids?.length || also ? "撤回" : undefined, async () => { try { if (ids?.length) await call("POST", "/undo", { ids, ...more }); await also?.(); this.say(more.plan ? "已撤回，草稿还在" : more.requests?.length ? "已撤回，申请回到待处理" : "已撤回"); } catch (e: any) { this.say(e.message, true); } void this.load(); }); },
   async read() { this.setData({ busy: true }); try { await call("POST", "/sync/pull", { month: monthKey(this.data.sel) }); await this.load(); } catch (e: any) { this.say(e.message, true); } this.setData({ busy: false }); },
   async pull() { this.setData({ pulling: true }); await this.load(); this.setData({ pulling: false }); },
 
@@ -54,7 +54,7 @@ Page({
       this.people = await people();
       this.names = new Map((this.people as Person[]).map((p) => [p.id, p.name]));
       if (tab === "board") { this.draw(); await months<Entry>(this.data.sel, this.data.view === "month" ? this.data.sel + DAY : this.data.sel + 7 * DAY); }
-      const reqs = call<{ requests: Asked[] }>("GET", "/requests").then((r) => { this.asks = r.requests.filter((x) => x.status === "open"); this.closed = r.requests.filter((x) => x.status !== "open"); this.setData({ open: this.asks.length, past: r.requests.filter((x) => x.status !== "open").sort((x, y) => (y.closedAt ?? y.createdAt) - (x.closedAt ?? x.createdAt)).slice(0, 60).map((x) => ({ id: x.id, back: this.data.phase >= 3 && !!x.logs?.length, who: x.who, act: this.act(x), slot: x.about || (x.entry ? `${slotText(x.entry)} ${x.entry.title}` : "这节课已经不在课表里"), cur: x.about && x.entry && x.about !== `${slotText(x.entry)} ${x.entry.title}` ? `${slotText(x.entry)} ${x.entry.title}` : "", end: [x.status === "done" ? "已同意" : x.status === "withdrawn" ? "对方撤回了" : "没同意", x.result && (TIER_TEXT[x.result] ?? x.result), x.reply && `回复「${x.reply}」`].filter(Boolean).join("，") })) }); });
+      const reqs = call<{ requests: Asked[] }>("GET", "/requests").then((r) => { this.asks = r.requests.filter((x) => x.status === "open"); this.closed = r.requests.filter((x) => x.status !== "open"); this.setData({ open: this.asks.length, past: r.requests.filter((x) => x.status !== "open").sort((x, y) => (y.closedAt ?? y.createdAt) - (x.closedAt ?? x.createdAt)).slice(0, 60).map((x) => ({ id: x.id, back: x.status === "rejected" || (this.data.phase >= 3 && !!x.logs?.length), who: x.who, act: this.act(x), slot: x.about || (x.entry ? `${slotText(x.entry)} ${x.entry.title}` : "这节课已经不在课表里"), cur: x.about && x.entry && x.about !== `${slotText(x.entry)} ${x.entry.title}` ? `${slotText(x.entry)} ${x.entry.title}` : "", end: [x.status === "done" ? "已同意" : x.status === "withdrawn" ? "对方撤回了" : "没同意", x.result && (TIER_TEXT[x.result] ?? x.result), x.reply && `回复「${x.reply}」`].filter(Boolean).join("，") })) }); });
       if (tab === "todo") { await Promise.all([reqs, months<Entry>(dayStart(t), dayStart(t) + 37 * DAY)]); this.drawTodo(); }
       else if (tab === "plans") await this.loadPlans();
       this.setData({ error: "" });
@@ -141,15 +141,19 @@ Page({
     try {
       const { logs, closed } = await call<{ logs: string[]; closed?: string[] }>("POST", "/requests/resolve", { id, status, reply: x.reply, requestId: requestId(), allowWarn: x.warned, ...(next ? { changes: [{ op: "update", id: e!.id, rev: e!.rev, entry: next }] } : {}) });
       tap("medium"); this.last = Date.now(); this.patch(id, { gone: true });
-      this.done(status === "rejected" ? "已回复，课表没动" : !x.direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", logs, { requests: closed ?? [id] });
+      if (status === "rejected") this.say("已回复，课表没动", false, "撤回", () => void this.reopen(id));
+      else this.done( !x.direct ? "已告诉对方" : way && way.kind !== "cancel" ? `已改好，${way.title}` : x.move ? `已改到${dayLabel(next!.startsAt)} ${clock(next!.startsAt)}` : "已取消这节课", logs, { requests: closed ?? [id] });
       setTimeout(() => void this.load(), 320);
     } catch (err: any) { if (err.confirm) this.patch(id, { warned: true, bad: err.conflicts?.[0] ? conflictText(err.conflicts[0], (y) => this.name(y)) : err.message }); else this.say(err.message, true); if (err.stale) void this.load(); }
     this.setData({ busy: false });
   },
 
+  /** 「不同意」点错了：课表没动过，把申请放回来 */
+  async reopen(id: string) { try { await call("POST", "/requests/reopen", { id }); this.say("已撤回，申请回到待处理"); } catch (x: any) { this.say(x.message, true); } void this.load(); },
   /** 批过的随时能撤回；一起办结的那几条一起回来 */
   undoPast(e: any) {
     const r = (this.closed as Asked[]).find((x) => x.id === e.currentTarget.dataset.id)!;
+    if (r.status === "rejected") { void this.reopen(r.id); return; }
     wx.showModal({ title: "撤回这次处理？", content: "课表回到处理之前，申请回到待处理", confirmText: "撤回", success: async (m: any) => { if (!m.confirm) return;
       try { await call("POST", "/undo", { ids: r.logs, requests: (this.closed as Asked[]).filter((x) => x.logs?.join() === r.logs!.join()).map((x) => x.id) }); this.say("已撤回，申请回到待处理"); } catch (x: any) { this.say(x.message, true); }
       void this.load(); } });
@@ -162,8 +166,20 @@ Page({
     const stop = (p: PlanRow) => Object.values(p.conflicts).flat().some((c) => c.level === "stop");
     this.planRows = list;
     this.without = (this.people as Person[]).filter((p) => p.role === "student" && p.active && !list.some((x) => x.studentId === p.id)).map((p) => p.id);
+    this.fresh = list.filter((p) => ["draft", "stale"].includes(planState(p)) && p.items.length && !stop(p) && !p.items.some(itemGap));
     this.okay = list.filter((p) => p.status === "confirmed" && !stop(p));
-    this.setData({ plans: list.map((p) => ({ id: p.id, name: this.name(p.studentId), n: p.items.length, status: planLabel(p), tone: LOOK[planState(p)][0], icon: LOOK[planState(p)][1], bad: p.status !== "published" && stop(p) })), stuck: list.filter((p) => p.status === "confirmed" && stop(p)).map((p) => this.name(p.studentId).split(" ")[0]).join("、"), rest: this.without.length, ready: this.okay.length });
+    this.setData({ plans: list.map((p) => ({ id: p.id, name: this.name(p.studentId), n: p.items.length, status: planLabel(p), tone: LOOK[planState(p)][0], icon: LOOK[planState(p)][1], bad: p.status !== "published" && stop(p) })), stuck: list.filter((p) => p.status === "confirmed" && stop(p)).map((p) => this.name(p.studentId).split(" ")[0]).join("、"), rest: this.without.length, ready: this.okay.length, sendN: this.fresh.length });
+  },
+  sendAll() {
+    const fine = this.fresh as PlanRow[], names = fine.map((p) => this.name(p.studentId).split(" ")[0]), month = this.monthAt(this.data.month), left = (this.planRows as PlanRow[]).filter((p) => ["draft", "stale"].includes(planState(p))).length - fine.length;
+    wx.showModal({ title: `发给 ${fine.length} 位家长？`, content: `${names.slice(0, 12).join("、")}${names.length > 12 ? `等 ${names.length} 位` : ""}${left ? `。另外 ${left} 份撞课或没填完，这次不发` : ""}`, confirmText: "发送", success: async (m: any) => { if (!m.confirm) return;
+      this.setData({ busy: true });
+      try {
+        const r = await call<{ sent: { id: string; rev: number }[]; left: number }>("POST", "/plans/send-all", { month, list: fine.map((p) => ({ id: p.id, rev: p.rev })) });
+        this.say(`已发给 ${r.sent.length} 位家长${r.left ? `，${r.left} 位没发成，请单独看` : ""}`, !r.sent.length, r.sent.length ? "收回" : undefined, () => void this.run(async () => { const b = await call<{ back: number; left: number }>("POST", "/plans/recall-all", { month, list: r.sent }); return `收回了 ${b.back} 份${b.left ? `，${b.left} 位家长已经回复了` : ""}`; }));
+      } catch (e: any) { this.say(e.message, true); }
+      this.setData({ busy: false }); await this.load();
+    } });
   },
   plan(e: any) { app().hand = { plan: (this.planRows as PlanRow[]).find((p) => p.id === e.currentTarget.dataset.id), others: this.planRows }; wx.navigateTo({ url: "/pages/plan/index" }); },
   async run(fn: () => Promise<string>) { this.setData({ busy: true }); try { this.say(await fn()); } catch (e: any) { this.say(e.message, true); } this.setData({ busy: false }); await this.load(); },
@@ -187,20 +203,24 @@ Page({
   async ask(e: any) {
     let text = String(e.currentTarget.dataset.t || e.detail?.value || this.data.text).trim();
     if (!text || this.data.thinking) return;
-    const before = this.data.said, choices = (this.proposal as Proposal | undefined)?.choices;
+    const old = this.data.ans, before = [...this.data.talk.map((x: any) => x.said), this.data.said].filter(Boolean).slice(-4), choices = (this.proposal as Proposal | undefined)?.choices;
     if (choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(text)) text = choices[0].say;
+    if (this.data.said) this.setData({ talk: [...this.data.talk, { said: this.data.said, got: old ? (old.groups.some((g: any) => g.done) ? "已改好" : String(old.heard || old.ask || "").split("\n")[0]) : "" }] });
     this.setData({ said: text, text: "", thinking: true, aiErr: "", ans: null, aiEnd: "" });
-    this.setData({ aiEnd: "top" });
+    this.setData({ aiEnd: "now" });
     try {
-      const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text, before });
+      const r = await call<{ proposal: Proposal; applied: boolean; logs?: string[]; closed?: string[] }>("POST", "/ai", { text, before });
       this.proposal = r.proposal; const p = r.proposal, name = (id: string) => this.name(id);
-      const groups = p.groups.map((g, i) => ({ i, title: g.title, pick: g.options.length ? 0 : -1, done: r.applied, options: g.options.map((o, k) => ({ k, title: o.title, detail: o.detail, warn: o.warnings[0] ? `${conflictText(o.warnings[0], name)}${o.warnings.length > 1 ? `，还有 ${o.warnings.length - 1} 处` : ""}` : "" })) }));
+      const groups = p.groups.map((g, i) => ({ i, title: g.title, pick: g.options.length && !g.hold ? 0 : -1, done: r.applied, options: g.options.map((o, k) => ({ k, title: o.title, detail: o.detail, warn: o.warnings[0] ? `${conflictText(o.warnings[0], name)}${o.warnings.length > 1 ? `，还有 ${o.warnings.length - 1} 处` : ""}` : "" })) }));
       const rows = p.who ? p.who.list.map((x) => ({ a: x.id, b: x.note || x.subjects.slice(0, 3).join("、"), t: x.id, from: p.who!.from, to: p.who!.to })) : p.free ? p.free.days.map((d) => ({ a: `${dayLabel(d.day)} ${WEEKDAYS[weekday(d.day)]}`, b: d.spans.length ? d.spans.map(([x, y]) => span(x, y)).join("，") : "排满了" })) : [];
-      this.setData({ ans: { heard: p.heard, ask: p.ask, choices: p.choices ?? [], draft: !!p.draft, into: p.plan ? Number(p.plan.month.slice(5)) : 0, groups, rows, left: r.applied ? 0 : groups.filter((g) => g.pick >= 0).length } }); this.ahead();
+      this.setData({ ans: { heard: p.heard, ask: p.ask, choices: p.choices ?? [], next: p.next ?? "", inPlan: p.inPlan ? Number(p.inPlan.month.slice(5)) : 0, draft: !!p.draft, into: p.plan ? Number(p.plan.month.slice(5)) : 0, groups, rows, left: r.applied ? 0 : groups.filter((g) => g.pick >= 0).length } }); this.ahead();
+      if (r.applied) this.done("已直接改好", r.logs ?? [], { requests: r.closed ?? [] });
     } catch (err: any) { this.setData({ aiErr: err.message, text }); }
     this.setData({ thinking: false });
   },
-  choose(e: any) { tap(); const { g, k } = e.currentTarget.dataset; this.setData({ [`ans.groups[${g}].pick`]: k }); this.ahead(); },
+  choose(e: any) { tap(); const { g, k } = e.currentTarget.dataset; this.setData({ [`ans.groups[${g}].pick`]: k }); this.setData({ "ans.left": this.data.ans.groups.filter((x: any) => !x.done && x.pick >= 0).length }); this.ahead(); },
+  /** 说的课还在草稿里：直接打开那位学生的草稿 */
+  async toDraft() { const { month, student } = this.proposal.inPlan; this.setData({ tab: "plans", plans: null, month: Math.max(0, [0, 1, 2, 3, 4, 5].findIndex((i) => this.monthAt(i) === month)) }); this.title(); await this.load(); const plan = (this.planRows as PlanRow[]).find((p) => p.studentId === student); if (plan) { app().hand = { plan, others: this.planRows }; wx.navigateTo({ url: "/pages/plan/index" }); } },
   /** 选中的方案里有几节会进以后月份的草稿 */
   ahead() { const p = this.proposal as Proposal, g = this.data.ans.groups; this.setData({ "ans.ahead": p.plan ? 0 : splitAhead(g.flatMap((x: any) => (x.pick >= 0 ? p.groups[x.i].options[x.pick].changes : [])), now()).later }); },
   async doit() {

@@ -464,3 +464,58 @@ test("AI：接着上一句说；只说「数学」先问哪一门；名字打错
   assert.deepEqual((await ask("给林知春明天排课")).choices, [{ label: "是，林知夏", say: "给林知夏明天排课" }]);
   assert.match((await ask("往后挪一天", "把林知夏12月29日的课改到12月31日")).heard, /林知夏.*往后挪 1 天/);
 });
+
+test("AI：说不要就什么都不做；只动说到的那节；两件事先做一件；取消永远等人点", async () => {
+  const { call, month } = await setup();
+  type P = { heard: string; ask?: string; next?: string; inPlan?: { month: string }; choices?: { say: string }[]; groups: { title: string; options: { title: string; changes: unknown[] }[] }[] };
+  const ask = async (text: string, before: string[] = []) => (await call("教务", "POST", "/ai", { text, before })).body as { proposal: P; applied: boolean; logs?: string[] };
+  for (const t of ["不要取消林知夏12月29日的课", "还是别取消了", "算了"]) { const { proposal: p } = await ask(t, ["取消林知夏12月29日的课"]); assert.equal(p.groups.length, 0, t); assert.match(p.ask!, /什么都不改/); }
+  assert.equal((await ask("取消林知夏12月29日上午的课")).proposal.groups.length, 0);
+  assert.equal((await ask("取消林知夏12月29日晚上的课")).proposal.groups.length, 1);
+  assert.equal((await ask("取消林知夏12月29日和12月30日的课")).proposal.groups.length, 2);
+  const two = (await ask("取消林知夏12月29日的课，给陈一诺12月31日排IG数学")).proposal;
+  assert.equal(two.groups.length, 1); assert.equal(two.next, "给陈一诺12月31日排IG数学");
+  assert.match((await ask("林知夏12月29日的课取消，改成12月31日上午十点")).proposal.groups[0].options[0].title, /12月31日.*10:00/);
+  // 开着「直接执行」：改时间就改，能撤回；取消还是只给方案
+  assert.equal((await call("教务", "POST", "/settings", { aiAuto: true })).status, 200);
+  const cancel = await ask("取消林知夏12月29日的课"); assert.ok(!cancel.applied);
+  const move = await ask("把林知夏12月29日的课改到12月31日晚上六点"); assert.ok(move.applied); assert.ok(move.logs!.length);
+  assert.ok((await month()).some((e) => e.startsAt === at("2026-12-31", "18:00")));
+  assert.equal((await call("教务", "POST", "/undo", { ids: move.logs, requests: [] })).status, 200);
+  assert.ok(!(await month()).some((e) => e.startsAt === at("2026-12-31", "18:00")));
+});
+
+test("AI：说的课还在下月草稿里，说清楚并指过去", async () => {
+  const { call } = await setup();
+  await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] });
+  const { proposal } = (await call("教务", "POST", "/ai", { text: "取消林知夏1月5日的课" })).body as { proposal: { ask: string; inPlan?: { month: string; student: string } } };
+  assert.match(proposal.ask, /1 月草稿里有 1 节/); assert.deepEqual(proposal.inPlan, { month: "2027-01", student: "s1" });
+});
+
+test("一次发给几位家长：撞课和版本对不上的留下；能一起收回；「不同意」也能撤回", async () => {
+  const { call, month } = await setup();
+  await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1", "s2"] });
+  type P = { id: string; rev: number; status: string };
+  const plans = async () => ((await call("教务", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans, all = await plans();
+  const r = (await call("教务", "POST", "/plans/send-all", { month: "2027-01", list: [{ id: all[0].id, rev: all[0].rev }, { id: "没有", rev: 1 }, ...all.slice(1).map((p) => ({ id: p.id, rev: p.rev + 5 }))] })).body as { sent: { id: string; rev: number }[]; left: number };
+  assert.deepEqual([r.sent.map((x) => x.id), r.left], [[all[0].id], all.length]);
+  assert.equal((await plans()).find((p) => p.id === all[0].id)!.status, "sent");
+  assert.equal((await call("家长", "POST", "/plans/send-all", { month: "2027-01", list: r.sent })).status, 403);
+  assert.deepEqual((await call("教务", "POST", "/plans/recall-all", { month: "2027-01", list: r.sent })).body, { back: 1, left: 0 });
+  assert.equal((await plans()).find((p) => p.id === all[0].id)!.status, "draft");
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!, list = async () => ((await call("教务", "GET", "/requests")).body as { requests: { id: string; status: string }[] }).requests;
+  await call("家长", "POST", "/requests", { entryId: e.id, kind: "leave", reason: "personal", note: "" });
+  const [q] = await list();
+  await call("教务", "POST", "/requests/resolve", { id: q.id, status: "rejected", reply: "快考试了", requestId: "res-00000009" });
+  assert.equal((await list())[0].status, "rejected");
+  assert.equal((await call("教务", "POST", "/requests/reopen", { id: q.id })).status, 200);
+  assert.equal((await list())[0].status, "open");
+  assert.equal((await call("教务", "POST", "/requests/reopen", { id: q.id })).status, 409);
+});
+
+test("一批邀请码：一人一个，已经邀请过的跳过，每个都能绑定", async () => {
+  const { call } = await setup();
+  assert.equal((await call("教务", "POST", "/invites", { role: "family", each: ["s1", "s2"] })).status, 400);
+  const r = (await call("教务", "POST", "/invites", { role: "teacher", each: ["陈老师", "Chris"] })).body as { made: { id: string; code: string }[] };
+  assert.deepEqual(r.made.map((x) => x.id), ["Chris"]); assert.ok(r.made[0].code.length >= 8);
+});

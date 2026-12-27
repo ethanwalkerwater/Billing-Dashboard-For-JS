@@ -209,7 +209,7 @@ export function Sheet({ title, onClose, children, footer, dirty, head, onSubmit 
     </dialog>, document.body);
 }
 
-interface ToastItem { id: number; text: string; action?: { label: string; run: () => void }; bad?: boolean; back?: boolean }
+interface ToastItem { /** 设置类的撤回只在提示条上，不进 ⌘Z */ solo?: boolean; id: number; text: string; action?: { label: string; run: () => void }; bad?: boolean; back?: boolean }
 const ToastCtx = createContext<(t: Omit<ToastItem, "id">) => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
 export function Toasts({ children }: { children: ReactNode }) {
@@ -222,7 +222,7 @@ export function Toasts({ children }: { children: ReactNode }) {
   const steps = useRef<{ run: () => void }[]>([]), after = useRef(false);
   const undo = useCallback((x = steps.current.at(-1)) => { if (!x) return; steps.current = steps.current.filter((y) => y !== x); after.current = true; x.run(); }, []);
   const push = useCallback((t: Omit<ToastItem, "id">) => {
-    const id = ++n.current, back = !!t.action && /^(撤回|收回)/.test(t.action.label);
+    const id = ++n.current, back = !!t.action && !t.solo && /^(撤回|收回)/.test(t.action.label);
     let item: ToastItem = { ...t, id };
     if (back) { const step = { run: t.action!.run }; steps.current = [...steps.current, step].slice(-20); item = { ...item, back, action: { label: t.action!.label, run: () => undo(step) } }; }
     else if (after.current && !t.bad && steps.current.length) item = { ...item, back: true, action: { label: "再撤一步", run: () => undo() } };

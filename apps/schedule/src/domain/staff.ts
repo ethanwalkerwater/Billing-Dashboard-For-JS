@@ -251,7 +251,7 @@ export function moveSlots(e: Entry, all: Entry[], now: number, note: string, pic
   const later = /晚一?点|晚些|往后/.test(note), earlier = /早一?点|早些|往前/.test(note);
   const end = Math.round((e.endsAt - dayStart(e.startsAt)) / 60000), begin = Math.round((e.startsAt - dayStart(e.startsAt)) / 60000);
   const same = later || earlier ? propose(ask(dayStart(e.startsAt), dayStart(e.startsAt) + DAY, [], later ? [begin + 30, 1290] : [540, end - 30]), rest, now) : [];
-  const wanted = want.weekdays.length || want.window ? search(want.weekdays, want.window ?? [540, 1290]) : [];
+  const side: [number, number] | null = later ? [begin, 1290] : earlier ? [540, end] : null, wanted = want.weekdays.length || want.window ? search(want.weekdays, want.window ?? side ?? [540, 1290]) : side ? search([], side) : [];
   const found = [...same, ...(wanted.length ? wanted : search([], [540, 1290])).map((o) => ({ ...o, slots: o.slots.filter((x) => dayStart(x.startsAt) !== dayStart(e.startsAt) || !(later ? x.startsAt < e.startsAt : earlier && x.startsAt > e.startsAt)) }))];
   // 对方自己挑过的先列，中间被人占了的不列
   const own = picked.filter((t) => t > now && !findConflicts({ ...e, startsAt: t, endsAt: t + e.endsAt - e.startsAt }, rest).some((c) => c.level === "stop")).map((startsAt) => ({ startsAt, endsAt: startsAt + e.endsAt - e.startsAt }));

@@ -28,7 +28,7 @@ const keyOf = (p: PlanRow) => `${p.id}-${p.rev}`;
 addEventListener("beforeunload", (e) => { if (unsaved.size) e.preventDefault(); });
 
 /** 下个月的课单独放着：起草、发给家长、改、确认之后才进正式课表 */
-export function Plans({ month, setMonth }: { month: string; setMonth: (m: string) => void }) {
+export function Plans({ month, setMonth, who }: { /** 从 AI 过来：直接打开这位学生 */ who?: string; month: string; setMonth: (m: string) => void }) {
   const { people, name, now, me } = useStaff();
   const toast = useToast();
   const { data, error, reload } = useGet<{ plans: PlanRow[] }>(`/plans?month=${month}`);
@@ -54,7 +54,8 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
   // 看的那一种都办完了，回到全部
   useEffect(() => { if (only && data && !plans.some((p) => fits(only, p))) setOnly(null); }); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = plans.find((p) => p.id === open);
-  useEffect(() => { if (!cur && plans.length && !narrow()) setOpen(plans[0].id); }, [cur, plans]);
+  const led = useRef("");
+  useEffect(() => { const his = who && led.current !== who ? plans.find((p) => p.studentId === who) : undefined; if (his) { led.current = who!; setOpen(his.id); } else if (!cur && plans.length && !narrow()) setOpen(plans[0].id); }, [cur, plans, who]);
   const [turn, redraw] = useState(0), [fresh, renew] = useState(0);
   void turn;
   // 试过起草、没有固定规律的，不再算进「其余几位」
@@ -73,12 +74,20 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
   const draftAll = () => run("draft", async () => { const r = await call<{ made: number; plans: { id: string; rev: number }[]; skipped: string[]; settled: string[] }>("POST", "/plans/draft", { month, students: without.map((k) => k.id) }); setNone(new Set([...none, ...r.skipped])); return r.made ? { text: [`起草了 ${r.made} 份`, skippedText(r, m)].filter(Boolean).join("，"), action: { label: "撤回", run: () => void run("undo", async () => { let kept = 0; for (const p of r.plans) await call("POST", "/plans/drop", p).catch(() => { kept++; }); return kept ? `已撤回，改过的 ${kept} 份留着` : "已撤回"; }) } } : `没有要起草的：${skippedText(r, m)}`; });
   const ready = plans.filter((p) => p.status === "confirmed" && !Object.values(p.conflicts).flat().some((c) => c.level === "stop"));
   const stuck = plans.filter((p) => p.status === "confirmed" && !ready.includes(p));
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState<"" | "publish" | "send">("");
+  // 没发过的一起发：撞课的、没填完的、改了没保存的留下来单独看
+  const why = (p: PlanRow) => (Object.values(p.conflicts).flat().some((c) => c.level === "stop") ? "撞课，这次不发" : unsaved.has(keyOf(p)) ? "改了没保存，这次不发" : p.items.some((x) => itemGap(x)) ? "没填完，这次不发" : !p.items.length ? "一节都没有，这次不发" : "");
+  const toSend = plans.filter((p) => ["draft", "stale"].includes(planState(p))), sendable = toSend.filter((p) => !why(p));
+  const sendAll = () => run("send", async () => {
+    const r = await call<{ sent: { id: string; rev: number }[]; left: number }>("POST", "/plans/send-all", { month, list: sendable.map((p) => ({ id: p.id, rev: p.rev })) });
+    setAsking("");
+    return { text: `已发给 ${r.sent.length} 位家长${r.left ? `，${r.left} 位没发成，请单独看` : ""}`, bad: !r.sent.length, ...(r.sent.length ? { action: { label: "收回", run: () => void run("recall", async () => { const b = await call<{ back: number; left: number }>("POST", "/plans/recall-all", { month, list: r.sent }); return `收回了 ${b.back} 份${b.left ? `，${b.left} 位家长已经回复了` : ""}`; }) } } : {}) };
+  });
   const publishAll = () => run("publish", async () => {
     const done: Published[] = [], left: string[] = [];
     // 一份一份发：前一份占了的时间，后一份才查得到
     for (const p of ready) try { done.push({ plan: p.id, ids: (await call<{ logs: string[] }>("POST", "/plans/publish", { id: p.id, rev: p.rev, requestId: `pub-${p.id}-${p.rev}` })).logs }); } catch { left.push(name(p.studentId)); }
-    invalidate("/entries"); setAsking(false);
+    invalidate("/entries"); setAsking("");
     if (!done.length) return { text: `${left.length} 份都没发布，课表没动`, bad: true, action: { label: "再试一次", run: () => void publishAll() } };
     return { text: left.length ? `${done.length} 份进了课表，${left.join("、")}没发布成，请单独看` : `${done.length} 份进了课表`, bad: left.length > 0, ...takeBack(done) };
   });
@@ -89,9 +98,11 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
         <Select className="btn sm" label="月份" value={month} onChange={(v) => { setMonth(v); setOpen(null); }} options={[...new Set([...[0, 1, 2, 3, 4, 5].map((i) => addMonths(monthKey(now), i)), month])].map((k) => ({ id: k, label: `${Number(k.slice(5))} 月` }))} />
         <div className="grow" />
         {without.length > 0 && data && <button className="btn sm" disabled={!!busy} onClick={draftAll}>{busy === "draft" ? "正在起草" : `给其余 ${without.length} 位起草`}</button>}
-        {ready.length > 0 && <button className="btn sm tinted" disabled={!!busy || me.phase < 2} onClick={() => setAsking(true)}>{`发布已确认的 ${ready.length} 份`}</button>}
+        {sendable.length > 1 && <button className="btn sm tinted" disabled={!!busy} onClick={() => setAsking("send")}>发给 {sendable.length} 位家长</button>}
+        {ready.length > 0 && <button className="btn sm tinted" disabled={!!busy || me.phase < 2} onClick={() => setAsking("publish")}>{`发布已确认的 ${ready.length} 份`}</button>}
       </Bar>
-      {asking && <Sheet title={`发布 ${ready.length} 份到课表`} onClose={() => setAsking(false)} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !ready.length} onClick={publishAll}>{busy === "publish" ? "正在写入" : `发布 ${ready.reduce((n, p) => n + p.items.length, 0)} 节课`}</button></>}><ul className="to-publish">{ready.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}{stuck.map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>撞课，这次不发</span></li>)}</ul></Sheet>}
+      {asking === "send" && <Sheet title={`发给 ${sendable.length} 位家长`} onClose={() => setAsking("")} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !sendable.length} onClick={sendAll}><Send size={15} />{busy === "send" ? "正在发" : `发给这 ${sendable.length} 位`}</button></>}><ul className="to-publish">{toSend.filter(why).map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>{why(p)}</span></li>)}{sendable.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}</ul></Sheet>}
+      {asking === "publish" && <Sheet title={`发布 ${ready.length} 份到课表`} onClose={() => setAsking("")} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !ready.length} onClick={publishAll}>{busy === "publish" ? "正在写入" : `发布 ${ready.reduce((n, p) => n + p.items.length, 0)} 节课`}</button></>}><ul className="to-publish">{ready.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}{stuck.map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>撞课，这次不发</span></li>)}</ul></Sheet>}
       {!data ? error ? <Failed text={error} retry={reload} /> : <Skeleton /> : !plans.length ? <div className="empty"><p>{m} 月还没有排课草稿</p><button className="btn primary" disabled={!!busy} onClick={draftAll}>按最近四周的规律起草</button></div> : (
         <><div className="tally" role="group" aria-label="进度">{tally.map((s) => { const I = s.id === "clash" ? TriangleAlert : ICON[s.has[0]]; return <button key={s.id} className={`p-${s.id}`} style={{ flexGrow: s.n }} aria-pressed={only === s.id} onClick={() => { const on = only === s.id ? null : s.id; setOnly(on); if (on && !narrow()) setOpen(plans.find((p) => fits(s.id, p))!.id); }}><I size={14} strokeWidth={2.4} /><b>{s.n}</b>{s.label}</button>; })}</div><div className={`split${cur ? " has-cur" : ""}`}>
           <div className="plan-side">{plans.length > 12 && <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="找学生" aria-label="找学生" /></label>}<ul className="plan-list">{listed.map((p) => { const bad = Object.values(p.conflicts).flat().filter((c) => c.level === "stop").length; return (

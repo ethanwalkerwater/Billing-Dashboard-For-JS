@@ -91,7 +91,7 @@ Page({
     const t = now(), last = (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status !== "withdrawn" && (!l.child || r.personId === l.child)), open = last?.status === "open";
     this.lesson = l; this.request = last;
     this.setData({
-      kind: "", reason: "personal", note: "", busy: false, slots: [], want: 0, fee: this.data.child ? feeHint(l, t, "personal") : "",
+      kind: "", reason: "personal", note: "", busy: false, slots: [], want: 0, fee: this.data.child ? feeHint(l, t, "personal") : "", noFee: !!this.data.child && /不收/.test(feeHint(l, t, "personal")),
       cur: { title: l.title, kind: l.kind, label: KINDS[l.kind as Kind].label, when: `${dayLabel(l.startsAt)} ${WEEKDAYS[weekday(l.startsAt)]} ${span(l.startsAt, l.endsAt)}`, local: localTime(l), teachers: l.teachers.join("、"), students: l.students?.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、"), place: where(l), info: l.info,
         meeting: familyOf(l.kind as Kind) === "meeting", future: !l.cancelled && l.startsAt > t, can: !l.cancelled && l.endsAt > t && !open && !["team", "duo"].includes(l.kind),
         canBack: open, asked: !last ? "" : open ? (last.kind === "move" ? "换时间的申请，教务正在看" : "请假申请，教务正在处理") : `${last.status === "done" ? "教务已处理" : last.kind === "move" ? "没能改" : "请假没同意"}${last.reply ? `：${last.reply}` : ""}` },
@@ -105,7 +105,7 @@ Page({
     try { const { slots } = await call<{ slots: number[] }>("GET", `/slots?entryId=${l.id}&month=${monthKey(l.startsAt)}`); if (this.lesson === l) this.setData({ slots: slots.map((s) => ({ s, t: `${WEEKDAYS[weekday(s)]} ${clock(s)}`, d: dayLabel(s), on: false })) }); } catch { /* 查不到就照旧自己写 */ }
   },
   want(e: any) { tap(); const slots = this.data.slots.map((x: any) => (x.s === e.currentTarget.dataset.s ? { ...x, on: !x.on } : x)); this.setData({ slots, want: slots.filter((x: any) => x.on).length }); },
-  reason(e: any) { const reason = e.currentTarget.dataset.r; this.setData({ reason, fee: this.data.child ? feeHint(this.lesson, now(), reason) : "" }); },
+  reason(e: any) { const reason = e.currentTarget.dataset.r; const fee = this.data.child ? feeHint(this.lesson, now(), reason) : ""; this.setData({ reason, fee, noFee: /不收/.test(fee) }); },
   note(e: any) { this.setData({ note: e.detail.value }); },
   async send() {
     const l = this.lesson as Lesson, { kind, reason, note } = this.data;

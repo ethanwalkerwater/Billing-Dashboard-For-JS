@@ -31,6 +31,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
   const go = (p: Page) => { location.hash = p; };
   const [state, setState] = useState<BoardState>({ view: innerWidth < 900 ? "day" : "week", day: dayStart(me.now), who: [], hide: [], drafts: false });
   const [ai, setAi] = useState(false);
+  const [planWho, setPlanWho] = useState("");
   const [planMonth, setPlanMonth] = useState(addMonths(monthKey(me.now), 1));
   const [ghosts, setGhosts] = useState<Entry[]>([]);
   const [fresh, setFresh] = useState<ReadonlySet<string>>(new Set());
@@ -45,8 +46,9 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
   const ctx = useMemo((): StaffCtx => {
     const list = people.data?.people ?? [], byId = new Map(list.map((p) => [p.id, p.name]));
     const send = async (changes: Parameters<StaffCtx["apply"]>[0]["changes"], via: string, id: string, allowWarn: boolean) => call<{ entries?: Entry[]; logs?: string[]; closed?: string[] }>("POST", "/changes", { changes, via, requestId: id, allowWarn });
+    const undoable: StaffCtx["undoable"] = (done, ids, requests, undo) => toast({ text: requests.length ? `${done}，对应的申请也办结了` : done, action: ids.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids, requests }).then(() => undo?.()).then(() => { invalidate("/entries"); invalidate("/logs"); invalidate("/requests"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
     return {
-      me, people: list, now: me.now, name: (id) => byId.get(id) ?? id,
+      undoable, me, people: list, now: me.now, name: (id) => byId.get(id) ?? id,
       open: (e, at) => { if ((e as Block).layer !== "ghost") setPeek({ e, at: at ?? (document.activeElement as HTMLElement) }); },
       edit: (e) => { setPeek(null); if (me.phase >= 3) setEdit({ entry: e }); },
       create: (seed, like) => { setPeek(null); if (me.phase >= 3) setEdit({ seed, like }); else toast({ text: "现在以飞书为准，新日程请先在飞书里加" }); },
@@ -59,7 +61,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
           invalidate("/entries"); invalidate("/logs");
           const ids = r.logs ?? [], requests = r.closed ?? [];
           if (requests.length) invalidate("/requests");
-          toast({ text: requests.length ? `${done}，对应的申请也办结了` : done, action: ids.length ? { label: "撤回", run: () => void call("POST", "/undo", { ids, requests }).then(() => undo?.()).then(() => { invalidate("/entries"); invalidate("/logs"); invalidate("/requests"); toast({ text: "已撤回" }); }, (e: Error) => toast({ text: e.message, bad: true })) } : undefined });
+          undoable(done, ids, requests, undo);
           return true;
         } catch (e) {
           if (e instanceof ApiError && e.extra.stale) invalidate("/entries");
@@ -88,10 +90,10 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
         </nav>
         <main aria-label={label}>
           <div className="page" key={page}>
-            {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} ai={!ai && <button className="btn sm quietly ai-btn" title="⌘K" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
+            {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} ai={!ai && <button className="btn sm quietly ai-btn" title="⌘K" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
           </div>
         </main>
-        {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onDrafts={() => patch({ drafts: true })} onClose={() => setAi(false)} goPlans={(m) => { setAi(false); setPlanMonth(m); go("plans"); }} />}
+        {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onDrafts={() => patch({ drafts: true })} onClose={() => setAi(false)} goPlans={(m, who) => { setAi(false); setPlanMonth(m); setPlanWho(who ?? ""); go("plans"); }} />}
         {peek && <Peek key={peek.e.id + peek.e.rev} {...peek} onClose={() => setPeek(null)} />}
         {edit && <Editor {...edit} onClose={() => setEdit(null)} />}
       </div>
