@@ -193,9 +193,12 @@ test("老师来不了：有代课、挪时间、取消；申请办没办好看�
   const [e] = assemble([row({ on: "2026-12-29", from: "15:00", to: "17:00" })]), [c] = assemble([row({ on: "2026-12-28", from: "09:00", to: "11:00", teachers: ["Chris"], students: ["s2"] })]);
   const ways = leaveWays(e, "陈老师", [e, c], at("2026-12-26", "10:00"), at("2026-12-30", "00:00"), people);
   assert.deepEqual(ways.map((w) => w.kind), ["sub", "move", "cancel"]);
-  const as = (w: (typeof ways)[number]) => settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, { ...e, ...w.entry, id: e.id, rev: 2 });
+  const as = (w: (typeof ways)[number]) => settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, { ...e, ...w.entry, id: e.id, rev: 2 }, true);
   assert.equal(as(ways[0]), "Chris代课"); assert.match(as(ways[1])!, /改到/); assert.equal(as(ways[2]), "提前取消-0%");
   assert.equal(settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, e), null);
+  const later = { ...e, startsAt: e.startsAt + HOUR, endsAt: e.endsAt + HOUR };
+  assert.equal(settledBy({ kind: "leave", role: "student", personId: "s1" }, e, later, true), null, "学生请假，课只是挪了时间，不算办好");
+  assert.equal(settledBy({ kind: "leave", role: "teacher", personId: "陈老师" }, e, later), null);
   assert.equal(settledBy({ kind: "leave", role: "student", personId: "s1" }, e, undefined), "已从课表删掉");
 });
 

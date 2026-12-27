@@ -54,13 +54,14 @@ export function leaveWays(e: Entry, teacher: string, all: Entry[], now: number, 
   return [...coverFor(e, all, now, until, teacher).map((f): Way => ({ kind: f.kind, title: f.kind === "sub" ? `${f.label}代课` : `挪到${dayLabel(f.entry.startsAt)} ${WEEKDAYS[weekday(f.entry.startsAt)]} ${clock(f.entry.startsAt)}`, detail: f.kind === "sub" ? "时间不变" : "老师不变", entry: withCalendar(f.entry, people) })),
     { kind: "cancel", title: "取消这节", detail: "不收费", entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "提前取消-0%" })) } }];
 }
-/** 课表这样一改，这条申请算不算办好了；办好了就说改成了什么，没办好是 null */
-export function settledBy(r: Pick<ChangeRequest, "kind" | "role" | "personId">, was: Entry, is: Entry | undefined): string | null {
+/** 课表这样一改，这条申请算不算办好了；办好了就说改成了什么，没办好是 null。
+    请假的课只是挪了时间不算办好，学生还是来不了；moved = 这次就是在给请假的老师挪课 */
+export function settledBy(r: Pick<ChangeRequest, "kind" | "role" | "personId">, was: Entry, is: Entry | undefined, moved = false): string | null {
   if (!is) return "已从课表删掉";
-  if (is.startsAt !== was.startsAt) return `${slotText(was)} 改到 ${slotText(is)}`;
-  if (r.kind === "move") return null;
+  const later = is.startsAt !== was.startsAt ? `${slotText(was)} 改到 ${slotText(is)}` : null;
+  if (r.kind === "move") return later;
   if (r.role === "teacher") {
-    if (teachersOf(is).includes(r.personId)) return isCancelled(is) ? is.seats[0].cancel : null;
+    if (teachersOf(is).includes(r.personId)) return isCancelled(is) ? is.seats[0].cancel : moved ? later : null;
     const subs = teachersOf(is).filter((t) => !teachersOf(was).includes(t));
     return subs.length ? `${subs.join("、")}代课` : "不参加";
   }

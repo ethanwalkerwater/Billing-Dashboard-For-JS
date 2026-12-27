@@ -207,7 +207,7 @@ export function createApi(deps: Deps) {
       const [was] = await store.byIds([request.entryId]);
       const done = await apply(deps, me.account.name, readChanges(body.changes), { requestId: str(body.requestId, 64), via: "manual", allowWarn: body.allowWarn === true });
       logs = done.logs;
-      result = (was && settledBy(request, was, done.entries.find((e) => e.id === was.id))) ?? "";
+      result = (was && settledBy(request, was, done.entries.find((e) => e.id === was.id), true)) ?? "";
     }
     if (!(await store.closeRequest(id, { status, reply: str(body.reply, 500), result }))) fail(409, "这条申请刚被别人处理了", { stale: true });
     await drop("requests");
@@ -215,13 +215,15 @@ export function createApi(deps: Deps) {
   }
 
   /** 课表直接改好了（AI 或手动），对应的申请跟着办结，免得回头又处理一遍 */
-  async function settle(changes: Change[], write: () => ReturnType<typeof apply>) {
+  async function settle(changes: Change[], ai: boolean, write: () => ReturnType<typeof apply>) {
     const ids = new Set(changes.flatMap((c) => (c.op === "create" ? [] : [c.id])));
     const open = (await requestsNow()).filter((r) => r.status === "open" && ids.has(r.entryId));
     const was = open.length ? await store.byIds([...new Set(open.map((r) => r.entryId))]) : [];
     const done = await write(), closed: string[] = [];
     for (const r of open) {
-      const old = was.find((e) => e.id === r.entryId), result = old ? settledBy(r, old, done.entries.find((e) => e.id === r.entryId)) : null;
+      const old = was.find((e) => e.id === r.entryId), is = done.entries.find((e) => e.id === r.entryId);
+      // AI 给请假老师挪课总是挪到别的天；同一天里动一下不算
+      const result = old ? settledBy(r, old, is, ai && !!is && dayStart(is.startsAt) !== dayStart(old.startsAt)) : null;
       if (result !== null && (await store.closeRequest(r.id, { status: "done", reply: "", result }).catch(() => false))) closed.push(r.id);
     }
     if (closed.length) await drop("requests");
@@ -312,7 +314,7 @@ export function createApi(deps: Deps) {
     if (path === "/changes" && method === "POST") {
       need(me, 3, "直接改课表");
       const changes = readChanges(body.changes);
-      return ok(await settle(changes, () => apply(deps, me.account.name, changes, { requestId: str(body.requestId, 64), via: body.via === "ai" ? "ai" : "manual", allowWarn: body.allowWarn === true })));
+      return ok(await settle(changes, body.via === "ai", () => apply(deps, me.account.name, changes, { requestId: str(body.requestId, 64), via: body.via === "ai" ? "ai" : "manual", allowWarn: body.allowWarn === true })));
     }
     if (path === "/undo" && method === "POST") {
       need(me, 3, "直接改课表");

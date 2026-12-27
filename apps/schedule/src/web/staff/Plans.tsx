@@ -94,6 +94,9 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
   const [note, write] = useState(notes.get(plan.id) ?? (plan.status === "changes" ? "" : plan.note));
   const setNote = (v: string) => { notes.set(plan.id, v); write(v); };
   const [edit, setEdit] = useState<string | null>(null);
+  // 手机面板点 × 就回到打开之前；新加的一节也一起去掉
+  const before = useRef<{ base: PlanItem[]; seen: string }>({ base: [], seen: "" });
+  const show = (id: string, next = items) => { before.current = { base: items, seen: JSON.stringify(next) }; if (next !== items) setItems(next); setEdit(id); };
   const [warn, setWarn] = useState(false);
   const dirty = JSON.stringify(items) !== JSON.stringify(plan.items);
   const [from, to] = monthRange(plan.month);
@@ -111,7 +114,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
   const shut = () => { const id = edit; setEdit(null); requestAnimationFrame(() => cal.current?.querySelector<HTMLElement>(`[data-item="${id}"]`)?.focus({ preventScroll: true })); };
   const staff = people.filter((p) => p.role === "teacher");
   const patch = (id: string, p: Partial<PlanItem>) => setItems(items.map((i) => (i.id === id ? { ...i, ...p } : i)).sort((a, b) => a.startsAt - b.startsAt));
-  const add = () => { const base = items[items.length - 1]; const id = requestId(); const s = Math.max(base ? base.startsAt + 7 * DAY : from + 5 * DAY + 10 * 3600e3, now); const startsAt = s < to ? s : from + 5 * DAY + 10 * 3600e3; setItems([...items, { ...(base ?? { kind: "one", title: "", place: PLACES[0], teachers: [], types: [], method: "1v1", price: "" }), id, startsAt, endsAt: startsAt + (base ? base.endsAt - base.startsAt : 2 * 3600e3), reply: null, entryId: null }].sort((a, b) => a.startsAt - b.startsAt)); setEdit(id); };
+  const add = () => { const base = items[items.length - 1]; const id = requestId(); const s = Math.max(base ? base.startsAt + 7 * DAY : from + 5 * DAY + 10 * 3600e3, now); const startsAt = s < to ? s : from + 5 * DAY + 10 * 3600e3; show(id, [...items, { ...(base ?? { kind: "one", title: "", place: PLACES[0], teachers: [], types: [], method: "1v1", price: "" }), id, startsAt, endsAt: startsAt + (base ? base.endsAt - base.startsAt : 2 * 3600e3), reply: null, entryId: null }].sort((a, b) => a.startsAt - b.startsAt)); };
   const body = { id: plan.id, rev: plan.rev }, unfinished = items.some((x) => !x.title || !x.teachers.length);
   const save = () => run("save", async () => { await call("PUT", "/plans", { ...body, items, note }); unsaved.delete(keyOf(plan)); return "已保存"; });
   // 改过就先存再发，一步做完，不留「改了没发」
@@ -144,7 +147,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
       {stop && !locked && <p className="why">有课撞上了，改好才能发给家长</p>}
       {!locked && (plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}
       <div ref={cal}>{narrow() ? <div className="dl">{items.map((x) => { const cs = conflicts[x.id] ?? [], no = x.reply && !x.reply.ok; return (
-        <button key={x.id} data-item={x.id} disabled={locked} onClick={() => setEdit(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
+        <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
         {weeks.map((w) => <div className="plan-week" key={w}>{WEEKDAYS.map((_, i) => { const d = w + i * DAY, out = d < from || d >= to; return (
           <div key={d} className={`plan-day${out ? " out" : ""}`}><b>{Number(dateKey(d).slice(8))}</b>{!out && items.filter((x) => dateKey(x.startsAt) === dateKey(d)).map((x) => { const cs = conflicts[x.id] ?? []; const no = x.reply && !x.reply.ok; return (
             <button key={x.id} data-item={x.id} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => setEdit(edit === x.id ? null : x.id)}><span><Glyph kind={x.kind} /><time>{clock(x.startsAt)}</time></span><b>{x.title || "选科目"}</b>{no && <em>{x.reply!.note || "想换时间"}</em>}</button>); })}</div>); })}</div>)}
@@ -159,7 +162,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
           {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}
           <span className="sr">{KINDS[x.kind].label} {dayLabel(x.startsAt)} {WEEKDAYS[weekday(x.startsAt)]} {span(x.startsAt, x.endsAt)}</span></>;
         const cut = <button className="btn sm ghost" onClick={() => { setItems(items.filter((i) => i.id !== x.id)); shut(); }}><Trash2 size={15} />去掉这节</button>;
-        return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} onClose={shut} footer={<>{cut}<div className="grow" /><button className="btn primary" onClick={shut}>好了</button></>}><div className="slot-form">{fields}</div></Sheet>
+        return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} dirty={JSON.stringify(items) !== before.current.seen} onClose={() => { setItems(before.current.base); shut(); }} footer={<>{cut}<div className="grow" /><button className="btn primary" onClick={shut}>好了</button></>}><div className="slot-form">{fields}</div></Sheet>
           : <div className="slot-edit" key={x.id} role="group" aria-label="改这一节" onKeyDown={(e) => { if (e.key === "Escape") shut(); }}>{fields}{cut}</div>; })}
     </div>
   );
