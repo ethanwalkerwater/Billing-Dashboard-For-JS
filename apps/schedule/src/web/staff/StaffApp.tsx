@@ -90,7 +90,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
         </nav>
         <main aria-label={label}>
           <div className="page" key={page}>
-            {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} ai={!ai && <button className="btn sm quietly ai-btn" title="⌘K" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
+            {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} ai={!ai && <button className="btn sm quietly ai-btn" title="AI 排课（⌘K）" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
           </div>
         </main>
         {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onDrafts={() => patch({ drafts: true })} onClose={() => setAi(false)} goPlans={(m, who) => { setAi(false); setPlanMonth(m); setPlanWho(who ?? ""); go("plans"); }} />}

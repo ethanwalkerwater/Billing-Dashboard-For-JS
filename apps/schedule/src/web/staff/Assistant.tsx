@@ -32,10 +32,13 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
   useEffect(() => { box.current?.focus({ preventScroll: true }); return () => onGhosts([]); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const show = (q: Proposal, sel: Record<number, number>, skip: Set<number>) => onGhosts(q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : ghostsOf(g.options[sel[i]]))).map((e, i) => ({ ...e, id: `ghost-${i}` })), q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : (g.options[sel[i]]?.changes ?? []).flatMap((c) => (c.op === "create" ? [] : [c.id])))));
+  const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
   const ask = async (line: string) => {
     if (!line.trim() || busy) return;
     // 上一句问了「是不是某某」，回一个「是」就当点了第一个
     if (p?.choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(line.trim())) line = p.choices[0].say;
+    // 「就这样排吧」：方案留着，按钮要自己点
+    if (left.length && /^(?:就这样|可以|行|好|好的|确认|没问题|就这么)(?:排|改|办|定)?(?:吧|了|啊)?[。！]?$/.test(line.trim())) { setText(""); setErr("看好了就点方案下面的按钮，我不会自己写进课表。"); return; }
     if (said) setPast((l) => [...l, { said, got: done.size ? `已改好 ${done.size} 个` : (p?.heard.split("\n")[0] || p?.ask) ?? "" }]);
     if (/^(?:把?刚才(?:的|那个|那步)?|上一步)?(?:撤回|撤销|不算|恢复)(?:掉|一下)?(?:刚才|上一步|刚刚)?(?:的|那个|那步|改动)*了?[。！]?$/.test(line.trim())) { const did = undoLast.run(); setSaid(line); setText(""); setErr(""); setPick({}); setDone(new Set()); onGhosts([]); setP({ groups: [], by: "rules", heard: did ? "已退回上一步。" : "", ask: did ? undefined : "没有能撤回的改动。更早的在「飞书同步」的改动记录里撤回。" }); return; }
     const before = said ? [...past.map((x) => x.said), said].slice(-4) : [];
@@ -71,7 +74,6 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
     } catch (e) { setErr((e as Error).message); await takeOut().catch(() => undefined); }
     setBusy(false);
   };
-  const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
   const plan = async () => { setBusy(true); try { const r = await call<{ made: number; plans: { id: string; rev: number }[] }>("POST", "/plans/draft", p!.draft); invalidate("/plans"); toast({ text: r.made ? `起草了 ${r.made} 份` : "没有新起草的，都已经有草稿或没有固定规律", action: r.made ? { label: "撤回", run: () => void Promise.allSettled(r.plans.map((x) => call("POST", "/plans/drop", x))).then(() => { invalidate("/plans"); toast({ text: "已撤回" }); }) } : undefined }); goPlans(p!.draft!.month); } catch (e) { setErr((e as Error).message); } setBusy(false); };
 
   return (

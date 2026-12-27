@@ -205,6 +205,8 @@ Page({
     if (!text || this.data.thinking) return;
     const old = this.data.ans, before = [...this.data.talk.map((x: any) => x.said), this.data.said].filter(Boolean).slice(-4), choices = (this.proposal as Proposal | undefined)?.choices;
     if (choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(text)) text = choices[0].say;
+    // 「就这样排吧」：方案留着，按钮要自己点
+    if (old?.left && /^(?:就这样|可以|行|好|好的|确认|没问题|就这么)(?:排|改|办|定)?(?:吧|了|啊)?[。！]?$/.test(text)) { this.setData({ text: "" }); this.say("看好了就点方案下面的按钮", true); return; }
     if (this.data.said) this.setData({ talk: [...this.data.talk, { said: this.data.said, got: old ? (old.groups.some((g: any) => g.done) ? "已改好" : String(old.heard || old.ask || "").split("\n")[0]) : "" }] });
     this.setData({ said: text, text: "", thinking: true, aiErr: "", ans: null, aiEnd: "" });
     this.setData({ aiEnd: "now" });

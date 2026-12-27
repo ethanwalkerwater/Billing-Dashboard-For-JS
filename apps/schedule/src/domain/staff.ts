@@ -292,10 +292,12 @@ export function moveSlots(e: Entry, all: Entry[], now: number, note: string, pic
   if (want.weekdays.length || want.window) for (let d = dayStart(now) + DAY; d < dayStart(now) + 21 * DAY && near.length < 5; d += DAY) {
     if (want.weekdays.length && !want.weekdays.includes(weekday(d))) continue;
     const [a, b] = want.window ?? (d === dayStart(e.startsAt) ? side : null) ?? [540, 1290], hit: typeof near = [];
-    for (let m = a; m * 60000 + len <= b * 60000 && hit.length < (near.length ? 2 : 3); m += 60) { const x = { startsAt: d + m * 60000, endsAt: d + m * 60000 + len }; if (x.startsAt !== e.startsAt && !findConflicts({ ...e, ...x }, rest).some((c) => c.level === "stop")) hit.push(x); }
+    for (let m = a; m * 60000 + len <= b * 60000 && hit.length < (near.length ? 2 : 3); m += Math.max(60, len / 60000)) { const x = { startsAt: d + m * 60000, endsAt: d + m * 60000 + len }; if (x.startsAt !== e.startsAt && !findConflicts({ ...e, ...x }, rest).some((c) => c.level === "stop")) hit.push(x); }
     near.push(...hit);
   }
-  const found = [...same, ...(wanted.length ? wanted : search([], [540, 1290])).map((o) => ({ ...o, slots: o.slots.filter((x) => dayStart(x.startsAt) !== dayStart(e.startsAt) || !(later ? x.startsAt < e.startsAt : earlier && x.startsAt > e.startsAt)) }))];
+  // 没说想要什么时候：平日只给放学后的，周末白天也行；本来就在平日白天上的不受这个限制
+  const usual = weekday(e.startsAt) < 5 && begin < 960 ? 540 : 960, any = () => [...search([5, 6], [540, 1290]), ...search([0, 1, 2, 3, 4], [usual, 1290])];
+  const found = [...same, ...(wanted.length ? wanted : any()).map((o) => ({ ...o, slots: o.slots.filter((x) => dayStart(x.startsAt) !== dayStart(e.startsAt) || !(later ? x.startsAt < e.startsAt : earlier && x.startsAt > e.startsAt)) }))];
   // 对方自己挑过的先列，中间被人占了的不列
   const own = picked.filter((t) => t > now && !findConflicts({ ...e, startsAt: t, endsAt: t + e.endsAt - e.startsAt }, rest).some((c) => c.level === "stop")).map((startsAt) => ({ startsAt, endsAt: startsAt + e.endsAt - e.startsAt }));
   if (near.length) return own.concat(near.filter((x) => !own.some((o) => o.startsAt === x.startsAt))).slice(0, 6);

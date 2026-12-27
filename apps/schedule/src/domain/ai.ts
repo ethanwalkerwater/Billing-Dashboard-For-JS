@@ -45,10 +45,12 @@ export interface Intent {
   kinds: Kind[];
   /** 「最后一节」 */
   nth: "" | "first" | "last";
+  /** 说的是会，不是课 */
+  meets: boolean;
   /** 这句话里没用上的词：有就不替人预选 */
   extra: string;
 }
-export const blankIntent = (): Intent => ({ type: "unknown", students: [], teachers: [], subject: "", perWeek: null, minutes: null, weekdays: [], window: null, from: null, to: null, days: [], only: [], place: "", every: false, toDay: null, toStart: null, shift: null, times: null, cover: null, said: "", maybe: [], skip: [], unclear: "", off: [], kinds: [], nth: "", extra: "" });
+export const blankIntent = (): Intent => ({ type: "unknown", students: [], teachers: [], subject: "", perWeek: null, minutes: null, weekdays: [], window: null, from: null, to: null, days: [], only: [], place: "", every: false, toDay: null, toStart: null, shift: null, times: null, cover: null, said: "", maybe: [], skip: [], unclear: "", off: [], kinds: [], nth: "", meets: false, extra: "" });
 
 const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 日: 7, 天: 7 };
 const digit = (s: string): number => {
@@ -191,7 +193,7 @@ function readRange(s: string, now: number, weekly = false): [number | null, numb
 }
 
 /** 先把几种写法统一：今晚、一月、1月5到9号 */
-export const tidy = (text: string) => text.replace(/元旦(?:那天|当天|节)?(那周|那个?星期)?/g, "1月1日$1").replace(/((?:周|星期)[一二三四五六日天])\s*\/\s*(?=周|星期)/g, "$1、").replace(/(\d{1,2})\/(\d{1,2})\s*(?:到|至|~|–|—|-)\s*(\d{1,2})(?![\d/点:：])/g, "$1月$2号到$1月$3号").replace(/停掉|停了|停上|(?:不上了|不用上了)(?!.*[改挪])/g, "取消").replace(/病了|发烧了?/g, "生病请假").replace(/避开([^，,。；;]*?)(?=给|排|加|补|[，,。；;]|$)/g, "别排$1，").replace(/开(一|两)?节/g, "排$1节").replace(/([一二三四五六日天])不来了/g, "$1不来").replace(/(点半?|[:：]\d{2})以后/g, "$1之后").replace(/今(早|晚)/g, "今天$1上").replace(/明(早|晚)/g, "明天$1上").replace(/上上/g, "上")
+export const tidy = (text: string) => text.replace(/元旦(?:那天|当天|节)?(那周|那个?星期)?/g, "1月1日$1").replace(/((?:周|星期)[一二三四五六日天])\s*\/\s*(?=周|星期)/g, "$1、").replace(/(\d{1,2})\/(\d{1,2})\s*(?:到|至|~|–|—|-)\s*(\d{1,2})(?![\d/点:：])/g, "$1月$2号到$1月$3号").replace(/停掉|停了|停上|(?:不上了|不用上了)(?!.*[改挪])/g, "取消").replace(/病了|发烧了?/g, "生病请假").replace(/([二两三四五六七八九]?十[一二三四五六七八九]?)\s*分钟/g, (_, n: string) => `${n.length === 1 ? 10 : n[0] === "十" ? 10 + CN[n[1]] : CN[n[0]] * 10 + (n[2] ? CN[n[2]] : 0)}分钟`).replace(/一刻钟/g, "15分钟").replace(/三刻钟/g, "45分钟").replace(/能不能|可不可以|能否/g, "").replace(/(?:时间|老师|地点|其他|其它|其余)(?:的|都)?不变/g, "").replace(/避开([^，,。；;]*?)(?=给|排|加|补|[，,。；;]|$)/g, "别排$1，").replace(/开(一|两)?节/g, "排$1节").replace(/([一二三四五六日天])不来了/g, "$1不来").replace(/(点半?|[:：]\d{2})以后/g, "$1之后").replace(/今(早|晚)/g, "今天$1上").replace(/明(早|晚)/g, "明天$1上").replace(/上上/g, "上")
   .replace(/(^|[^个这下上本])(十[一二]|[一二三四五六七八九十])月/g, (_, a: string, n: string) => `${a}${digit(n)}月`)
   .replace(/(\d{1,2})月(\d{1,2})[号日]?\s*(?:到|至|~|—|-)\s*(\d{1,2})[号日]/g, "$1月$2号到$1月$3号")
   .replace(/(^|[^\d月])(\d{1,2})\s*(?:到|至|~|—|-)\s*(\d{1,2})[号日]/g, "$1$2号到$3号")
@@ -210,7 +212,7 @@ const THING = `(?:${DAYWORD}(?:上午|下午|晚上)?|\\s*[ST]\\d+\\s*(?:老师|
 const BUT = new RegExp(`除了?${THINGS}(?:的课)?(?:以外|之外|外)?(?:都行|都可以|都可)?`), BUT2 = /除了?([^，,。；;]{1,12}?)(?:以外|之外|外|(?=[，,。；;]))/;
 const OUTSIDE = new RegExp(`${THINGS}(?:以外|之外)`);
 const AVOID = /(?:但是?|不过|就是)?(?:先别|别|不要|不用|不能|不想)再?(?:排|安排|找|用|选|放|给|让|动|碰)(?:在|到|给|成)?([^，,。；;]*)/, BARE = new RegExp(`(?:别|不要)${THINGS}(?=\\s*(?:$|[，,。；;]))`);
-const KEEP = /[^，,。；;]*(?:不动|别动|不变|照旧|不用动|不要动|照常)(?=$|[，,。；;])/, ONLY = new RegExp(`(?:只|就)(?:留|保留|上)${THINGS}(?:的课)?`), GAP = /([^，,。；;]*[号日周天期](?:那周|那几天|那天)?)(?:就)?(?:不上|不排|停一次|停课|跳过|空着)(?=\s*(?:$|[，,。；;]))/, STAY = /([^，,。；;要]+)(?:不|别)(取消|改|挪|调)(?=$|[，,。；;])/;
+const KEEP = /[^，,。；;]*(?:不动|别动|不变|照旧|不用动|不要动|照常|留着|留下|保留|留一下)(?=$|[，,。；;])/, ONLY = new RegExp(`(?:只|就)(?:留|保留|上)${THINGS}(?:的课)?`), GAP = /([^，,。；;]*[号日周天期](?:那周|那几天|那天)?)(?:就)?(?:不上|不排|停一次|停课|跳过|空着)(?=\s*(?:$|[，,。；;]))/, STAY = /([^，,。；;要]+)(?:不|别)(取消|改|挪|调)(?=$|[，,。；;])/;
 /** 「别排周末」「除了某某」「写作不动」：先摘出来，剩下的才当动作读。摘不准的记进 unclear */
 export function strip(masked: string): { text: string; not: string[]; unclear: string } {
   let text = masked.replace(/(?:别|不要|不能)太晚/, "别排晚上").replace(/(?:别|不要|不能)太早/, "别排上午"), unclear = "";
@@ -221,7 +223,7 @@ export function strip(masked: string): { text: string; not: string[]; unclear: s
     // 「周日的取消，写作不取消」：别处真要取消，这句才是「写作别动」；「不取消，改到周日」不是
     const but = BUT.exec(text) ?? BUT2.exec(text) ?? OUTSIDE.exec(text) ?? BARE.exec(text) ?? ONLY.exec(text) ?? ((x) => (x && /排|加/.test(text.replace(x[0], "")) ? x : null))(GAP.exec(text)) ?? ((x) => (x && text.replace(x[0], "").includes(x[2]) ? x : null))(STAY.exec(text)), m = but ?? KEEP.exec(text) ?? AVOID.exec(text);
     if (!m) break;
-    let what = (but ? m[1] : m[0].replace(/不动|别动|不变|照旧|不用动|不要动|照常/g, "").replace(AVOID, "$1")).trim();
+    let what = (but ? m[1] : m[0].replace(/^\s*(?:但是?|不过)|不动|别动|不变|照旧|不用动|不要动|照常|留着|留下|保留|留一下/g, "").replace(AVOID, "$1")).trim();
     const same = /不取消|不改|不挪|不调|不动|别动|不变|照旧|照常/.test(m[0]) ? again(text, m, ` ${what} `) : "";
     if (same) what = ` ${what} `.replace(same, " ").trim();
     // 避开的话里还有动作，或者什么都没说：读不准
@@ -233,7 +235,7 @@ export function strip(masked: string): { text: string; not: string[]; unclear: s
   return { text: ` ${text.replace(/^[，,\s]+|[，,\s]+$/g, "").replace(/[，,]\s*[，,]+/g, "，")} `, not, unclear };
 }
 
-const USED = /\d{1,2}[:：]\d{2}|A-Level|1[vV]1|往后|向后|往前|向前|推迟|延后|顺延|提前|提早|安排|日程|课程|课表|全部|所有|一起|统一|取消|停课|请假|请|来不了|不来|不在|不上课|不能来|没空|有事|出差|生病|病假|事假|临时|老师|同学|家长|妈妈|爸爸|学生|班课|一对一|晚托班?|值班|自习|刷题|模考|考试|代课|代班|顶班|找人|线上|网上|校区|星期|礼拜|周末|工作日|平时|上午|下午|早上|中午|晚上|今天|明天|大?后天|固定|长期|以后|之后|之前|以前|开始|时间|同一|原来|一下|行不行|可以|麻烦|需要|因为|所以|别的|其他|其它|其余|剩下|最后|最早|最晚|第一|但是?|不过|就是|然后|小时|分钟|会议|开会|到场|休息|回来|离开|两人|每人|分别|不对|应该|换成|改成|放假|文定|滨江|杨浦|松江|徐滨|网课|[把给帮替让请由跟和与及在从到至的了吧呢吗啊呀就都也再还先那这个位节次堂课全改挪移调换推早晚点半刻分时排加补约开会代顶每周天日月号底下本起成为好我他她它要想只留走上来去各人是有第校区一二三四五六七八九十两末]/g;
+const USED = /\d{1,2}[:：]\d{2}|A-Level|1[vV]1|往后|向后|往前|向前|推迟|延后|顺延|提前|提早|安排|日程|课程|课表|全部|所有|一起|统一|取消|停课|请假|请|来不了|不来|不在|不上课|不能来|没空|有事|出差|生病|病假|事假|临时|老师|同学|家长|妈妈|爸爸|学生|班课|一对一|晚托班?|值班|自习|刷题|模考|考试|代课|代班|顶班|找人|线上|网上|校区|星期|礼拜|周末|工作日|平时|上午|下午|早上|中午|晚上|今天|明天|大?后天|固定|长期|以后|之后|之前|以前|开始|时间|同一|原来|一下|行不行|可以|麻烦|需要|因为|所以|别的|其他|其它|其余|剩下|最后|最早|最晚|第一|但是?|不过|就是|然后|小时|分钟|会议|开会|小班|随便|什么|圣诞节?|学校|到场|休息|回来|离开|两人|每人|分别|不对|应该|换成|改成|放假|文定|滨江|杨浦|松江|徐滨|网课|[把给帮替让请由跟和与及在从到至的了吧呢吗啊呀就都也再还先那这个位节次堂课全改挪移调换推早晚点半刻分时排加补约开会代顶每周天日月号底下本起成为好我他她它要想只留走上来去各人是有第校区一二三四五六七八九十两末]/g;
 /** 这句话里还有哪些词没用上：「周五的课取消，押金退掉」的「押金退掉」 */
 function extraOf(s: string, subjects: string[]): string {
   let t = s.replace(new RegExp(subjects.slice().sort((a, b) => b.length - a.length).map((x) => x.replace(/[-+.*?()[\]]/g, "\\$&")).join("|") || "$^", "gi"), " ");
@@ -257,7 +259,6 @@ export function readCommand(text: string, people: Person[], now: number, subject
   out.unclear = cut.unclear;
   out.skip = [...all.names].filter(([k]) => cut.not.some((t) => new RegExp(`${k}(?!\\d)`).test(t))).map(([, p]) => p.id);
   // 避开的东西认不出来（科目由上面摘掉就够了），也要先问
-  for (const t of dated) { const r = readRange(t, now); if (!r || r[0] === null) out.unclear ||= t; else out.off.push(/那周|那个?星期/.test(t) ? [weekStart(r[0]), weekStart(r[0]) + 7 * DAY] : [r[0], r[1]]); }
   for (const t of cut.not) {
     if (DATED.test(t)) continue;
     const named = namedIn(t);
@@ -299,6 +300,22 @@ export function readCommand(text: string, people: Person[], now: number, subject
   // 「周二和周四」没说每周，就是接下来这一周的两天，不是排四个星期
   else if (listedDays && !/每|固定|长期|以后/.test(s)) [out.from, out.to] = [dayStart(now), dayStart(now) + 7 * DAY];
   if (start) { out.from = start; if (out.to === null || out.to <= start) out.to = start + 28 * DAY; }
+  // 要避开的日子：「15号不上」没说几月，就是排课那段时间里的 15 号
+  for (const t of dated) {
+    const bare = !/月/.test(t) && /[号日]/.test(t.replace(/[周期拜]日/g, "")), near = out.from ?? now, at = (m: number) => `${Number(addMonths(monthKey(near), m).slice(5))}月${t}`;
+    const days = (x: string) => { const l = readDays(x, now).days, one = l.length ? null : readDay(x, now); return one === null ? l : [one]; };
+    let l = days(bare ? at(0) : t); if (bare && l.some((d) => d < near)) l = days(at(1));
+    if (/那周|那个?星期/.test(t) && l.length) out.off.push([weekStart(l[0]), weekStart(l[0]) + 7 * DAY]);
+    else if (/到|至|-|~/.test(t)) { const r = readRange(bare ? at(0) : t, now); if (r && r[0] !== null) out.off.push([r[0], r[1]]); else out.unclear ||= t; }
+    else if (l.length) out.off.push(...l.map((d): [number, number] => [d, d + DAY])); else out.unclear ||= t;
+  }
+  // 「一共 6 节」「十节，每周两节」：排满为止，不停在四周
+  const sum = per && new RegExp(`(?:^|[^第\\d一二两三四五六七八九十])${N}(?:节|次)`).exec(s.replace(per[0], "")) || new RegExp(`(?:一共|总共|共)${N}(?:节|次)`).exec(s);
+  if (sum) out.times = digit(sum[1]);
+  if (out.times && out.from !== null && (per || /每/.test(s)) && !/到|至|直到/.test(s.replace(/[改挪换调]到/g, ""))) out.to = Math.max(out.to ?? 0, out.from + (Math.ceil(out.times / Math.max(1, out.perWeek ?? out.weekdays.length)) + 3) * 7 * DAY);
+  // 「每天晚上，排一周」「连上五天」
+  const span0 = new RegExp(`(?:排|连着?上?|上|连续)${N}(天|个?周|个?星期)`).exec(s);
+  if (span0) { out.from ??= dayStart(now) + DAY; out.to = out.from + digit(span0[1]) * (/天/.test(span0[2]) ? 1 : 7) * DAY; if (/天/.test(span0[2]) && !listedDays) out.weekdays = []; }
   // 「周五请假，但周六照常」：已经说定了哪天，照常的那天本来就不在里面
   if (range && !listedDays && out0.length && range[1] - (range[0] ?? now) <= DAY) out.weekdays = [];
   const cutAt = /改到|挪到|移到|调到|换到|改成|推迟到|提前到/.exec(s)?.index ?? s.length, head = s.slice(0, cutAt);
@@ -306,10 +323,13 @@ export function readCommand(text: string, people: Person[], now: number, subject
   if (picked.days.length > 1) { out.days = picked.days; out.from = picked.days[0]; out.to = picked.days.at(-1)! + DAY; out.weekdays = []; out.perWeek = null; if (!out.times && /排|加/.test(s)) out.times = picked.days.length; }
   out.kinds = ([["one", /一对一(?!会)|1\s*[vV对]\s*1/], ["group", /班课/], ["evening", /晚托/], ["drill", /自习|刷题/], ["exam", /模考|考试/]] as [Kind, RegExp][]).filter(([, r]) => r.test(s)).map(([k]) => k);
   out.nth = /最后(?:一|那)节|最晚(?:的|那|一)/.test(s) ? "last" : /第一节|最早(?:的|那|一)|头一节/.test(s) ? "first" : "";
-  out.extra = extraOf(s, subjects);
+  out.meets = /例会|会议|家长会|开会|面谈|的会|会都|会全/.test(s);
+  out.extra = /(?:跟|和|同|照|像)[^，,。；;]{0,8}(?:一样|相同)|老时间|收(?:一半|全[款价部]|[\d一二三四五六七八九十]+\s*%)|如果[^，,。；;]*/.exec(s)?.[0] ?? extraOf(s, subjects);
   /** 说的是哪一节：有几点就是那一节，只说下午就是那个下午 */
   const which = (t: string): [number, number][] => { const c = readClock(t), p = part(t); if (c !== null && /[点半刻\d]\s*(?:之后|后面|往后)/.test(t)) return [[c, 1440]]; if (c !== null && /[点半刻\d]\s*(?:之前|以前|前面)/.test(t)) return [[0, c]]; return c !== null ? [[c, c + 1]] : p ? [p] : []; };
 
+  // 「某某每周二晚上七点数学，某老师上」：没说「排」，但人、科目、时间都有了；「某某周六的数学」是在说已有的那节，不算
+  const what = out.subject || out.said, bareAsk = !!what && (out.from !== null || out.weekdays.length > 0) && /一起上|找|多上|每|[点:：]/.test(s) && !new RegExp(`的\\s*${what.replace(/[-+.*?()[\]]/g, "\\$&")}\\s*$`, "i").test(s) && !/取消|请假|改|挪|换|移|推|有空|吗|哪|几节|多少|互/.test(s);
   // 「下周请假，课往后推一周」：请假是原因，要办的是改期
   const later = /请假|来不了|不来|不上课|出差|不在/.test(s) && /[，,。；;].*(?:往后|顺延|推迟|延后)/.test(s) && SHIFT.test(s);
   // 「谁能代某老师明天的课」没说几点：按那位老师来不了处理，一节一节找人
@@ -323,9 +343,16 @@ export function readCommand(text: string, people: Person[], now: number, subject
     const end = two ? readClock((/上午|下午|晚/.exec(s)?.[0] ?? "") + two[2]) : null;
     if (out.toStart !== null && end !== null && end > out.toStart) out.minutes = end - out.toStart;
   }
-  else if ((names.size || (range && range[1] - (range[0] ?? now) <= DAY)) && !/排|加|取消|改|挪|教室/.test(s) && (/几节|哪些课|课有哪些|什么课|有课吗|有没有课|什么安排/.test(s) || /看.*课表/.test(s) || /[哪几]节?.{0,3}(?:没上|上了)/.test(s))) out.type = "list";
+  // 「某某明天有空吗」问的是学生：把他那几天的课列出来
+  else if (out.students.length && !out.teachers.length && /有空|没空|空不空/.test(s) && !/排|加|补|取消|改|挪/.test(s)) out.type = "list";
+  else if ((names.size || (range && range[1] - (range[0] ?? now) <= DAY)) && !/排|加|取消|改|挪|教室/.test(s) && (/谁值班|几节|哪些课|课有哪些|什么课|有课吗|有没有课|什么安排/.test(s) || /看.*课表/.test(s) || /[哪几]节?.{0,3}(?:没上|上了)/.test(s))) out.type = "list";
   else if (out.students.length && (out.cover && !out.teachers.length || /换(?:个|一个|一位|位|下|别的)?老师/.test(s))) { out.type = "sub"; out.only = which(s); }
-  else if (names.size && /晚托/.test(s) && /加|排|安排|值/.test(s) && !/取消|请假|每/.test(s)) { out.type = "join"; out.toStart = readClock(s); }
+  else if (names.size && /晚托/.test(s) && /加|排|安排|值/.test(s) && !/取消|请假|每/.test(s)) {
+    out.type = "join";
+    // 晚托都在下午晚上：「七点半到九点」是 19:30–21:00
+    const pm = (m: number | null) => (m !== null && m < 720 ? m + 720 : m), two = new RegExp(`${N}(?:[:：]\\d{2}|点半?)\\s*(?:到|至|~|—|-)\\s*(.+)`).exec(s), end = two ? pm(readClock(two[2])) : null;
+    out.toStart = pm(readClock(s)); out.minutes = out.toStart !== null && end !== null && end > out.toStart ? end - out.toStart : null;
+  }
   else if (names.size && /[改换]/.test(s) && where(s)) { out.type = "place"; out.place = where(s); out.only = which(s); }
   // 「1月1日放假，全部取消」：没点名，但说清了哪天、全部
   else if (!names.size && /取消|停课/.test(s) && /全部|所有|都|放假/.test(s) && (range || picked.days.length) && cutAt === s.length) { out.type = "closed"; out.only = which(s); }
@@ -346,7 +373,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
     out.only = which(head);
     if (days && !head.includes(days[0])) out.weekdays = [];
     // 「以后都改到周三」：每一周的都改；前面说的周几是原来在哪天上
-    if (/以后|每次|每周/.test(head)) { out.every = true; out.weekdays = [...head.matchAll(/(?:周|星期|礼拜)([一二三四五六日天])/g)].map((x) => CN[x[1]] - 1); out.from = out.to = null; out.days = []; }
+    if (/以后|每次|每周|(?:所有|全部).*[周期拜][一二三四五六日天]/.test(head)) { out.every = true; out.weekdays = [...head.matchAll(/(?:周|星期|礼拜)([一二三四五六日天])/g)].map((x) => CN[x[1]] - 1); out.from = out.to = null; out.days = []; }
     // 「下周一的课改到下周三」：两个「下周」都从今天算；只说「周三」才跟着原来那节
     out.toDay = readDay(tail ?? "", /今天|明天|后天|[下这本]个?(?:周|星期|礼拜)/.test(tail ?? "") ? now : out.from ?? now);
     // 「周日的改到周六」：同一周的周六还没过，就是这一周的
@@ -357,7 +384,8 @@ export function readCommand(text: string, people: Person[], now: number, subject
     if ((out.toDay !== null || out.toStart !== null || out.window) && (out.students.length || out.teachers.length)) out.type = "move";
   } else if (/有空|空闲|什么时候有|哪些时间|空档/.test(s) && out.teachers.length) out.type = "free";
   else if (/草稿|起草|下个?月.*(课表|排课)|按(这|本)个?月/.test(s) && !out.perWeek) out.type = "plan";
-  else if (/排|安排|加|找.*时间|约/.test(s) && out.students.length) {
+  else if (/规律/.test(s) && out.students.length && !out.perWeek) out.type = "plan";
+  else if (out.students.length && (/排|安排|加|补|找.*时间|约/.test(s) || bareAsk)) {
     out.type = "arrange";
     out.place = /线上|网课|网上/.test(s) ? "网课" : PLACES.find((x) => s.includes(x)) ?? "";
     out.toStart = readClock(s);

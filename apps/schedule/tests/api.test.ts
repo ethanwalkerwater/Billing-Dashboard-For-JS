@@ -571,4 +571,13 @@ test("AI：「别、除了、不动」不能听反；按时段取消只取消那
   // 已经写进课表了再说「换成」，先撤回，不能多排一节
   const again = (await call("教务", "POST", "/ai", { text: "换成12月30日", before: ["给林知夏12月31日排IG数学"], done: true })).body as { proposal: { ask: string; groups: unknown[] } };
   assert.match(again.proposal.ask, /先撤回/); assert.equal(again.proposal.groups.length, 0);
+  // 「留着」和「不动」一样；说「会」不能把课取消；中文分钟；15 号是排课那个月的 15 号；一共 6 节就是 6 节
+  // 林知夏 12月29日（周二）、30 日有课
+  assert.deepEqual([...new Set(starts(await ask("取消林知夏12月28日到1月3日的课，周二那节留着")).map((t) => dateKey(t)))], ["2026-12-30"]);
+  assert.equal((await ask("取消12月29日所有老师的会")).groups.length, 0);
+  assert.match((await ask("约陈老师和林知夏妈妈12月30日上午开个会，四十五分钟")).heard, /45 分钟/);
+  const jan = starts(await ask("给林知夏排IG数学，下个月每周五下午三点，15号不上")).map((t) => dateKey(t));
+  assert.ok(jan.length && !jan.includes("2027-01-15"), jan.join());
+  assert.equal(starts({ groups: (await ask("给林知夏从1月4号起每周一晚上七点排IG数学，一共6节")).groups.map((g) => ({ options: g.options.slice(0, 1) })) }).length, 6);
+  assert.match((await ask("给林知夏排IG数学，12月31日，时间跟上周一样")).heard, /没用上/);
 });
