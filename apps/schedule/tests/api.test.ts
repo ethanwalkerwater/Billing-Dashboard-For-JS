@@ -192,3 +192,18 @@ test("邀请码绑定、微信直接登录、停用后旧登录失效", async ()
   await call("教务", "POST", "/accounts/revoke", { id: "别家" });
   assert.equal((await call("别家", "GET", "/me")).status, 401);
 });
+
+test("老师请假：多人会议照开、少一个人；一对一能取消；几处一次改完", async () => {
+  const { call, month, feishu } = await setup();
+  feishu.rows.set("rM2", { ...feishu.rows.get("rM1")!, "老师": ["Chris"] });
+  await call("教务", "POST", "/sync/pull", { month: "2026-12" });
+  const { proposal } = (await call("教务", "POST", "/ai", { text: "陈老师 12月28日到12月29日请假" })).body as { proposal: { groups: { title: string; options: { title: string; changes: unknown[] }[] }[] } };
+  assert.equal(proposal.groups.length, 2);
+  const [meet, one] = proposal.groups;
+  const changes = [...meet.options[0].changes, ...one.options.find((o) => o.title === "取消这节")!.changes];
+  const r = await call("教务", "POST", "/changes", { requestId: "ai-000000077", via: "ai", changes });
+  assert.equal(r.status, 200, err(r));
+  assert.ok(!feishu.rows.has("rM1") && feishu.rows.has("rM2"), "只去掉请假老师那一行");
+  assert.equal(feishu.rows.get("rA3")!["临时取消"], "提前取消-0%");
+  assert.equal((await month()).filter((e) => e.kind === "team" || e.kind === "duo").length, 1);
+});

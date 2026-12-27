@@ -142,6 +142,20 @@ export function makeSeats(kind: Kind, input: { teachers: string[]; students: str
   if (input.teachers.length) return input.teachers.map((t) => ({ ...base, teachers: [t], students: input.students, calendar: cal(t) }));
   return [{ ...base, teachers: [], students: input.students, calendar: "" }];
 }
+/** 改人时沿用原来的飞书行：同一个学生（会议是同一位老师）还是那一行，单价、优惠、时差都留着；换人就把空出来的行让给新的人 */
+export function reseat(was: Seat[], fresh: Seat[], byStudent: boolean): Seat[] {
+  const key = (s: Seat) => (byStudent ? s.students : s.teachers).join();
+  const left = [...was];
+  const take = (f: (s: Seat) => boolean) => { const i = left.findIndex(f); return i < 0 ? undefined : left.splice(i, 1)[0]; };
+  const same = fresh.map((s) => take((o) => key(o) === key(s)));
+  return fresh.map((s, i): Seat => {
+    const o = same[i];
+    if (!o) return { ...s, rid: left.shift()?.rid ?? null };
+    const teachers = new Set(byStudent ? was.flatMap((x) => x.teachers) : o.teachers);
+    const kept = teachers.size === s.teachers.length && s.teachers.every((t) => teachers.has(t));
+    return { ...o, types: s.types, method: s.method, info: s.info, students: s.students, ...(kept ? {} : { teachers: s.teachers, calendar: s.calendar }) };
+  });
+}
 /** 新建时「授课类型」写什么，沿用飞书已有的选项 */
 export function methodFor(kind: Kind, studentCount: number): string {
   if (kind === "one") return "1v1";

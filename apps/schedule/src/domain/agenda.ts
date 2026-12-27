@@ -1,0 +1,38 @@
+import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayStart, minuteOfDay, weekday } from "./time";
+
+/** 老师和家长手机上看的那份：网页和小程序共用 */
+export interface Lesson { id: string; kind: string; title: string; startsAt: number; endsAt: number; place: string; cancelled: boolean; teachers: string[]; info?: string; students?: { name: string; cancelled: boolean }[]; tz?: number | null; child?: string }
+
+export function dayWord(t: number, now: number): string {
+  const n = Math.round((dayStart(t) - dayStart(now)) / DAY);
+  return n === 0 ? "今天" : n === 1 ? "明天" : n === 2 ? "后天" : n === -1 ? "昨天" : "";
+}
+/** 离上课还有多久，只在一天内说 */
+export function untilText(l: Pick<Lesson, "startsAt" | "endsAt">, now: number): string {
+  if (now >= l.endsAt) return "已下课";
+  if (now >= l.startsAt) return "正在上";
+  const m = Math.ceil((l.startsAt - now) / MINUTE);
+  return m < 60 ? `${m} 分钟后` : m < 24 * 60 ? `${Math.floor(m / 60)} 小时${m % 60 >= 10 ? ` ${m % 60} 分` : ""}后` : "";
+}
+export function byDay<T extends { startsAt: number }>(list: T[]): { day: number; list: T[] }[] {
+  const m = new Map<number, T[]>();
+  for (const l of [...list].sort((a, b) => a.startsAt - b.startsAt)) m.set(dayStart(l.startsAt), [...(m.get(dayStart(l.startsAt)) ?? []), l]);
+  return [...m].sort((a, b) => a[0] - b[0]).map(([day, l]) => ({ day, list: l }));
+}
+/** 学生在国外时，附上当地时间 */
+export const localTime = (l: Pick<Lesson, "startsAt" | "tz">) => (l.tz ? `当地 ${clock(l.startsAt + l.tz * HOUR)}${dayStart(l.startsAt + l.tz * HOUR) < dayStart(l.startsAt) ? "，前一天" : ""}` : "");
+
+export interface PlanLesson { id: string; title: string; startsAt: number; endsAt: number; place: string; teachers: string[]; reply?: { ok: boolean; note: string } | null }
+export interface PlanGroup { key: string; title: string; when: string; teachers: string[]; place: string; items: PlanLesson[] }
+/** 家长一次看一条固定安排，不用一节一节点 */
+export function groupPlan(items: PlanLesson[]): PlanGroup[] {
+  const m = new Map<string, PlanGroup>();
+  for (const i of [...items].sort((a, b) => weekday(a.startsAt) - weekday(b.startsAt) || minuteOfDay(a.startsAt) - minuteOfDay(b.startsAt) || a.startsAt - b.startsAt)) {
+    const when = `${WEEKDAYS[weekday(i.startsAt)]} ${clock(i.startsAt)}–${clock(i.endsAt)}`;
+    const key = [when, i.title, i.teachers.join(), i.place].join("|");
+    const g = m.get(key) ?? { key, title: i.title, when, teachers: i.teachers, place: i.place, items: [] };
+    g.items.push(i);
+    m.set(key, g);
+  }
+  return [...m.values()];
+}

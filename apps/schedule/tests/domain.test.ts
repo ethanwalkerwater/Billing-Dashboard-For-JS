@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assemble, classify, readRow, reconcile, rowsOf, writeRow } from "../src/domain/feishu";
+import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
 import { conflictMap, findConflicts } from "../src/domain/conflict";
 import { checkPlan, draftItems, patternsOf, publishChanges } from "../src/domain/plan";
@@ -137,4 +137,12 @@ test("发给大模型的话里没有真名；模型编的代号和离谱日期�
   assert.deepEqual([i.type, i.students, i.perWeek, i.minutes, i.from, i.subject], ["arrange", ["s1"], null, 90, null, ""]);
   assert.equal(readModel("不会", names, [], now).type, "unknown");
   assert.equal(DAY, 24 * HOUR);
+});
+
+test("改人沿用原来的飞书行：留下的学生单价和优惠不丢，换进来的接着用空出的那一行", () => {
+  const [e] = assemble([row({ on: "2026-12-01", from: "10:00", to: "12:00", method: "1v2班课", students: ["s1"], price: "500", promo: "赠课" }), row({ on: "2026-12-01", from: "10:00", to: "12:00", method: "1v2班课", students: ["s2"], price: "450", cancel: "2h-50%" })]);
+  const fresh = makeSeats("group", { teachers: ["Chris"], students: ["s3", "s1"], types: ["IG数学"], method: "1v2班课" });
+  const [c, a] = reseat(e.seats, fresh, true);
+  assert.deepEqual([a.rid, a.price, a.promo, a.teachers], [e.seats[0].rid, "500", "赠课", ["Chris"]]);
+  assert.deepEqual([c.rid, c.price, c.cancel], [e.seats[1].rid, "", ""], "换进来的人不继承别人的单价和取消");
 });

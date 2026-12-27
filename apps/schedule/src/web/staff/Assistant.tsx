@@ -1,0 +1,74 @@
+import { ArrowUp, Check, Sparkles, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { fromMinutes, dayLabel, WEEKDAYS, weekday } from "@/domain/time";
+import type { Entry } from "@/domain/types";
+import type { Proposal, ProposalOption } from "@/server/assistant";
+import { call, invalidate } from "../client";
+import { ConflictMark } from "../ui";
+import { conflictText, useStaff } from "./model";
+
+const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "顾明澈下周什么时候有空", "按最近的规律起草下个月课表"];
+const ghostsOf = (o?: ProposalOption): Entry[] => (o?.changes ?? []).flatMap((c, i) => (c.op === "remove" ? [] : [{ ...c.entry, id: `ghost-${i}`, rev: 0 } as Entry]));
+
+/** 说一句话，AI 给方案；方案先以虚线落在课表上，点了才真的改 */
+export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: () => void; demo: boolean }) {
+  const { apply, name, me } = useStaff();
+  const [text, setText] = useState("");
+  const [said, setSaid] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [p, setP] = useState<Proposal | null>(null);
+  const [pick, setPick] = useState<Record<number, number>>({});
+  const [done, setDone] = useState<Set<number>>(new Set());
+  const box = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => { box.current?.focus(); return () => onGhosts([]); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const show = (q: Proposal, sel: Record<number, number>, skip: Set<number>) => onGhosts(q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : ghostsOf(g.options[sel[i]]))).map((e, i) => ({ ...e, id: `ghost-${i}` })), q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : (g.options[sel[i]]?.changes ?? []).flatMap((c) => (c.op === "create" ? [] : [c.id])))));
+  const ask = async (line: string) => {
+    if (!line.trim() || busy) return;
+    setSaid(line); setText(""); setBusy(true); setErr(""); setP(null); setDone(new Set()); onGhosts([]);
+    try {
+      const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text: line });
+      const sel = Object.fromEntries(r.proposal.groups.map((g, i) => [i, g.options.length ? 0 : -1]).filter(([, v]) => v !== -1)) as Record<number, number>;
+      setP(r.proposal); setPick(sel);
+      if (r.applied) { setDone(new Set([0])); invalidate("/entries"); } else show(r.proposal, sel, new Set());
+    } catch (e) { setErr((e as Error).message); setText(line); }
+    setBusy(false);
+  };
+  const choose = (g: number, o: number) => { const n = { ...pick, [g]: o }; setPick(n); show(p!, n, done); };
+  const go = async (which: number[]) => {
+    const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
+    setBusy(true);
+    if (await apply({ changes: list, via: "ai", done: `已改 ${list.length} 个日程` })) { const d = new Set([...done, ...which]); setDone(d); show(p!, pick, d); }
+    setBusy(false);
+  };
+  const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
+  const plan = async () => { setBusy(true); try { await call("POST", "/plans/draft", p!.draft); invalidate("/plans"); goPlans(); } catch (e) { setErr((e as Error).message); } setBusy(false); };
+
+  return (
+    <aside className="ai" aria-label="AI 排课">
+      <header><Sparkles size={16} /><h2>AI 排课</h2><button className="icon" aria-label="关闭" onClick={onClose}><X size={18} /></button></header>
+      <div className="ai-body" aria-live="polite">
+        {!said && <ul className="tries">{(demo ? TRY : TRY.slice(3)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul>}
+        {said && <p className="said">{said}</p>}
+        {busy && !p && <p className="thinking"><i /><i /><i /><span className="sr">正在找时间</span></p>}
+        {err && <p className="why">{err}</p>}
+        {p && <div className="answer">
+          {p.heard && <p>{p.heard}</p>}
+          {p.ask && <p>{p.ask}</p>}
+          {p.groups.map((g, i) => <div className={`group${done.has(i) ? " done" : ""}`} key={i}>
+            {g.title && <h3>{g.title}</h3>}
+            {done.has(i) ? <p className="ok"><Check size={16} />已写进课表</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>
+              <div role="radiogroup" aria-label={g.title || "方案"}>{g.options.map((o, k) => <button key={k} role="radio" aria-checked={pick[i] === k} className="option" onClick={() => choose(i, k)}><b>{o.title}</b>{o.detail && <span>{o.detail}</span>}{o.warnings.length > 0 && <span className="warnline"><ConflictMark label="请留意" />{conflictText(o.warnings[0], name)}{o.warnings.length > 1 && `，还有 ${o.warnings.length - 1} 处`}</span>}</button>)}</div>
+              <button className="btn primary sm" disabled={busy || pick[i] === undefined || me.phase < 3} onClick={() => go([i])} hidden={p.groups.length > 1}>{me.phase < 3 ? "现在只能看方案" : "就这样排"}</button></>}
+          </div>)}
+          {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
+          {p.draft && <button className="btn primary sm" disabled={busy} onClick={plan}>{busy ? "正在起草" : "开始起草"}</button>}
+          {p.free && <ul className="free">{p.free.days.map((d) => <li key={d.day}><b>{dayLabel(d.day)} {WEEKDAYS[weekday(d.day)]}</b><span>{d.spans.length ? d.spans.map(([a, b]) => `${fmt(a, d.day)}–${fmt(b, d.day)}`).join("，") : "排满了"}</span></li>)}</ul>}
+        </div>}
+      </div>
+      <form onSubmit={(e) => { e.preventDefault(); void ask(text); }}><textarea ref={box} rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(text); } }} placeholder="说说要怎么排" aria-label="说说要怎么排" /><button className="send" disabled={!text.trim() || busy} aria-label="发送"><ArrowUp size={16} /></button></form>
+    </aside>
+  );
+}
+const fmt = (t: number, day: number) => fromMinutes(Math.round((t - day) / 60000));

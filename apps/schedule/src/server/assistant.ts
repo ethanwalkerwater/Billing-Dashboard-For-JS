@@ -103,17 +103,23 @@ async function leave(i: Intent, ctx: Ctx, name: (id: string) => string): Promise
   // 前一节定给谁代、挪到哪，会占住时间；按每节的第一个方案往下推，避免两节课都挪进同一个空档
   let world = entries;
   const groups = hit.slice(0, 20).map((e) => {
+    const title = `${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)} ${e.title}${studentsOf(e).length ? `，${studentsOf(e).map(name).join("、")}` : ""}`;
+    const edit = (seats: Entry["seats"]) => [{ op: "update" as const, id: e.id, rev: e.rev, entry: { ...e, seats } }];
+    // 多人会议少一个人照样开，不用改期
+    if (familyOf(e.kind) === "meeting" && teachersOf(e).length > 1) {
+      return { title, options: [{ title: "会照开，不参加", detail: "", changes: edit(e.seats.filter((s) => s.teachers.join() !== teacher).map((s) => ({ ...s, teachers: s.teachers.filter((t) => t !== teacher) }))), warnings: [] }] };
+    }
     const fixes = coverFor(e, world, ctx.now, to);
     if (fixes[0]) world = world.map((x) => (x.id === e.id ? { ...e, ...fixes[0].entry, id: e.id, rev: e.rev } : x));
     const rest = world.filter((x) => x.id !== e.id);
     return {
-      title: `${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)} ${e.title}${studentsOf(e).length ? `，${studentsOf(e).map(name).join("、")}` : ""}`,
-      options: fixes.map((f) => ({
+      title,
+      options: [...fixes.map((f) => ({
         title: f.kind === "sub" ? `${name(f.label)}代课` : `挪到${dayLabel(f.entry.startsAt)}${WEEKDAYS[weekday(f.entry.startsAt)]} ${clock(f.entry.startsAt)}`,
         detail: f.kind === "sub" ? "时间不变" : "老师不变",
         changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: withCalendar(f.entry, ctx.people) }],
         warnings: findConflicts({ ...f.entry, id: e.id }, rest),
-      })),
+      })), { title: "取消这节", detail: "不收费", changes: edit(e.seats.map((s) => ({ ...s, cancel: "提前取消-0%" }))), warnings: [] }],
     };
   });
   return { heard, groups, ...(hit.length ? {} : { ask: "这段时间没有课，不用处理。" }) };
@@ -128,7 +134,7 @@ async function move(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<
   const who = [...i.students, ...i.teachers].map(name).join("、");
   if (!hit.length) return { heard: `改${who}的课`, groups: [], ask: `${dayLabel(from)}没有找到${who}还没上的课。` };
   const list = i.from ? hit.slice(0, 5) : hit.slice(0, 1);
-  return {
+  const out: Part = {
     heard: `把${who}的课改到${i.toDay !== null ? dayLabel(i.toDay) : "同一天"}${i.toStart !== null ? ` ${fromMinutes(i.toStart)}` : ""}`,
     groups: list.map((e) => {
       const day = i.toDay ?? dayStart(e.startsAt);
@@ -150,6 +156,11 @@ async function move(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<
       return { title: `${e.title}，原来 ${dayLabel(e.startsAt)} ${span(e.startsAt, e.endsAt)}`, options };
     }),
   };
+  // 那天有好几节又说了具体几点：是问「哪一节」，不是全改到同一个时间
+  if (i.toStart !== null && out.groups.length > 1) {
+    out.groups = [{ title: "是哪一节", options: out.groups.flatMap((g) => g.options.slice(0, 1).map((o) => ({ ...o, detail: `${g.title}${o.detail ? `，${o.detail}` : ""}` }))) }];
+  }
+  return out;
 }
 
 async function free(i: Intent, ctx: Ctx, name: (id: string) => string): Promise<Part> {
