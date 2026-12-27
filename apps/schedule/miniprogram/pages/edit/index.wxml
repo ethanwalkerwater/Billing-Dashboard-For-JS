@@ -16,7 +16,7 @@
       <view class="row"><text class="lb">日期</text><view class="grow"></view><picker mode="date" value="{{day}}" bindchange="date"><view class="tm">{{dayText}}</view></picker></view>
       <view wx:if="{{!whole}}" class="row"><text class="lb">{{f.kind === 'evening' || f.kind === 'drill' ? '默认时间' : '时间'}}</text><text class="grow quiet">{{len}}</text><block><picker mode="time" value="{{a}}" data-k="a" bindchange="time"><view class="tm">{{a}}</view></picker><text class="to">–</text><picker mode="time" value="{{b}}" data-k="b" bindchange="time"><view class="tm">{{b}}</view></picker></block></view>
       <view wx:if="{{rule.allDay}}" class="row" bindtap="allDay" aria-role="switch" aria-checked="{{whole}}"><text class="grow">整天</text><view class="sw {{whole ? 'on' : ''}}"></view></view>
-      <view wx:if="{{isNew}}" class="row" hover-class="dim2" bindtap="repeatOn" aria-role="button"><text class="lb">重复</text><view class="grow"><view class="in">{{repText}}</view><view wx:if="{{repSum}}" class="quiet">{{repSum}}</view></view><view class="i s i-chevron-right far"></view></view>
+      <view wx:if="{{isNew || canRedo}}" class="row" hover-class="dim2" bindtap="repeatOn" aria-role="button"><text class="lb">重复</text><view class="grow"><view class="in">{{repText}}</view><view wx:if="{{repSum}}" class="quiet">{{repSum}}</view></view><view class="i s i-chevron-right far"></view></view>
       <view wx:if="{{rule.place}}" class="places"><view wx:for="{{places}}" wx:key="*this" class="pc {{f.place === item ? 'on' : ''}}" data-p="{{item}}" bindtap="place" hover-class="down" aria-role="radio" aria-checked="{{f.place === item}}">{{item}}</view></view>
     </view>
 
@@ -30,11 +30,12 @@
         <view class="l2"><picker mode="time" value="{{item.a}}" data-k="a" data-id="{{item.id}}" bindchange="time"><view class="tm">{{item.a}}</view></picker><text class="to">–</text><picker mode="time" value="{{item.b}}" data-k="b" data-id="{{item.id}}" bindchange="time"><view class="tm">{{item.b}}</view></picker><view class="grow"></view><view class="price"><text>¥</text><input type="digit" value="{{item.price}}" data-id="{{item.id}}" bindinput="price" placeholder="单价" placeholder-class="ph" cursor-spacing="120" /></view></view></view>
     </view>
     <textarea wx:if="{{rule.info}}" class="area info" value="{{f.info}}" bindinput="info" placeholder="{{rule.info}}" placeholder-class="ph" auto-height maxlength="1000" cursor-spacing="120" show-confirm-bar="{{false}}" />
-    <view wx:if="{{draftText || later}}" class="card">
+    <view wx:if="{{draftText || later || twins}}" class="card">
       <view wx:if="{{draftText}}" class="row tall" bindtap="drafting" aria-role="switch" aria-checked="{{draft}}"><view class="grow"><view class="b">{{draftText}}</view><view class="quiet">家长确认后再进课表</view></view><view class="sw {{draft ? 'on' : ''}}"></view></view>
       <view wx:if="{{later}}" class="row tall" bindtap="following" aria-role="switch" aria-checked="{{follow}}"><view class="grow"><view class="b">后面 {{later}} 次也一起改</view><view class="quiet">{{laterText}}</view></view><view class="sw {{follow ? 'on' : ''}}"></view></view>
+      <view wx:if="{{twins}}" class="row tall" bindtap="bothing" aria-role="switch" aria-checked="{{both}}"><view class="grow"><view class="b">{{twinText}}</view><view class="quiet">还在原来那天，只改几点、老师这些</view></view><view class="sw {{both ? 'on' : ''}}"></view></view>
     </view>
-    <view wx:if="{{!isNew && !locked && !past}}" class="del" bindtap="remove" aria-role="button">{{f.kind === 'evening' ? '删除整晚' : follow ? '删除这 ' + (later + 1) + ' 次' : '删除这个日程'}}</view>
+    <view wx:if="{{!isNew && !locked && !past}}" class="del" bindtap="remove" aria-role="button">{{delText}}</view>
   </view></scroll-view>
   <view class="foot" style="padding-bottom: {{bar.safe + 12}}px">
     <view wx:if="{{locked}}" class="quiet tc">现在课表以飞书为准，这里只能看</view>
