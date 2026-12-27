@@ -131,7 +131,7 @@ export function createApi(deps: Deps) {
     const [start] = monthRange(m);
     const before = Math.min(start, dayStart(now()) + 7 * DAY);
     const [recent, target, existing] = [await range(before - 28 * DAY, before), await month(m), await plansOf(m)];
-    const made: { id: string; rev: number }[] = [], skipped: string[] = [];
+    const made: { id: string; rev: number }[] = [], skipped: string[] = [], settled: string[] = [];
     const todo: Plan[] = [], wanted = Array.isArray(body.students) ? body.students.length : 0;
     // 在读两百多位；真超过上限要说，不能悄悄漏人
     if (wanted > 1500) fail(400, "一次最多起草 1500 位");
@@ -139,14 +139,15 @@ export function createApi(deps: Deps) {
       if (existing.some((p) => p.studentId === studentId)) { skipped.push(studentId); continue; }
       // 这个月已经有正式课的时段不重复起草
       const own = target.filter((e) => studentsOf(e).includes(studentId));
-      const items = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now() && !own.some((e) => e.startsAt < i.endsAt && e.endsAt > i.startsAt));
-      if (!items.length && !body.empty) { skipped.push(studentId); continue; }
+      const usual = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now());
+      const items = usual.filter((i) => !own.some((e) => e.startsAt < i.endsAt && e.endsAt > i.startsAt));
+      if (!items.length && !body.empty) { skipped.push(studentId); if (usual.length) settled.push(studentId); continue; }
       todo.push({ id: newId(), studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 });
     }
     // 一批一批并着存，两百多份一份一份排队会超时
     for (let i = 0; i < todo.length; i += 20) await Promise.all(todo.slice(i, i + 20).map(async (p) => { if (await store.savePlan(p)) made.push({ id: p.id, rev: 1 }); else skipped.push(p.studentId); }));
     await drop(`p:${m}`);
-    return ok({ made: made.length, plans: made, skipped });
+    return ok({ made: made.length, plans: made, skipped, settled });
   }
 
   async function publish(me: Me, body: Record<string, unknown>): Promise<Res> {

@@ -254,3 +254,5 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
   input, textarea, .popup, .picker-box, .tiles button { font-size: 16px; min-height: 42px; } .tiles { grid-template-columns: repeat(3, 1fr); } .tiles button { height: 42px; } .row { grid-template-columns: 56px minmax(0, 1fr); gap: 10px; } .rep, .ppl, .cover { margin-left: 0; } .tokens { padding-left: 0; } .ppl li { flex-wrap: wrap; padding: 8px 0; } .ppl b { flex-basis: 100%; } .kinds { gap: 2px; } .btn { height: 40px; } .btn.sm { height: 34px; } .switch { width: 51px; height: 31px; border-radius: 16px; } .switch i { width: 27px; height: 27px; border-radius: 14px; } .switch[aria-checked=true] i { transform: translateX(20px); } .icon { width: 36px; height: 36px; } .phone .demo-as { bottom: 16px; } .bar .picker-box { min-height: 34px; font-size: 14px; } .bar input { min-height: 30px; }
 }
 @media (prefers-reduced-transparency: reduce) { .bar, .pop, .m-head, .g-head, .side, .me-cal { backdrop-filter: none; background: var(--paper); } }
+/* 已经在正式课表里的课：实底灰字，不能在草稿里改 */
+.slot.set { background: var(--fill); outline: 0; color: var(--muted); pointer-events: none; }

@@ -7,6 +7,7 @@
       <view class="dates"><view wx:for="{{item.items}}" wx:key="id" wx:for-item="x" class="date {{x.cls}}" data-id="{{x.id}}" bindtap="edit" hover-class="down" aria-role="button"><view wx:if="{{x.stop}}" class="i s i-triangle-alert"></view>{{x.t}}{{x.fixed ? ' 已改' : ''}}</view><view wx:if="{{!published}}" class="date add" data-key="{{item.key}}" bindtap="more" hover-class="down" aria-role="button"><view class="i s i-plus"></view>加一节</view></view>
       <view wx:for="{{item.notes}}" wx:key="*this" class="nt">{{item}}</view>
     </view>
+    <view wx:if="{{already}}" class="gp"><view class="gh"><view class="b">{{already}}</view><view wx:for="{{alreadyOn}}" wx:key="*this" class="quiet">{{item}}</view></view></view>
     <view wx:if="{{why}}" class="why">{{why}}</view>
     <input wx:if="{{canSend || dirty}}" class="note" value="{{note}}" bindinput="note" placeholder="{{again ? '回家长一句' : '给家长带一句话'}}" placeholder-class="ph" cursor-spacing="100" />
     <view wx:if="{{canRecall}}" class="btn sm" bindtap="recall" hover-class="down" aria-role="button">收回这一版</view>

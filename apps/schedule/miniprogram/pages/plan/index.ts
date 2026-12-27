@@ -1,9 +1,9 @@
 import { groupPlan } from "../../../src/domain/agenda";
-import { changedFrom, checkPlan, stillAsked } from "../../../src/domain/plan";
+import { changedFrom, checkPlan, inTable, stillAsked } from "../../../src/domain/plan";
 import type { Conflict } from "../../../src/domain/conflict";
 import { conflictText } from "../../../src/domain/staff";
-import { DAY, WEEKDAYS, at, clock, dateKey, dayLabel, dayStart, monthRange, weekday } from "../../../src/domain/time";
-import { PLACES, planLabel, planState } from "../../../src/domain/types";
+import { DAY, WEEKDAYS, at, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, weekday } from "../../../src/domain/time";
+import { PLACES, planLabel, planState, teachersOf } from "../../../src/domain/types";
 import type { Entry, Person, Plan, PlanItem } from "../../../src/domain/types";
 import { app, bar, call, held, months, people, tap } from "../../lib";
 
@@ -29,7 +29,9 @@ Page({
     const hits: Map<string, Conflict[]> = locked ? new Map() : checkPlan({ ...this.plan, items }, held<Entry>(), this.others);
     const stops = [...hits.values()].flat().filter((c) => c.level === "stop");
     this.hits = hits;
+    const set = inTable(this.plan, held<Entry>().filter((e) => monthKey(e.startsAt) === this.plan.month));
     this.setData({
+      already: set.length ? `另有 ${set.length} 节已在课表里` : "", alreadyOn: groupPlan(set.map((e) => ({ ...e, teachers: teachersOf(e) }))).map((g) => `${g.when} ${g.title}`),
       groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: `${g.title}，${g.teachers.join("、")}，${g.place}`, items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), fixed = changedFrom(x as PlanItem, saved), no = !fixed && x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, fixed, cls: stop ? "clash" : fixed ? "fixed" : no ? "no" : locked ? "solid" : "" }; }), notes: stillAsked(g.items as PlanItem[], saved).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
       stop: stops.length > 0, why: stops[0] ? `${conflictText(stops[0], name)}，改好才能${["confirmed", "sent"].includes(this.plan.status) ? "发布" : "发给家长"}` : "", dirty: JSON.stringify(items) !== JSON.stringify(this.plan.items),
     });

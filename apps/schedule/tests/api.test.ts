@@ -6,7 +6,7 @@ import { FakeFeishu, MemorySnap, MemoryStore } from "../src/server/memory";
 import type { Account, Deps } from "../src/server/ports";
 import { hash, sign, verify } from "../src/server/token";
 import { at } from "../src/domain/time";
-import { itemsOf } from "../src/domain/plan";
+import { itemsOf, skippedText } from "../src/domain/plan";
 import { moveSlots } from "../src/domain/staff";
 import { planLabel } from "../src/domain/types";
 import type { Entry, Person } from "../src/domain/types";
@@ -446,4 +446,14 @@ test("批过的申请记着改了哪几条，「处理过」里能撤回；家�
   assert.equal(r.logs?.length, 1); assert.equal((await req("家长")).logs, undefined);
   assert.equal((await call("教务", "POST", "/undo", { ids: r.logs, requests: [r.id] })).status, 200);
   assert.deepEqual([(await req()).status, (await req()).logs], ["open", []]);
+});
+
+test("起草时，下个月按规律已经排满的学生说「已经排好」，不说成没规律", async () => {
+  const { call, month } = await setup();
+  const { id: _i, rev: _r, ...copy } = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  const changes = ["05", "12", "19", "26"].map((d) => ({ op: "create", entry: { ...copy, startsAt: at(`2027-01-${d}`, "18:00"), endsAt: at(`2027-01-${d}`, "20:00"), seats: copy.seats.map((s) => ({ ...s, rid: null })) } }));
+  assert.equal((await call("教务", "POST", "/changes", { requestId: "settled-01", allowWarn: true, changes })).status, 200);
+  const r = (await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1", "没课的人"] })).body as { made: number; skipped: string[]; settled: string[] };
+  assert.deepEqual([r.made, r.skipped, r.settled], [0, ["s1", "没课的人"], ["s1"]]);
+  assert.equal(skippedText(r, 1), "1 位 1 月已经排好，1 位没有固定规律");
 });

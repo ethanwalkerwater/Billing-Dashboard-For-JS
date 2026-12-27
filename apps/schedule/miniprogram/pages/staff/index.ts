@@ -2,7 +2,7 @@ import { conflictMap, findConflicts } from "../../../src/domain/conflict";
 import { freeTeachers } from "../../../src/domain/solver";
 import { conflictText, foldNights, isClass, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, monthKey, monthRange, span, toMinutes, weekday } from "../../../src/domain/time";
-import { itemsOf } from "../../../src/domain/plan";
+import { itemsOf, skippedText } from "../../../src/domain/plan";
 import { CANCEL_TIERS, FAMILIES, TIER_TEXT, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
 import type { Change, ChangeRequest, Entry, Family, Person, Plan } from "../../../src/domain/types";
 import type { Proposal } from "../../../src/server/assistant";
@@ -167,7 +167,7 @@ Page({
   },
   plan(e: any) { app().hand = { plan: (this.planRows as PlanRow[]).find((p) => p.id === e.currentTarget.dataset.id), others: this.planRows }; wx.navigateTo({ url: "/pages/plan/index" }); },
   async run(fn: () => Promise<string>) { this.setData({ busy: true }); try { this.say(await fn()); } catch (e: any) { this.say(e.message, true); } this.setData({ busy: false }); await this.load(); },
-  draftAll() { void this.run(async () => { const r = await call<{ made: number; skipped: string[] }>("POST", "/plans/draft", { month: this.monthAt(this.data.month), students: this.without }); return r.made ? `起草了 ${r.made} 份${r.skipped.length ? `，${r.skipped.length} 位没有固定规律` : ""}` : "剩下的学生都没有固定的上课规律"; }); },
+  draftAll() { void this.run(async () => { const r = await call<{ made: number; skipped: string[]; settled: string[] }>("POST", "/plans/draft", { month: this.monthAt(this.data.month), students: this.without }), rest = skippedText(r, Number(this.monthAt(this.data.month).slice(5))); return r.made ? [`起草了 ${r.made} 份`, rest].filter(Boolean).join("，") : `没有要起草的：${rest}`; }); },
   publishAll() {
     const okay = this.okay as PlanRow[], names = okay.map((p) => this.name(p.studentId).split(" ")[0]);
     wx.showModal({ title: `发布 ${okay.length} 份，共 ${okay.reduce((n, p) => n + p.items.length, 0)} 节课？`, content: `${names.slice(0, 12).join("、")}${names.length > 12 ? `等 ${names.length} 位` : ""}`, confirmText: "发布", success: async (m: any) => { if (!m.confirm) return;

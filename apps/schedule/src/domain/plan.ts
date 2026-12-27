@@ -23,6 +23,18 @@ export function patternsOf(studentId: string, entries: Entry[], before: number):
   return [...found.values()].filter((p) => p.times >= 2).sort((a, b) => a.weekday - b.weekday || a.start - b.start);
 }
 
+/** 这位学生这个月已经在正式课表里的课，不算这份草稿自己发布出去的 */
+export function inTable(plan: Pick<Plan, "studentId" | "items">, entries: Entry[]): Entry[] {
+  const mine = new Set(plan.items.map((x) => x.entryId));
+  return entries.filter((e) => !mine.has(e.id) && familyOf(e.kind) === "lesson" && e.seats.some((s) => !s.cancel && s.students.includes(plan.studentId))).sort((a, b) => a.startsAt - b.startsAt);
+}
+
+/** 起草完说清楚没起草的是哪一种：已经排好的不用再管，没规律的要手动加 */
+export function skippedText(r: { skipped: string[]; settled: string[] }, m: number): string {
+  const loose = r.skipped.length - r.settled.length;
+  return [r.settled.length && `${r.settled.length} 位 ${m} 月已经排好`, loose && `${loose} 位没有固定规律`].filter(Boolean).join("，");
+}
+
 /** 按规律铺满目标月；学生整天「空出」的日子跳过 */
 export function draftItems(patterns: Pattern[], month: string, studentId: string, entries: Entry[], newId: () => string): PlanItem[] {
   const [from, to] = monthRange(month);
