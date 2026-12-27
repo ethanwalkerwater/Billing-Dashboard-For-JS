@@ -64,7 +64,8 @@ export async function apply(deps: Deps, actor: string, changes: Change[], opt: A
     const moved = !old || old.startsAt !== e.startsAt || old.endsAt !== e.endsAt || old.place !== e.place || JSON.stringify(old.seats.map((s) => [s.teachers, s.students, !!s.cancel])) !== JSON.stringify(e.seats.map((s) => [s.teachers, s.students, !!s.cancel]));
     if (moved) conflicts.push(...findConflicts(e, [...rest, ...after]));
   }
-  if (conflicts.some((c) => c.level === "stop")) fail(409, "时间撞上了，没有保存", { conflicts });
+  // 撤回一律放行：回到原来的样子，原来就撞着的照旧标成撞课
+  if (opt.via !== "undo" && conflicts.some((c) => c.level === "stop")) fail(409, "时间撞上了，没有保存", { conflicts });
   if (conflicts.length && !opt.allowWarn) fail(409, "有需要留意的地方", { conflicts, confirm: true });
 
   const creates: { entry: Entry; seat: Seat }[] = [];

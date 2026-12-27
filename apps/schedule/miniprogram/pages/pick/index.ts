@@ -1,3 +1,4 @@
+import { matches } from "../../../src/domain/pinyin";
 import type { Person } from "../../../src/domain/types";
 import { app, bar, people, tap } from "../../lib";
 
@@ -14,7 +15,7 @@ Page({
   },
   draw() {
     const k = this.data.q.trim().toLowerCase(), all = this.all as Person[], sub = (p: Person) => (p.role === "teacher" ? p.subjects?.slice(0, 2).join("、") : p.code) ?? "";
-    this.setData({ list: all.filter((p) => !k || `${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`.toLowerCase().includes(k)).slice(0, 80).map((p) => ({ id: p.id, name: p.name, sub: sub(p), on: this.value.includes(p.id) })), chosen: this.value.map((id: string) => ({ id, name: all.find((p) => p.id === id)?.name ?? id })) });
+    this.setData({ list: all.filter((p) => matches(`${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`, k)).slice(0, 80).map((p) => ({ id: p.id, name: p.name, sub: sub(p), on: this.value.includes(p.id) })), chosen: this.value.map((id: string) => ({ id, name: all.find((p) => p.id === id)?.name ?? id })) });
   },
   type(e: any) { this.setData({ q: e.detail.value }); this.draw(); },
   clear() { this.setData({ q: "" }); this.draw(); },

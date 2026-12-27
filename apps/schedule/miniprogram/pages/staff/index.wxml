@@ -41,18 +41,20 @@
         <view class="q2" data-id="{{item.entry}}" bindtap="edit"><view class="i s k-{{item.kind}}"></view><text>{{item.slot}}</text><text wx:if="{{item.with}}" class="quiet">{{item.with}}</text></view>
         <view wx:if="{{item.note}}" class="said">{{item.note}}</view>
         <view wx:if="{{item.also}}" class="also"><view class="i s i-circle-alert"></view><text>{{item.also}}</text></view>
-        <view wx:if="{{item.move || item.cover}}" class="chips"><view wx:for="{{item.slots}}" wx:key="t" wx:for-item="s" class="chip low {{item.pick === s.startsAt ? 'on' : ''}}" data-r="{{item.id}}" data-s="{{s.startsAt}}" bindtap="slot">{{s.t}}{{s.mine ? '，对方挑的' : ''}}</view><picker wx:if="{{item.move}}" mode="multiSelector" range="{{when}}" value="{{item.at}}" data-r="{{item.id}}" bindchange="own"><view class="chip low {{item.own ? 'on' : ''}}">{{item.own || '自选时间'}}</view></picker></view>
+        <view wx:if="{{item.move && item.slots.length}}" class="quiet both">师生都空的时间</view>
+        <view wx:if="{{item.move || item.cover}}" class="picks"><view wx:for="{{item.slots}}" wx:key="startsAt" wx:for-item="s" class="pk {{item.pick === s.startsAt ? 'on' : ''}}" data-r="{{item.id}}" data-s="{{s.startsAt}}" bindtap="slot" hover-class="down" aria-role="radio" aria-checked="{{item.pick === s.startsAt}}"><view class="b">{{s.t}}</view><view wx:if="{{s.d}}" class="quiet">{{s.d}}</view></view><picker wx:if="{{item.move}}" mode="multiSelector" range="{{when}}" value="{{item.at}}" data-r="{{item.id}}" bindchange="own"><view class="pk own {{item.own ? 'on' : ''}}"><view class="b">{{item.own || '自选时间'}}</view></view></picker></view>
         <picker wx:elif="{{item.tiered}}" range="{{tiers}}" value="{{item.tierAt}}" data-r="{{item.id}}" bindchange="tier"><view class="tier"><text class="quiet">收费</text>{{item.tierT}}<view class="i s i-chevron-down"></view></view></picker>
         <view wx:if="{{item.bad}}" class="why">{{item.bad}}</view>
         <input class="reply" value="{{item.reply}}" data-r="{{item.id}}" bindinput="reply" placeholder="给对方回一句" placeholder-class="ph" cursor-spacing="90" />
-        <view class="two"><button class="btn sm" hover-class="down" data-r="{{item.id}}" data-s="rejected" bindtap="resolve">不同意</button><button class="btn sm primary" hover-class="down" data-r="{{item.id}}" data-s="done" disabled="{{busy || (item.direct && (((item.move || item.cover) && !item.pick) || item.stop))}}" bindtap="resolve">{{!item.direct ? (item.entry ? '已在飞书改好' : '知道了') : item.warned ? '仍然改' : item.move ? '改时间' : item.cover && item.pick !== item.cancelAt ? '就这样改' : '取消这节课'}}</button></view>
+        <view class="two"><button class="btn sm" hover-class="down" data-r="{{item.id}}" data-s="rejected" bindtap="resolve">不同意</button><button class="btn sm primary" hover-class="down" data-r="{{item.id}}" data-s="done" disabled="{{busy || (item.direct && (((item.move || item.cover) && !item.pick) || item.stop))}}" bindtap="resolve">{{!item.direct ? (item.entry ? '已在飞书改好' : '知道了') : item.warned ? '仍然改' : item.move && !item.pick ? '先选一个时间' : item.cover && !item.pick ? '先选怎么安排' : item.move ? '改时间' : item.cover && item.pick !== item.cancelAt ? '就这样改' : '取消这节课'}}</button></view>
       </view>
-      <block wx:if="{{past.length}}"><view class="gt old">处理过</view><view wx:for="{{past}}" wx:key="id" class="ps"><view><text class="b who">{{item.who}}</text>{{item.act}}</view><view class="quiet">{{item.slot}}</view><view>{{item.end}}</view><view wx:if="{{item.cur}}" class="quiet">现在是 {{item.cur}}</view></view></block>
+      <block wx:if="{{past.length}}"><view class="gt old">处理过</view><view wx:for="{{past}}" wx:key="id" class="ps"><view><text class="b who">{{item.who}}</text>{{item.act}}</view><view class="quiet">{{item.slot}}</view><view>{{item.end}}</view><view wx:if="{{item.cur}}" class="quiet">现在是 {{item.cur}}</view><view wx:if="{{item.back}}" class="undo" data-id="{{item.id}}" bindtap="undoPast" hover-class="down" aria-role="button">撤回</view></view></block>
     </view>
   </scroll-view>
 
   <block wx:elif="{{tab === 'plans'}}">
     <view class="tools wide" wx:if="{{plans}}"><button wx:if="{{rest}}" class="btn sm" hover-class="down" disabled="{{busy}}" bindtap="draftAll">给其余 {{rest}} 位起草</button><button wx:if="{{ready}}" class="btn sm primary" hover-class="down" disabled="{{busy || phase < 2}}" bindtap="publishAll">发布已确认的 {{ready}} 份</button></view>
+    <view wx:if="{{plans && stuck}}" class="stuck"><view class="i s i-triangle-alert"></view>{{stuck}}撞课，这次先不发</view>
     <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" refresher-enabled refresher-triggered="{{pulling}}" bindrefresherrefresh="pull"><view class="list rise">
       <view wx:if="{{!plans}}" class="sk"></view>
       <view wx:elif="{{!plans.length}}" class="empty">还没有草稿</view>
@@ -67,7 +69,7 @@
       <view wx:if="{{thinking}}" class="dots"><view></view><view></view><view></view></view>
       <view wx:if="{{aiErr}}" class="why">{{aiErr}}</view>
       <view wx:if="{{ans}}" class="ans rise">
-        <view wx:if="{{ans.heard}}">{{ans.heard}}</view><view wx:if="{{ans.ask}}">{{ans.ask}}</view>
+        <view wx:if="{{ans.heard}}" class="heard">{{ans.heard}}</view><view wx:if="{{ans.ask}}">{{ans.ask}}</view>
         <view wx:for="{{ans.groups}}" wx:key="i" wx:for-item="g" class="grp">
           <view wx:if="{{g.title}}" class="gt">{{g.title}}</view>
           <view wx:if="{{g.done}}" class="okay"><view class="i i-check"></view>{{g.options[g.pick].title}}，已写进课表</view>

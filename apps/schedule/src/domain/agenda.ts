@@ -48,5 +48,5 @@ export function feeHint(l: Pick<Lesson, "startsAt" | "kind">, now: number, reaso
   if (l.kind === "evening") return "";
   if (reason === "sick") return "病假一般不收费，以教务回复为准";
   const { rate } = cancellationTier({ startMs: l.startsAt }, now, reason);
-  return rate ? `离上课不到 ${rate === 0.3 ? 6 : 2} 小时，按规则可能要收这节课的 ${Math.round(rate * 100)}%，以教务回复为准` : "";
+  return rate ? `离上课不到 ${rate === 0.3 ? 6 : 2} 小时，按规则可能要收这节课的 ${Math.round(rate * 100)}%，以教务回复为准` : "现在请假不收费，以教务回复为准";
 }

@@ -1,14 +1,15 @@
 import { ArrowLeft, Check, CircleAlert, CircleDashed, Clock, MoveRight, Plus, Search, Send, Trash2, TriangleAlert } from "lucide-react";
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { changedFrom, checkPlan, stillAsked } from "@/domain/plan";
+import { matches } from "@/domain/pinyin";
+import { changedFrom, checkPlan, itemSlot, planEntries, stillAsked } from "@/domain/plan";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { PLACES, byPlan, planLabel, planState } from "@/domain/types";
 import type { PlanItem } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { Combo, ConflictMark, DatePick, Failed, Glyph, PeoplePicker, Pop, Select, Sheet, Skeleton, SureButton, TimePick, useToast } from "../ui";
-import { shortTitle } from "@/domain/staff";
+import { freeStarts, shortTitle } from "@/domain/staff";
 import { useFlip } from "../motion";
 import { Bar } from "./Bar";
 import { useEntries } from "./Board";
@@ -49,10 +50,11 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
   const fits = (id: Step, p: PlanRow) => (id === "clash" ? p.status !== "published" && Object.values(p.conflicts).flat().some((c) => c.level === "stop") : STEPS.find((s) => s.id === id)!.has.includes(planState(p)));
   const tally = STEPS.map((s) => ({ ...s, n: plans.filter((p) => fits(s.id, p)).length })).filter((s) => s.n);
   const [q, setQ] = useState(""), k = useDeferredValue(q).trim().toLowerCase();
-  const listed = plans.filter((p) => (!only || fits(only, p)) && (!k || name(p.studentId).toLowerCase().includes(k)));
+  const listed = plans.filter((p) => (!only || fits(only, p)) && matches(name(p.studentId), k));
   const cur = plans.find((p) => p.id === open);
   useEffect(() => { if (!cur && plans.length && !narrow()) setOpen(plans[0].id); }, [cur, plans]);
-  const [, redraw] = useState(0);
+  const [turn, redraw] = useState(0), [fresh, renew] = useState(0);
+  void turn;
   // 试过起草、没有固定规律的，不再算进「其余几位」
   const [none, setNone] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => setNone(new Set()), [month]);
@@ -92,7 +94,7 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
         <><div className="tally" role="group" aria-label="进度">{tally.map((s) => { const I = s.id === "clash" ? TriangleAlert : ICON[s.has[0]]; return <button key={s.id} className={`p-${s.id}`} style={{ flexGrow: s.n }} aria-pressed={only === s.id} onClick={() => { const on = only === s.id ? null : s.id; setOnly(on); if (on && !narrow()) setOpen(plans.find((p) => fits(s.id, p))!.id); }}><I size={14} strokeWidth={2.4} /><b>{s.n}</b>{s.label}</button>; })}</div><div className={`split${cur ? " has-cur" : ""}`}>
           <div className="plan-side">{plans.length > 12 && <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="找学生" aria-label="找学生" /></label>}<ul className="plan-list">{listed.map((p) => { const bad = Object.values(p.conflicts).flat().filter((c) => c.level === "stop").length; return (
             <li key={p.id}><button aria-current={p.id === cur?.id} onClick={() => setOpen(p.id)}><b title={name(p.studentId)}>{short(name(p.studentId))}</b><span className="n">{p.items.length} 节</span>{unsaved.has(keyOf(p)) ? <span className="mark">没保存</span> : <PlanBadge plan={p} />}{bad > 0 && <span className="mark stop only" title="撞课"><TriangleAlert size={13} strokeWidth={2.4} aria-label="撞课" /></span>}</button></li>); })}</ul>{!listed.length && <p className="quiet none">没有找到</p>}</div>
-          {cur && <PlanDetail back={() => setOpen(null)} key={keyOf(cur)} plan={cur} all={plans} busy={busy} run={run} takeBack={takeBack} touched={() => redraw((n) => n + 1)} />}
+          {cur && <PlanDetail back={() => setOpen(null)} key={`${keyOf(cur)}#${fresh}`} plan={cur} renew={() => renew((n) => n + 1)} all={plans} busy={busy} run={run} takeBack={takeBack} touched={() => redraw((n) => n + 1)} />}
         </div></>)}
     </section>
   );
@@ -104,12 +106,23 @@ const STEPS: { id: Step; label: string; has: ReturnType<typeof planState>[] }[] 
 const SendBtn = ({ left, disabled, onSend, children }: { left: string; disabled: boolean; onSend: () => void; children: ReactNode }) => (left ? <SureButton className="btn sm primary" sure={`${left}还没改，仍然发`} disabled={disabled} onSure={onSend}><Send size={14} />{children}</SureButton> : <button className="btn sm primary" disabled={disabled} onClick={onSend}><Send size={14} />{children}</button>);
 interface Published { plan: string; ids: string[] }
 
-function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: () => void; takeBack: (l: Published[]) => object; all: PlanRow[]; touched: () => void; plan: PlanRow; busy: string; run: (k: string, fn: () => Promise<Say>) => Promise<void> }) {
+function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { renew: () => void; back: () => void; takeBack: (l: Published[]) => object; all: PlanRow[]; touched: () => void; plan: PlanRow; busy: string; run: (k: string, fn: () => Promise<Say>) => Promise<void> }) {
   const { name, people, now, me } = useStaff();
   const toast = useToast();
   const dragged = useRef(false), [, redraw] = useState(0);
+  const [hold, setHold] = useState<{ x: number; y: number; at: number; bad: string; stop: boolean } | null>(null);
   const [items, set] = useState<PlanItem[]>(unsaved.get(keyOf(plan)) ?? plan.items);
   const setItems = (next: PlanItem[]) => { const same = JSON.stringify(next) === JSON.stringify(plan.items); if (same) unsaved.delete(keyOf(plan)); else unsaved.set(keyOf(plan), next); set(next); touched(); };
+  // 每动一下都能单独退回去（提示条上的「撤回」或 ⌘Z），不用全部放弃
+  const latest = useRef(items), alive = useRef(true);
+  latest.current = items;
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const undoable = (text: string, back: (now: PlanItem[]) => PlanItem[], bad = false) => toast({ text, bad, action: { label: "撤回", run: () => {
+    const sort = (l: PlanItem[]) => l.sort((a, b) => a.startsAt - b.startsAt), kept = unsaved.get(keyOf(plan));
+    if (alive.current) setItems(sort(back(latest.current)));
+    else if (kept) { unsaved.set(keyOf(plan), sort(back(kept))); renew(); }
+    else toast({ text: "这份已经保存过，请直接拖回去", bad: true });
+  } } });
   const [note, write] = useState(notes.get(plan.id) ?? (plan.status === "changes" ? "" : plan.note));
   const setNote = (v: string) => { notes.set(plan.id, v); write(v); };
   const [edit, setEdit] = useState<string | null>(null);
@@ -125,7 +138,9 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
   // 边改边查，不等保存
   const live = useEntries(from, to);
   const conflicts = useMemo(() => (live.entries ? Object.fromEntries(checkPlan({ ...plan, items }, live.entries, all)) : plan.conflicts), [items, live.entries, plan, all]);
-  const stop = Object.values(conflicts).flat().some((c) => c.level === "stop");
+  const firstBad = items.flatMap((x) => (conflicts[x.id] ?? []).filter((c) => c.level === "stop").map((c) => conflictText(c, name)))[0], stop = !!firstBad;
+  /** 这一节挪到 startsAt 会撞上什么 */
+  const hits = (x: PlanItem, startsAt: number) => checkPlan({ ...plan, items: items.map((i) => (i.id === x.id ? { ...i, startsAt, endsAt: startsAt + x.endsAt - x.startsAt } : i)) }, live.entries ?? [], all).get(x.id) ?? [];
   const cal = useRef<HTMLDivElement>(null);
   useFlip(cal, plan.id);
   // 小卡片贴着选中的那节；改了日期，那节换了格子，卡片跟过去
@@ -165,16 +180,20 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
       el.style.transform = `translate(${m.clientX - x0}px,${m.clientY - y0 + scrollY - sy}px)`;
       const c = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-pday]") ?? null;
       if (c !== over) { over?.classList.remove("over"); c?.classList.add("over"); over = c; }
+      const s = c ? Number(c.dataset.pday) + x.startsAt - dayStart(x.startsAt) : 0, cs = !c || s === x.startsAt ? [] : hits(x, s), worst = cs.find((k) => k.level === "stop") ?? cs[0];
+      setHold(c ? { x: m.clientX, y: m.clientY, at: s, stop: s <= now || worst?.level === "stop", bad: s <= now ? "这个时间已经过了" : worst ? conflictText(worst, name) : "" } : { x: m.clientX, y: m.clientY, at: 0, stop: true, bad: `只能在 ${Number(plan.month.slice(5))} 月里挪` });
     };
     const end = (keep: boolean) => {
       removeEventListener("pointermove", move); removeEventListener("pointerup", up); removeEventListener("pointercancel", off); removeEventListener("keydown", key);
-      over?.classList.remove("over");
+      over?.classList.remove("over"); setHold(null);
       if (!dragged.current) return;
       const day = over && Number(over.dataset.pday), s = day ? day + x.startsAt - dayStart(x.startsAt) : 0, go = keep && !!day && s !== x.startsAt && s > now;
       // 先记下手上的位置再松开，换格子时从手上滑过去
       redraw((n) => n + 1);
       requestAnimationFrame(() => { el.classList.remove("held"); delete el.dataset.drag; el.style.transform = ""; el.style.pointerEvents = ""; if (go) patch(x.id, { startsAt: s, endsAt: s + x.endsAt - x.startsAt }); else redraw((n) => n + 1); });
-      if (keep && day && s !== x.startsAt && s <= now) toast({ text: "没挪：那个时间已经过了", bad: true });
+      if (go) { const hit = hits(x, s).find((k) => k.level === "stop"); undoable(`${hit ? "撞课，" : ""}已挪到${dayLabel(s)} ${clock(s)}`, (l) => l.map((i) => (i.id === x.id ? { ...i, startsAt: x.startsAt, endsAt: x.endsAt } : i)), !!hit); }
+      else if (keep && !day) toast({ text: `没挪：只能在 ${Number(plan.month.slice(5))} 月里挪`, bad: true });
+      else if (keep && day && s !== x.startsAt) toast({ text: "没挪：那个时间已经过了", bad: true });
       setTimeout(() => { dragged.current = false; }, 0);
     };
     const up = () => end(true), off = () => end(false), key = (k: KeyboardEvent) => { if (k.key === "Escape") end(false); };
@@ -195,22 +214,23 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back }: { back: (
       </header>
       {plan.message && <blockquote>{plan.message}</blockquote>}
       {told.length > 0 && <p className="quiet">家长上次说：{told.join("；")}</p>}
-      {stop && !locked && <p className="why">{plan.status === "confirmed" || plan.status === "sent" ? "有课撞上了，改好才能发布" : "有课撞上了，改好才能发给家长"}</p>}
-      {!locked && (plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}
+      {!locked && <div className="plan-line">{(plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}{stop && <p className="why"><TriangleAlert size={14} strokeWidth={2.4} />{firstBad}，改好才能{!dirty && (plan.status === "confirmed" || plan.status === "sent") ? "发布" : "发给家长"}</p>}</div>}
       <div ref={cal}>{narrow() ? <div className="dl">{items.map((x) => { const cs = conflicts[x.id] ?? [], fixed = changedFrom(x, plan.items), no = x.reply && !x.reply.ok && !fixed; return (
         <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}{fixed && <p className="fixed">已改</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
         {weeks.map((w) => <div className="plan-week" key={w}>{WEEKDAYS.map((_, i) => { const d = w + i * DAY, out = d < from || d >= to; return (
           <div key={d} data-pday={out ? undefined : d} className={`plan-day${out ? " out" : locked || d < dayStart(now) ? "" : " can"}`} onClick={(ev) => { if (!out && !locked && !edit && !dragged.current && d >= dayStart(now) && ev.target === ev.currentTarget) add(d); }}><b>{Number(dateKey(d).slice(8))}</b>{!out && items.filter((x) => dateKey(x.startsAt) === dateKey(d)).map((x) => { const cs = conflicts[x.id] ?? []; const fixed = changedFrom(x, plan.items), no = x.reply && !x.reply.ok && !fixed; return (
-            <button key={x.id} data-item={x.id} data-flip={x.id} onPointerDown={(ev) => drag(ev, x)} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => { if (dragged.current) return; if (edit === x.id) shut(); else show(x.id); }}><span><Glyph kind={x.kind} /><time>{clock(x.startsAt)}</time><b>{shortTitle(x.title) || "选科目"}</b></span>{no && <em>{x.reply!.note || "想换时间"}</em>}{fixed && <em className="fixed">已改</em>}</button>); })}{!out && plan.items.filter((w0) => dateKey(w0.startsAt) === dateKey(d)).map((w0) => { const is = items.find((x) => x.id === w0.id); return is && dayStart(is.startsAt) !== d && <span key={`was${w0.id}`} className="was">{clock(w0.startsAt)}<MoveRight size={12} />{dayLabel(is.startsAt)}</span>; })}</div>); })}</div>)}
+            <button key={x.id} data-item={x.id} data-flip={x.id} onPointerDown={(ev) => drag(ev, x)} disabled={locked} aria-current={edit === x.id} className={`slot k-${x.kind}${no ? " no" : ""}${cs.some((c) => c.level === "stop") ? " clash" : ""}`} onClick={() => { if (dragged.current) return; if (edit === x.id) shut(); else show(x.id); }}><span>{x.kind !== "one" && <Glyph kind={x.kind} />}<time>{clock(x.startsAt)}</time><b>{shortTitle(x.title) || "选科目"}</b></span>{no && <em>{x.reply!.note || "想换时间"}</em>}{fixed && <em className="fixed">已改</em>}</button>); })}{!out && plan.items.filter((w0) => dateKey(w0.startsAt) === dateKey(d)).map((w0) => { const is = items.find((x) => x.id === w0.id); return is && dayStart(is.startsAt) !== d && <span key={`was${w0.id}`} className="was">{clock(w0.startsAt)}<MoveRight size={12} />{dayLabel(is.startsAt)}</span>; })}</div>); })}</div>)}
       </div>}</div>
+      {hold && <div className={`drag-tip${hold.stop ? " bad" : ""}`} style={{ left: Math.min(hold.x + 16, innerWidth - 300), top: Math.min(hold.y + 18, innerHeight - 90) }}>{hold.at > 0 && <b>{dayLabel(hold.at)} {clock(hold.at)}</b>}{hold.bad && <span>{hold.bad}</span>}</div>}
       {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? [], day = dayStart(x.startsAt), a = minuteOfDay(x.startsAt), b = minuteOfDay(x.endsAt), len = x.endsAt - x.startsAt, his = [...new Set(staff.filter((t) => x.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))];
         const fields = <div className="rows">
           <div className="row"><span className="lb">科目</span><div className="ct"><Combo label="科目" value={x.title} placeholder="选科目或输入" free="加一个新科目" onChange={(title) => patch(x.id, { title, types: title.split(/[、,，]/).map((t) => t.trim()).filter(Boolean) })} groups={[{ name: his.length ? "老师教的" : "", items: his }, { name: his.length ? "其他科目" : "", items: [...new Set([...items.map((i) => i.title).filter(Boolean), ...staff.flatMap((t) => t.subjects ?? [])])] }]} /></div></div>
           <div className="row"><span className="lb">老师</span><div className="ct"><PeoplePicker people={staff} value={x.teachers} onChange={(v) => patch(x.id, { teachers: v })} label="老师" placeholder="选老师" /></div></div>
           <div className="row"><span className="lb">时间</span><div className="ct when"><DatePick now={now} value={day} min={from} max={to - DAY} onChange={(d) => patch(x.id, { startsAt: d + a * 60000, endsAt: d + a * 60000 + len })} /><span className="tt"><TimePick label="开始" value={a} onChange={(m) => patch(x.id, { startsAt: day + m * 60000, endsAt: Math.min(day + m * 60000 + len, day + 1425 * 60000) })} />–<TimePick label="结束" from={a} value={b} onChange={(m) => { if (m > a) patch(x.id, { endsAt: day + m * 60000 }); }} /></span></div></div>
           <div className="row"><span className="lb">地点</span><div className="ct"><div className="tiles" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === x.place} onClick={() => patch(x.id, { place: p })}>{p}</button>)}</div></div></div>
-          {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}</div>;
-        const cut = <button className="btn sm" onClick={() => { setItems(items.filter((i) => i.id !== x.id)); shut(); }}><Trash2 size={14} />去掉这节</button>;
+          {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}
+          {cs.some((c) => c.level === "stop") && ((free) => free.length > 0 && <div className="row"><span className="lb">当天能排</span><div className="ct chips">{free.map((t) => <button type="button" key={t} onClick={() => patch(x.id, { startsAt: t, endsAt: t + len })}>{clock(t)}</button>)}</div></div>)(freeStarts({ title: x.title, ...itemSlot(x, plan.studentId) }, [...(live.entries ?? []), ...planEntries({ ...plan, items: items.filter((i) => i.id !== x.id) })], now))}</div>;
+        const cut = <button className="btn sm" onClick={() => { setItems(items.filter((i) => i.id !== x.id)); shut(); undoable(`去掉了${dayLabel(x.startsAt)} ${x.title}`, (l) => [...l, x]); }}><Trash2 size={14} />去掉这节</button>;
         return narrow() ? <Sheet key={x.id} title={x.title || "新的一节"} dirty={JSON.stringify(items) !== before.current.seen} onClose={() => { setItems(before.current.base); shut(); }} footer={<>{cut}<div className="grow" /><button className="btn primary" onClick={shut}>好了</button></>}>{fields}</Sheet>
           : anchor && <Pop key={x.id} at={anchor} side="beside" className="peek wide" label="改这一节" onClose={shut}><header className={`k-${x.kind}`}><i className="tile"><Glyph kind={x.kind} size={17} /></i><div><h2>{x.title || "新的一节"}</h2><p>{dayLabel(x.startsAt)} {WEEKDAYS[weekday(x.startsAt)]} {span(x.startsAt, x.endsAt)}</p></div></header>{fields}<footer>{cut}<div className="grow" /><button className="btn sm primary" onClick={shut}>好了</button></footer></Pop>; })}
     </div>

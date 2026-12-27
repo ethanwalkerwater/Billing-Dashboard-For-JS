@@ -145,6 +145,9 @@ export interface ChangeRequest {
   /** 提交那一刻的收费档位，之后处理多晚都按它 */
   tier: string;
   createdAt: number;
+  /** 批的时候改了课表哪几条记录，「处理过」里靠它撤回 */
+  logs?: string[];
+  closedAt?: number;
   /** 提交时那节课是什么样。课后来又改了，记录里还是当时的 */
   about?: string;
   /** 对方自己挑的几个开始时间，按先后 */

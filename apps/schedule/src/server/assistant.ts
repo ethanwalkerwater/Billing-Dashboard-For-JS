@@ -68,6 +68,8 @@ function strangerIn(text: string, people: Person[]): string {
   const m = /(?:给|帮|把|取消|挪)([\u4e00-\u9fa5]{2,3}?)(?=老师|同学|明天|后天|今天|下|这|周|每|排|安排|加|的|请假|[\d０-９]|$)/.exec(text.replace(/\s/g, ""));
   return m && !/老师|学生|同学|大家|所有|全部|全体|每|剩|其余|其他|他|她|我|这|那|一节|课/.test(m[1]) && !people.some((p) => p.name.includes(m[1])) ? m[1] : "";
 }
+/** 英文名和后面的汉字之间空一格 */
+const gap = (s: string) => (/\w$/.test(s) ? `${s} ` : s);
 type Part = Omit<Proposal, "by">;
 const days = (ds: number[]) => ds.map((d) => WEEKDAYS[d]).join("、");
 
@@ -90,13 +92,14 @@ async function arrange(i: Intent, ctx: Ctx, recent: Entry[], name: (id: string) 
   const single = to - from <= DAY;
   const window: [number, number] = i.toStart !== null ? [i.toStart, i.toStart + minutes] : i.window ?? [600, 1260];
   const perWeek = single ? 1 : i.perWeek ?? Math.max(1, past.filter((p) => p.types.includes(subject)).length);
-  const entries = [...(await ctx.load(from - DAY, to + DAY)), ...((await ctx.drafts?.(from - DAY, to + DAY)) ?? [])];
+  const drafts = (await ctx.drafts?.(from - DAY, to + DAY)) ?? [], entries = [...(await ctx.load(from - DAY, to + DAY)), ...drafts];
+  const waiting = drafts.filter((e) => e.startsAt >= from && e.startsAt < to && studentsOf(e).includes(student)).length;
   const options = propose({ students: i.students, teachers, types: [subject], kind: i.students.length > 1 ? "group" : "one", place: last?.place ?? "文定", minutes, perWeek, from, to, weekdays: single ? [] : i.weekdays, window }, entries, ctx.now);
   // 已经固定在上的先说出来，免得加完才发现一周三节
   const had = new Map<string, number>();
   if (!single) for (const e of [...entries].sort((x, y) => weekday(x.startsAt) - weekday(y.startsAt) || minuteOfDay(x.startsAt) - minuteOfDay(y.startsAt))) if (e.startsAt >= from && e.startsAt < to && familyOf(e.kind) === "lesson" && !isCancelled(e) && studentsOf(e).includes(student)) { const k = `${WEEKDAYS[weekday(e.startsAt)]} ${clock(e.startsAt)} ${e.title}`; had.set(k, (had.get(k) ?? 0) + 1); }
   const has = [...had].filter(([, n]) => n > 1).map(([k]) => k).slice(0, 4);
-  const heard = `给${i.students.map(name).join("、")}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，每周 ${perWeek} 次`}，每次 ${minutes / 60} 小时${i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}${has.length ? `。${name(student)}这段时间已有${has.join("、")}` : ""}`;
+  const heard = `给${gap(i.students.map(name).join("、"))}排${subject}，${single ? dayLabel(from) : `${dayLabel(from)}到${dayLabel(to - 1)}，每周 ${perWeek} 次`}，每次 ${minutes / 60} 小时${i.weekdays.length && !single ? `，只排${days(i.weekdays)}` : ""}${has.length ? `\n这段时间已经固定在上：\n${has.join("\n")}` : ""}${waiting ? `\n草稿里已有 ${waiting} 节` : ""}`;
   if (!options.length) return { heard, groups: [], ask: "这个范围里老师和学生没有共同的空。可以放宽日期、时间，或换一位老师。" };
   const months = new Set(options.flatMap((o) => o.slots.map((s) => monthKey(s.startsAt)))), [month] = months;
   return {

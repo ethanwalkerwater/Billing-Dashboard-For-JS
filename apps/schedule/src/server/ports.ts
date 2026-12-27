@@ -42,7 +42,7 @@ export interface Store {
   requests(): Promise<ChangeRequest[]>;
   addRequest(r: ChangeRequest): Promise<void>;
   /** 只有还没处理的才改得动，两位教务同时点只有一位成功 */
-  closeRequest(id: string, patch: Pick<ChangeRequest, "status" | "reply" | "result">): Promise<boolean>;
+  closeRequest(id: string, patch: Pick<ChangeRequest, "status" | "reply" | "result" | "logs" | "closedAt">): Promise<boolean>;
   /** 撤回处理：已处理的回到待处理 */
   reopenRequest(id: string): Promise<boolean>;
   people(): Promise<Person[]>;

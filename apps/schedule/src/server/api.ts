@@ -220,9 +220,9 @@ export function createApi(deps: Deps) {
       // 同一节课别人也提了申请：课一改，那条要么办好了，要么已经没有意义，不留着让教务再批一次
       if (was) also = (await store.requests()).filter((r) => r.id !== id && r.entryId === was.id && r.status === "open").flatMap((r) => { const t = is && isCancelled(is) ? "这节课已取消" : settledBy(r, was, is, !!is && dayStart(is.startsAt) !== dayStart(was.startsAt)); return t === null ? [] : [{ id: r.id, result: t }]; });
     }
-    if (!(await store.closeRequest(id, { status, reply: str(body.reply, 500), result }))) fail(409, "这条申请刚被别人处理了", { stale: true });
+    if (!(await store.closeRequest(id, { status, reply: str(body.reply, 500), result, logs, closedAt: now() }))) fail(409, "这条申请刚被别人处理了", { stale: true });
     const closed = [id];
-    for (const r of also) if (await store.closeRequest(r.id, { status: "done", reply: "", result: r.result }).catch(() => false)) closed.push(r.id);
+    for (const r of also) if (await store.closeRequest(r.id, { status: "done", reply: "", result: r.result, logs, closedAt: now() }).catch(() => false)) closed.push(r.id);
     await drop("requests");
     return ok({ logs, closed });
   }
@@ -237,7 +237,7 @@ export function createApi(deps: Deps) {
       const old = was.find((e) => e.id === r.entryId), is = done.entries.find((e) => e.id === r.entryId);
       // AI 给请假老师挪课总是挪到别的天；同一天里动一下不算
       const result = old ? settledBy(r, old, is, ai && !!is && dayStart(is.startsAt) !== dayStart(old.startsAt)) : null;
-      if (result !== null && (await store.closeRequest(r.id, { status: "done", reply: "", result }).catch(() => false))) closed.push(r.id);
+      if (result !== null && (await store.closeRequest(r.id, { status: "done", reply: "", result, logs: done.logs, closedAt: now() }).catch(() => false))) closed.push(r.id);
     }
     if (closed.length) await drop("requests");
     return { ...done, closed };
@@ -311,7 +311,7 @@ export function createApi(deps: Deps) {
     }
     if (path === "/requests" && method === "GET") {
       const list = await requestsNow();
-      if (role !== "staff") return ok({ requests: list.filter((r) => people.includes(r.personId)).map(({ tier: _t, result: _r, ...r }) => r) });
+      if (role !== "staff") return ok({ requests: list.filter((r) => people.includes(r.personId)).map(({ tier: _t, result: _r, logs: _l, ...r }) => r) });
       const ids = new Map((await store.byIds([...new Set(list.map((r) => r.entryId))].slice(0, 200))).map((e) => [e.id, e]));
       return ok({ requests: list.map((r) => ({ ...r, who: name(r.personId), entry: ids.get(r.entryId) ?? null })) });
     }

@@ -27,9 +27,10 @@ export function Sync() {
   if (!data) return error ? <Failed text={error} retry={reload} /> : <Skeleton />;
   const { settings: s, consumers } = data;
   const left = consumers.filter((c) => !s.moved.includes(c.id)).length, stale = s.checked && now - s.checked.at > 864e5;
-  const run = async (key: string, fn: () => Promise<string | void>) => { setBusy(key); try { const t = await fn(); if (t) toast({ text: t }); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(""); invalidate("/sync"); invalidate("/logs"); };
+  const run = async (key: string, fn: () => Promise<string | void>, back?: () => void) => { setBusy(key); try { const t = await fn(); if (t) toast({ text: t, action: back && { label: "撤回", run: back } }); } catch (e) { toast({ text: (e as Error).message, bad: true }); } setBusy(""); invalidate("/sync"); invalidate("/logs"); };
   const month = addMonths(monthKey(now), Number(off)), label = (n: number) => `${Number(addMonths(monthKey(now), n).slice(5))} 月`;
-  const check = () => run("check", async () => { const r = await call<{ rows: number; diffs: RowDiff[] }>("POST", "/sync/check", { month }); setDiffs(r.diffs); });
+  const check = () => run("check", async () => { const r = await call<{ rows: number; diffs: RowDiff[] }>("POST", "/sync/check", { month }); setDiffs(r.diffs); return r.diffs.length ? `${label(Number(off))}有 ${r.diffs.length} 处不一样` : `${label(Number(off))}核对过了，${r.rows} 行都一样`; });
+  const change = (key: string, body: Partial<Settings>, was: Partial<Settings>, text: string) => run(key, async () => { await call("POST", "/settings", body); return text; }, () => void run(key, async () => { await call("POST", "/settings", was); return "已撤回"; }));
   const pull = () => run("pull", async () => { const r = await call<{ changed: number }>("POST", "/sync/pull", { month }); setDiffs(null); invalidate("/entries"); return r.changed ? `更新了 ${r.changed} 个日程` : "本来就是最新的"; });
   const move = (phase: number) => run("phase", async () => { await call("POST", "/settings", { phase }); invalidate("/me"); return `已切到「${STEPS[phase - 1][0]}」`; });
   return (
@@ -45,8 +46,8 @@ export function Sync() {
       <div className="two">
         <div>
           <h2>改读新课表的服务<span className="quiet">{consumers.length - left} / {consumers.length}</span></h2>
-          <ul className="consumers">{consumers.map((c) => { const on = s.moved.includes(c.id); return <li key={c.id}><div><b>{c.name}</b><span className="quiet">{on ? "读新课表" : `读飞书：${c.reads}`}</span></div><Switch label={`${c.name}改读新课表`} on={on} disabled={!!busy} onChange={() => void run("moved", async () => { await call("POST", "/settings", { moved: on ? s.moved.filter((x) => x !== c.id) : [...s.moved, c.id] }); return on ? `${c.name}记回读飞书` : `${c.name}记为读新课表`; })} /></li>; })}</ul>
-          <div className="opt-row"><div><b>AI 方案没有提醒时直接执行</b><span>只有一个方案才会，改完能撤回</span></div><Switch label="AI 直接执行" on={s.aiAuto} disabled={!!busy} onChange={() => void run("auto", async () => { await call("POST", "/settings", { aiAuto: !s.aiAuto }); })} /></div>
+          <ul className="consumers">{consumers.map((c) => { const on = s.moved.includes(c.id); return <li key={c.id}><div><b>{c.name}</b><span className="quiet">{on ? "读新课表" : `读飞书：${c.reads}`}</span></div><Switch label={`${c.name}改读新课表`} on={on} disabled={!!busy} onChange={() => void change("moved", { moved: on ? s.moved.filter((x) => x !== c.id) : [...s.moved, c.id] }, { moved: s.moved }, on ? `${c.name}记回读飞书` : `${c.name}记为读新课表`)} /></li>; })}</ul>
+          <div className="opt-row"><div><b>AI 方案没有提醒时直接执行</b><span>只有一个方案才会，改完能撤回</span></div><Switch label="AI 直接执行" on={s.aiAuto} disabled={!!busy} onChange={() => void change("auto", { aiAuto: !s.aiAuto }, { aiAuto: s.aiAuto }, s.aiAuto ? "AI 先给方案，不直接改" : "AI 没有提醒时会直接改")} /></div>
         </div>
         <div><h2>谁改了什么</h2>
           {!logs.data ? <Skeleton /> : !logs.data.logs.length ? <p className="quiet">还没有改动</p> : <ul className="logs">{logs.data.logs.slice(0, 40).map((l) => <li key={l.id}><div><b>{l.summary}</b><span className="quiet">{l.via === "feishu" ? "" : `${l.actor}，`}{VIA[l.via] ?? l.via}，{dayLabel(l.at)} {WEEKDAYS[weekday(l.at)]} {clock(l.at)}</span></div>{me.phase === 3 && l.via !== "undo" && <button className="btn sm ghost" disabled={!!busy} onClick={() => run("undo", async () => { await call("POST", "/undo", { id: l.id }); invalidate("/entries"); return "已撤回"; })}><RotateCcw size={14} />撤回</button>}</li>)}</ul>}

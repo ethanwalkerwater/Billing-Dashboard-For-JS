@@ -12,7 +12,7 @@ const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "
 const ghostsOf = (o?: ProposalOption): Entry[] => (o?.changes ?? []).flatMap((c, i) => (c.op === "remove" ? [] : [{ ...c.entry, id: `ghost-${i}`, rev: 0 } as Entry]));
 
 /** 说一句话，AI 给方案；方案先以虚线落在课表上，点了才真的改 */
-export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: (month: string) => void; demo: boolean }) {
+export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 打开「下月草稿」这一层 */ onDrafts: () => void; onGhosts: (g: Entry[], from?: string[]) => void; onClose: () => void; goPlans: (month: string) => void; demo: boolean }) {
   const { apply, name, me, create } = useStaff();
   const toast = useToast();
   const [text, setText] = useState("");
@@ -33,6 +33,8 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
       const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text: line });
       const sel = Object.fromEntries(r.proposal.groups.map((g, i) => [i, g.options.length ? 0 : -1]).filter(([, v]) => v !== -1)) as Record<number, number>;
       setP(r.proposal); setPick(sel);
+      // 排的是下个月：把那边已有的草稿也显示出来，看得到挤不挤
+      if (r.proposal.plan) onDrafts();
       if (r.applied) { setDone(new Set([0])); invalidate("/entries"); } else show(r.proposal, sel, new Set());
     } catch (e) { setErr((e as Error).message); setText(line); }
     setBusy(false);
@@ -58,7 +60,7 @@ export function Assistant({ onGhosts, onClose, goPlans, demo }: { onGhosts: (g: 
         {busy && !p && <p className="thinking"><i /><i /><i /><span className="sr">正在找时间</span></p>}
         {err && <p className="why">{err}</p>}
         {p && <div className="answer">
-          {p.heard && <p>{p.heard}</p>}
+          {p.heard && <p className="heard">{p.heard}</p>}
           {p.ask && <p>{p.ask}</p>}
           {p.groups.map((g, i) => <div className={`group${done.has(i) ? " done" : ""}`} key={i}>
             {g.title && <h3>{g.title}</h3>}

@@ -91,7 +91,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
             {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} ai={!ai && <button className="btn sm quietly ai-btn" title="⌘K" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
           </div>
         </main>
-        {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onClose={() => setAi(false)} goPlans={(m) => { setAi(false); setPlanMonth(m); go("plans"); }} />}
+        {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onDrafts={() => patch({ drafts: true })} onClose={() => setAi(false)} goPlans={(m) => { setAi(false); setPlanMonth(m); go("plans"); }} />}
         {peek && <Peek key={peek.e.id + peek.e.rev} {...peek} onClose={() => setPeek(null)} />}
         {edit && <Editor {...edit} onClose={() => setEdit(null)} />}
       </div>

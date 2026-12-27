@@ -1,4 +1,4 @@
-import { Trash2, TriangleAlert, X } from "lucide-react";
+import { Info, Trash2, TriangleAlert, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { findConflicts } from "@/domain/conflict";
@@ -36,12 +36,11 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     return blankForm(seed?.kind ?? "one", start, { teachers: seed?.teachers ?? [], students: seed?.students ?? [], ...(seed?.endsAt ? { endsAt: seed.endsAt } : {}) });
   });
   const [f, setF] = useState(first);
-  const set = (p: Partial<EntryForm>) => { setSure(false); setF((x) => ({ ...x, ...p })); };
+  const set = (p: Partial<EntryForm>) => setF((x) => ({ ...x, ...p }));
   const [rep, setRep] = useState<Repeat>(() => ({ ...repeatFrom(dayStart(start), "week"), every: "none" }));
   const [draft, setDraft] = useState(true);
   const [follow, setFollow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [sure, setSure] = useState(false);
   const [ask, setAsk] = useState(false), [all, setAll] = useState(false);
   const live = useRef(false);
 
@@ -73,15 +72,14 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   // 撞课必须改，其余的看一眼就行，分开说
   const say = (l: Conflict[]) => [...new Set(l.map((c) => conflictText(c, name)))], hard = say(clash.filter((c) => c.level === "stop"));
   const soft = say(clash.filter((c) => c.level !== "stop")).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
-  const notes = [...hard, ...soft];
   // 只排一次又撞了：当天还有哪几个时间不撞，直接给出来
   const other = useMemo(() => { const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, near.entries ?? [], now, mine) : []; }, [stop, dates.length, changes, near.entries, now, mine, was]);
   const month = monthKey(now), toDraft = !entry && draft && draftable(f.kind) ? dates.filter((d) => monthKey(d) > month) : [], months = [...new Set(dates.filter((d) => monthKey(d) > month).map(monthKey))];
-  const dirty = JSON.stringify(f) !== JSON.stringify(first) || rep.every !== "none";
+  // 新建时只换了类型、什么都没填，关掉不用问
+  const dirty = JSON.stringify(f) !== JSON.stringify(entry ? first : switchKind(first, f.kind)) || rep.every !== "none";
   const many = all ? 99 : dates.length > 1 ? 1 : 3, tooMany = changes.length > MAX_TIMES;
 
   const save = async () => {
-    if (notes.length && !sure) { setSure(true); return; }
     if (!changes.length) { onClose(); return; }
     setBusy(true);
     const drafts = new Set(toDraft), series = dates.length > 1 ? requestId() : null;
@@ -120,12 +118,13 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 
   return (
     <Sheet title={entry ? "修改日程" : "新建日程"} onClose={onClose} dirty={dirty} footer={<>
-      {notes.length > 0 && <div className={`clashes${stop ? " stop" : ""}`} role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div>{hard.length > 0 && <><b>{changes.length ? "撞课，不能保存" : "这节课现在撞着"}</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul></>}{!all && hard.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {hard.length - many} 处撞课</button>}{soft.length > 0 && <>{!hard.length && <b className="soft">请留意</b>}<ul className={hard.length ? "also" : ""}>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</>}
+      {hard.length > 0 && <div className="clashes stop" role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div><b>{changes.length ? "撞课，不能保存" : "这节课现在撞着"}</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && hard.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {hard.length - many} 处撞课</button>}
         {other.length > 0 && <div className="chips"><span>当天不撞的时间</span>{other.map((t) => <button type="button" key={t} onClick={() => shift(minuteOfDay(t))}>{clock(t)}</button>)}</div>}{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
+      {soft.length > 0 && <div className="clashes note" role="status"><Info size={15} strokeWidth={2.4} /><div><ul>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</div></div>}
       {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{follow ? `删除这 ${later.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
       {(missing || tooMany) && <span className="quiet">{missing || `一次最多 ${MAX_TIMES} 处，请分两次排`}</span>}
-      <button className="btn primary" disabled={busy || !!missing || stop || tooMany || (!!entry && !dirty && !follow)} onClick={save}>{busy ? "正在写入" : sure && notes.length ? "仍然保存" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存"}</button></>}>
+      <button className="btn primary" disabled={busy || !!missing || stop || tooMany || (!!entry && !dirty && !follow)} onClick={save}>{busy ? "正在写入" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存"}</button></>}>
       <Segmented wide label="大类" value={family} onChange={(x) => setF(switchKind(f, FIRST[x]))} options={[{ id: "lesson", label: "课程" }, { id: "meeting", label: "会议" }, { id: "block", label: "占用" }]} />
       {family !== "block" && <div className="kinds" role="radiogroup" aria-label="类型" onKeyDown={(e) => arrow(e, kindsIn(family), f.kind, (k) => setF(switchKind(f, k)))}>{kindsIn(family).map((k) => <button type="button" key={k} role="radio" aria-checked={k === f.kind} tabIndex={k === f.kind ? 0 : -1} onClick={() => setF(switchKind(f, k))}><Glyph kind={k} size={18} />{KINDS[k].label}</button>)}</div>}
 
@@ -145,7 +144,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
         {rule.info && <Row label={rule.info.length > 5 ? "内容" : rule.info} top><textarea rows={3} value={f.info} onChange={(e) => set({ info: e.target.value })} aria-label={rule.info} placeholder={rule.info.length > 5 ? rule.info : ""} /></Row>}
 
         {!entry && months.length > 0 && draftable(f.kind) && me.phase < 4 && <div className="opt-row"><div><b>{months.map((m) => Number(m.slice(5))).join("、")} 月的先放草稿</b><span>家长确认后再进课表</span></div><Switch label="以后月份的先放草稿" on={draft} onChange={setDraft} /></div>}
-        {entry && later.length > 0 && <div className="opt-row"><div><b>后面 {later.length} 次也一起改</b><span>{WEEKDAYS[weekday(entry.startsAt)]} {span(entry.startsAt, entry.endsAt)}，到{dayLabel(later[later.length - 1].startsAt)}</span></div><Switch label="后面几次一起改" on={follow} onChange={(v) => { setFollow(v); setSure(false); }} /></div>}
+        {entry && later.length > 0 && <div className="opt-row"><div><b>后面 {later.length} 次也一起改</b><span>{WEEKDAYS[weekday(entry.startsAt)]} {span(entry.startsAt, entry.endsAt)}，到{dayLabel(later[later.length - 1].startsAt)}</span></div><Switch label="后面几次一起改" on={follow} onChange={(v) => setFollow(v)} /></div>}
       </div>
     </Sheet>
   );

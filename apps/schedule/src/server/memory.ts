@@ -39,7 +39,7 @@ export class MemoryStore implements Store {
   async requests() { return copy([...this.reqs].reverse()); }
   async addRequest(r: ChangeRequest) { this.reqs.push(copy(r)); }
   async closeRequest(id: string, patch: Pick<ChangeRequest, "status" | "reply" | "result">) { const r = this.reqs.find((x) => x.id === id && x.status === "open"); if (r) Object.assign(r, patch); return !!r; }
-  async reopenRequest(id: string) { const r = this.reqs.find((x) => x.id === id && x.status === "done"); if (!r || this.reqs.some((x) => x.status === "open" && x.entryId === r.entryId && x.personId === r.personId)) return false; Object.assign(r, { status: "open", reply: "", result: "" }); return true; }
+  async reopenRequest(id: string) { const r = this.reqs.find((x) => x.id === id && x.status === "done"); if (!r || this.reqs.some((x) => x.status === "open" && x.entryId === r.entryId && x.personId === r.personId)) return false; Object.assign(r, { status: "open", reply: "", result: "", logs: [] }); return true; }
   async people() { return copy(this.persons); }
   async savePeople(p: Person[]) { this.persons = copy(p); }
   async accounts() { return copy([...this.accs.values()]); }

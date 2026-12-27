@@ -1,3 +1,5 @@
+import { matches } from "../src/domain/pinyin";
+import { feeHint } from "../src/domain/agenda";
 import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, moveOwn, gapFor, lastPrice, leaveWays, missingIn, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -306,4 +308,17 @@ test("家长说不行的那几节：日期、时间、老师动过就不再算�
   const saved = [{ id: "a", ...x, reply: no }, { id: "b", ...x, reply: no }, { id: "c", ...x, reply: { ok: true, note: "" } }];
   assert.deepEqual(stillAsked(saved, saved).map((i) => i.id), ["a", "b"]);
   assert.deepEqual(stillAsked([{ ...saved[0], startsAt: 9 }, { ...saved[1], teachers: ["乙"] }, saved[2]], saved), []);
+});
+
+test("找人能打拼音首字母，也能打名字里的字、英文名", () => {
+  for (const q of ["ssy", "SS", "时雨", "mia", ""]) assert.ok(matches("宋时雨 Mia", q), q);
+  for (const q of ["sy", "ssx", "江"]) assert.ok(!matches("宋时雨 Mia", q), q);
+  assert.ok(matches("Emma Zhou", "emma"));
+});
+
+test("请假费用每种情况都说一句：早请假明说不收费", () => {
+  const now = at("2026-12-23", "10:00"), l = { kind: "one", startsAt: at("2026-12-24", "10:00") };
+  assert.match(feeHint(l, now, "personal"), /不收费/);
+  assert.match(feeHint({ ...l, startsAt: at("2026-12-23", "11:00") }, now, "personal"), /可能要收/);
+  assert.equal(feeHint({ ...l, kind: "evening" }, now, "personal"), "");
 });

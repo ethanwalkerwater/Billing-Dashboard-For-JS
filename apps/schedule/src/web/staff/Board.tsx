@@ -5,13 +5,13 @@ import type { CSSProperties, PointerEvent as RPointer, ReactNode } from "react";
 import { clashSpots, conflictMap, findConflicts } from "@/domain/conflict";
 import type { Conflict } from "@/domain/conflict";
 import { planEntries } from "@/domain/plan";
-import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, toMinutes, weekStart, weekday } from "@/domain/time";
+import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, toMinutes, weekStart, weekday } from "@/domain/time";
 import { FAMILIES, KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "@/domain/types";
-import type { Entry, EntryInput, Family } from "@/domain/types";
+import type { Entry, EntryInput, Family, Person } from "@/domain/types";
 import { call, invalidate, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { useFlip } from "../motion";
-import { ConflictMark, Failed, Glyph, PeoplePicker, Pop, Segmented, Skeleton, TimePick, useToast } from "../ui";
+import { ConflictMark, Failed, Glyph, PeoplePicker, Pop, Segmented, Skeleton, TimePick, justShut, useToast } from "../ui";
 import { Bar } from "./Bar";
 import { foldNights, isClass, shortTitle } from "@/domain/staff";
 import { conflictText, short, useStaff, whoLine } from "./model";
@@ -192,6 +192,18 @@ function FreeList({ list, span }: { list: ReturnType<typeof freeTeachers>; span:
   return <ul className="free">{list.map((t) => <li key={t.id}><b>{t.id}</b><span>{t.note || t.subjects.slice(0, 2).join("、")}</span><button className="btn sm" onClick={() => create({ startsAt: span[0], endsAt: span[1], teachers: [t.id] })}>排课</button></li>)}</ul>;
 }
 
+/** 空白处指着几点（按半小时）；指到哪就在哪画一个淡淡的框，点一下就在那里新建 */
+function aimed(ev: { clientX: number; clientY: number; currentTarget: HTMLElement }, axis: "x" | "y") {
+  const r = ev.currentTarget.getBoundingClientRect(), k = axis === "x" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
+  return Math.max(OPEN, Math.min(CLOSE - 60, Math.floor((OPEN + k * (CLOSE - OPEN)) / 30) * 30));
+}
+function aim(ev: RPointer<HTMLElement>, axis: "x" | "y") {
+  const c = ev.currentTarget;
+  if (ev.target !== c || ev.pointerType === "touch" || ev.buttons) { delete c.dataset.t; return; }
+  const m = aimed(ev, axis);
+  c.dataset.t = fromMinutes(m); c.style.setProperty("--at", `${((m - OPEN) / (CLOSE - OPEN)) * 100}%`);
+}
+
 /** 一天：横轴是时间，一位老师一行 */
 function DayLine({ blocks, clashes, day, drag, idle, span, fresh }: { fresh: ReadonlySet<string>; idle: ReturnType<typeof freeTeachers> | null; span: readonly [number, number] | null; blocks: Block[]; clashes: Clashes; day: number; drag: Drag }) {
   const { people, now, create } = useStaff();
@@ -223,7 +235,8 @@ function DayLine({ blocks, clashes, day, drag, idle, span, fresh }: { fresh: Rea
             <div className={`line-row${list.length || ok ? "" : " idle"}`} key={teacher}>
               <span className="who"><b>{teacher}</b><small>{gapText(list, day, now)}</small></span>
               <div className="track" style={{ height: 8 + lanes.count * 44 }} data-cell data-teacher={teacher} data-day={day} data-axis="x"
-                onDoubleClick={(ev) => { if (ev.target !== ev.currentTarget) return; const r = ev.currentTarget.getBoundingClientRect(); const m = Math.round((OPEN + ((ev.clientX - r.left) / r.width) * (CLOSE - OPEN)) / 30) * 30; create(span ? { startsAt: span[0], endsAt: span[1], teachers: [teacher] } : { startsAt: day + m * MINUTE, teachers: [teacher] }); }}>
+                onPointerMove={(ev) => aim(ev, "x")} onPointerLeave={(ev) => { delete ev.currentTarget.dataset.t; }}
+                onClick={(ev) => { if (ev.target !== ev.currentTarget || drag.moved() || justShut()) return; create(span ? { startsAt: span[0], endsAt: span[1], teachers: [teacher] } : { startsAt: day + aimed(ev, "x") * MINUTE, teachers: [teacher] }); }}>
                 {list.map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={drag} row={teacher} flip={`${e.id}@${teacher}`} style={{ ...pos(e), top: 4 + lanes.at.get(e.id)! * 44 }} className={ok && fresh.has(e.id) ? "look" : ""} />)}
                 {ok?.has(teacher) && <button className="fill" style={slot} onClick={() => create({ startsAt: span![0], endsAt: span![1], teachers: [teacher] })}><Plus size={14} />排课</button>}
               </div>
@@ -289,7 +302,8 @@ function PersonGrid({ blocks, clashes, from, to, drag, person }: { blocks: Block
           const lanes = laneOf(list);
           return (
             <div key={d} className={`g-day${d === today ? " today" : ""}`} data-cell data-day={d} data-axis="y" style={{ height: hours.length * H }}
-              onDoubleClick={(ev) => { if (ev.target !== ev.currentTarget) return; const m = Math.round((OPEN + (ev.nativeEvent.offsetY / H) * 60) / 30) * 30; create({ startsAt: d + m * MINUTE, ...(role === "teacher" ? { teachers: [person] } : { students: [person] }) }); }}>
+              onPointerMove={(ev) => aim(ev, "y")} onPointerLeave={(ev) => { delete ev.currentTarget.dataset.t; }}
+              onClick={(ev) => { if (ev.target !== ev.currentTarget || drag.moved() || justShut()) return; create({ startsAt: d + aimed(ev, "y") * MINUTE, ...(role === "teacher" ? { teachers: [person] } : { students: [person] }) }); }}>
               {d === today && now > d + OPEN * MINUTE && <i className="now-y" style={{ top: ((now - d) / MINUTE - OPEN) * (H / 60) }} />}
               {list.map((e) => {
                 const g = lanes.group.get(e.id)!, w = 100 / g;
@@ -307,36 +321,50 @@ const HOURS = Array.from({ length: 14 }, (_, i) => 8 + i);
 /** 全校一天几十节，列哪三条都是随机的：画出几点忙，只点名撞课和全体会。选了某个人才逐条列 */
 function MonthGrid({ blocks, clashes, spots, from, to, month, person, pickDay }: { blocks: Block[]; clashes: Clashes; spots: string[][]; from: number; to: number; month: string; person: boolean; pickDay: (d: number) => void }) {
   const { now, people } = useStaff();
+  const [tip, setTip] = useState<{ d: number; left: number; right: number; top: number } | null>(null), wait = useRef(0);
+  useEffect(() => () => clearTimeout(wait.current), []);
   const days = useMemo(() => {
     const shown = person ? blocks : foldNights(blocks), staff = people.filter((p) => p.role === "teacher" && p.active).length;
     return Array.from({ length: Math.round((to - from) / DAY) }, (_, i) => from + i * DAY).map((d) => {
       const list = shown.filter((e) => dayStart(e.startsAt) === d).sort((a, b) => a.startsAt - b.startsAt), live = list.filter((e) => e.layer === "live" && !isCancelled(e));
-      const at = (h: number, meet: boolean) => live.filter((e) => !allDay(e) && (meet ? familyOf(e.kind) === "meeting" : isClass(e)) && e.startsAt < d + (h + 1) * HOUR && e.endsAt > d + h * HOUR).length;
-      const hit = spots.map((s) => list.find((e) => s.includes(e.id))).filter((e) => !!e), every = live.filter((e) => teachersOf(e).length >= Math.max(5, staff * 0.6));
-      return { d, list, bars: person ? [] : HOURS.map((h) => ({ h, l: at(h, false), m: at(h, true) })), lessons: live.filter(isClass).length, meets: live.filter((e) => familyOf(e.kind) === "meeting").length, draft: list.filter((e) => e.layer === "draft").length, hit, every };
+      const at = (h: number, of: (e: Block) => boolean) => list.filter((e) => !allDay(e) && !isCancelled(e) && of(e) && e.startsAt < d + (h + 1) * HOUR && e.endsAt > d + h * HOUR).length;
+      const night = (e: Block) => e.kind === "evening" || e.kind === "drill", isLive = (e: Block) => e.layer === "live";
+      // 只有一处撞课就把撞的两节都列出来
+      const near = spots.map((s) => list.filter((e) => s.includes(e.id))).filter((l) => l.length), hit = near.length === 1 ? near[0].slice(0, 2) : near.map((l) => l[0]), every = live.filter((e) => teachersOf(e).length >= Math.max(5, staff * 0.6));
+      return { d, list, bars: person ? [] : HOURS.map((h) => ({ h, l: at(h, (e) => isLive(e) && isClass(e) && !night(e)), n: at(h, (e) => isLive(e) && isClass(e) && night(e)), m: at(h, (e) => isLive(e) && familyOf(e.kind) === "meeting"), f: at(h, (e) => e.layer !== "live") })), lessons: live.filter(isClass).length, meets: live.filter((e) => familyOf(e.kind) === "meeting").length, draft: list.filter((e) => e.layer === "draft").length, hit, every };
     });
   }, [blocks, spots, from, to, person, people]);
-  const top = Math.max(1, ...days.flatMap((x) => x.bars.map((b) => b.l + b.m)));
+  const top = Math.max(1, ...days.flatMap((x) => x.bars.map(tall)));
   return (
     <div className="month">
       <div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
       <div className="mo-body">{days.map(({ d, list, bars, lessons, meets, draft, hit, every }) => {
-        const max = 4, cap = list.length > max ? max - 1 : max, peak = bars.reduce((a, b) => (b.l + b.m > a.l + a.m ? b : a), bars[0]);
+        const max = 4, cap = list.length > max ? max - 1 : max, peak = bars.reduce((a, b) => (tall(b) > tall(a) ? b : a), bars[0]);
         const names = person ? list.slice(0, cap) : [...hit.slice(0, hit.length > 2 ? 1 : 2), ...(hit.length ? [] : every.slice(0, 1))];
         return (
-          <div key={d} className={`mo-day${person ? "" : " whole"}${monthKey(d) !== month ? " out" : ""}${dayStart(now) === d ? " today" : ""}`}>
-            <button className="mo-num" onClick={() => pickDay(d)} aria-label={`看${dayLabel(d)}${person ? "" : `，${lessons} 节课，${meets} 个会`}`} title={!person && peak && peak.l + peak.m > 0 ? `${peak.h}:00 最忙，同时 ${peak.l + peak.m} 个` : undefined}>
+          <div key={d} className={`mo-day${person ? "" : " whole"}${monthKey(d) !== month ? " out" : ""}${dayStart(now) === d ? " today" : ""}`} onPointerEnter={(ev) => { if (person || ev.pointerType === "touch") return; const r = ev.currentTarget.getBoundingClientRect(); clearTimeout(wait.current); wait.current = window.setTimeout(() => setTip({ d, left: r.left, right: r.right, top: r.top }), 180); }} onPointerLeave={() => { clearTimeout(wait.current); setTip(null); }}>
+            <button className="mo-num" onClick={() => pickDay(d)} aria-label={`看${dayLabel(d)}${person ? "" : `，${lessons} 节课，${meets} 个会`}`} >
               <span className="mo-top"><b>{Number(dateKey(d).slice(8))}</b>{!person && lessons > 0 && <span><em>{lessons}</em> 节</span>}{!person && meets > 0 && <span><em>{meets}</em> 会</span>}{!person && draft > 0 && <span className="d"><em>{draft}</em> 草稿</span>}</span>
             </button>
             {names.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} className="one-line" />)}
             {person ? list.length > cap && <button className="more" onClick={() => pickDay(d)}>还有 {list.length - cap} 个</button> : hit.length > 2 && <button className="more" onClick={() => pickDay(d)}>还有 {hit.length - 1} 处撞课</button>}
-            {!person && <div className="load" aria-hidden onClick={() => pickDay(d)}>{bars.map((b) => <i key={b.h} style={{ "--l": b.l / top, "--m": b.m / top } as CSSProperties}><u /><s /></i>)}</div>}
+            {!person && <div className="load" aria-hidden onClick={() => pickDay(d)}>{bars.map((b) => <i key={b.h} data-peak={b === peak && tall(b) > 0 || undefined}>{([["l", b.l], ["n", b.n], ["m", b.m], ["f", b.f]] as const).map(([k, v]) => v > 0 && <u key={k} className={k} style={{ height: `${(v / top) * 100}%` }} />)}</i>)}</div>}
           </div>
         );
       })}</div>
-      {!person && <div className="mo-key" aria-hidden><span>8:00</span><i /><span>22:00</span><span className="k l">课程</span><span className="k m">会议</span></div>}
+      {!person && <div className="mo-key" aria-hidden><span>8:00</span><i /><span>22:00</span><span className="k l">课程</span><span className="k n">晚托、刷题</span><span className="k m">会议</span>{days.some((x) => x.draft) && <span className="k f">草稿</span>}</div>}
+      {tip && <DayTip {...tip} list={days.find((x) => x.d === tip.d)?.list ?? []} />}
     </div>
   );
+}
+
+const tall = (b: { l: number; n: number; m: number; f: number }) => b.l + b.n + b.m + b.f;
+/** 月视图里指着一天：旁边浮出这天前几件事 */
+function DayTip({ d, left, right, top, list }: { d: number; left: number; right: number; top: number; list: Block[] }) {
+  const { name } = useStaff();
+  const show = list.filter((e) => !isCancelled(e)).slice(0, 7), more = list.filter((e) => !isCancelled(e)).length - show.length;
+  if (!show.length) return null;
+  return <div className="mo-tip" aria-hidden style={{ left: right + 292 > innerWidth ? left - 288 : right + 8, top: Math.max(10, Math.min(top, innerHeight - 90 - show.length * 26)) }}><b>{dayLabel(d)}</b><ul>{show.map((e) => <li key={e.id} className={`k-${e.kind}`}><Glyph kind={e.kind} size={13} /><time>{allDay(e) ? "整天" : clock(e.startsAt)}</time><span>{[shortTitle(e.title), teachersOf(e).length > 2 ? `${teachersOf(e).length} 位老师` : teachersOf(e).join("、"), studentsOf(e).length > 0 && whoLine(e, name)].filter(Boolean).join("，")}</span></li>)}</ul>{more > 0 && <p>还有 {more} 个，点日期看全天</p>}</div>;
 }
 
 /** 按老师分行。大半老师都参加的会并成一行；没写老师的（晚托的学生、自习、考试、学生不来）按类各放一行 */
@@ -372,6 +400,12 @@ function laneOf(list: Entry[]) {
   return { at, group, count };
 }
 
+/** 名单里写了这位老师教什么，而这节课的科目不在里面 */
+function unusual(e: EntryInput, teacher: string, people: Person[]): string {
+  const his = people.find((p) => p.id === teacher)?.subjects ?? [], want = familyOf(e.kind) === "lesson" && e.kind !== "evening" ? e.seats.flatMap((s) => s.types) : [];
+  return his.length && want.length && !want.some((t) => his.some((h) => t.includes(h) || h.includes(t))) ? `${teacher} 平时教${his.slice(0, 2).join("、")}，不教${want[0]}` : "";
+}
+
 /** 拖着改时间和老师：边拖边查撞课，撞上了放不下 */
 function useDrag(all: Entry[]) {
   const { apply, edit, name, people, me, now } = useStaff();
@@ -390,12 +424,22 @@ function useDrag(all: Entry[]) {
     moved.current = false;
     let over: HTMLElement | null = null, last: PointerEvent | null = null, timer = 0;
     const sy = scrollY;
+    // 抓的是末尾那条边：只改结束时间
+    const track = el.closest<HTMLElement>("[data-axis]"), axis = track?.dataset.axis, side = axis === "x" ? "width" : "height", old = el.style[side];
+    const stretch = !!axis && !allDay(e) && e.endsAt <= dayStart(e.startsAt) + CLOSE * MINUTE && (axis === "x" ? box.right - x0 : box.bottom - y0) < 9;
     // 拖到上下边缘时课表自己滚
     const glide = () => { timer = 0; if (!last) return; const y = last.clientY, v = y > innerHeight - 56 ? (y - innerHeight + 56) / 4 : y < 120 ? (y - 120) / 6 : 0; if (!v) return; scrollBy(0, v); move(last); };
     const move = (m: PointerEvent) => {
       last = m;
       if (!moved.current && Math.hypot(m.clientX - x0, m.clientY - y0) < 5) return;
       moved.current = true;
+      if (stretch) {
+        const r = track!.getBoundingClientRect(), k = axis === "x" ? (m.clientX - r.left) / r.width : (m.clientY - r.top) / r.height, d = dayStart(e.startsAt);
+        const end = Math.max(minuteOfDay(e.startsAt) + 15, Math.min(CLOSE, Math.round((OPEN + k * (CLOSE - OPEN)) / 15) * 15)), next = { ...e, endsAt: d + end * MINUTE };
+        el.style[side] = `${Math.max(14, axis === "x" ? m.clientX - box.left : m.clientY - box.top)}px`;
+        setHold({ e, next, past: next.endsAt < now, bad: findConflicts(next, all), x: m.clientX, y: m.clientY });
+        return;
+      }
       el.style.transform = `translate(${m.clientX - x0}px,${m.clientY - y0 + scrollY - sy}px)`;
       if (!timer) timer = requestAnimationFrame(glide);
       el.style.pointerEvents = "none";
@@ -416,13 +460,16 @@ function useDrag(all: Entry[]) {
       over?.classList.remove("over");
       const h = latest.current;
       setHold(null);
-      const put = commit && h && !h.past && !h.bad.some((c) => c.level === "stop") && (h.next.startsAt !== e.startsAt || h.next.seats !== e.seats);
+      const put = commit && h && !h.past && !h.bad.some((c) => c.level === "stop") && (h.next.startsAt !== e.startsAt || h.next.endsAt !== e.endsAt || h.next.seats !== e.seats);
       // 没放成就回原位：先松开再重画，useFlip 从手上的位置滑回去
-      const back = () => { delete el.dataset.drop; el.classList.remove("held"); el.style.transform = ""; el.style.pointerEvents = ""; redraw((n) => n + 1); };
+      const back = () => { delete el.dataset.drop; el.classList.remove("held"); el.style.transform = ""; el.style.pointerEvents = ""; if (stretch) el.style[side] = old; redraw((n) => n + 1); };
+      // 换了人要说出来；这位老师平时不教这一科，先问一句
+      const to = h ? teachersOf(h.next).find((t) => !teachersOf(e).includes(t)) : undefined, odd = h && to && unusual(h.next, to, people);
+      const when = h ? (stretch ? `${dayLabel(h.next.startsAt)} ${span(h.next.startsAt, h.next.endsAt)}` : `${dayLabel(h.next.startsAt)} ${clock(h.next.startsAt)}`) : "";
       // 放成了先停在手上的位置，等新课表回来，useFlip 从这里滑进新格子
-      const save = async () => { el.dataset.drop = String(e.rev); if (!(await apply({ changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: h!.next }], done: `已改到${dayLabel(h!.next.startsAt)} ${clock(h!.next.startsAt)}` }))) back(); else setTimeout(() => { if (el.isConnected && el.dataset.drop) back(); }, 4000); };
+      const save = async () => { el.dataset.drop = String(e.rev); if (!(await apply({ changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: h!.next }], done: to ? `已换成 ${to}，${when}` : `已改到${when}` }))) back(); else setTimeout(() => { if (el.isConnected && el.dataset.drop) back(); }, 4000); };
       // 只是提醒的也先问一句，松手就存容易没看见
-      if (put && h.bad.length) setAsk({ text: conflictText(h.bad[0], name), go: () => void save(), no: back, x: h.x, y: h.y });
+      if (put && (h.bad.length || odd)) setAsk({ text: h.bad.length ? conflictText(h.bad[0], name) : odd!, go: () => void save(), no: back, x: h.x, y: h.y });
       else if (put) void save();
       else {
         back();
@@ -440,7 +487,7 @@ function useDrag(all: Entry[]) {
   const near = (p: { x: number; y: number }) => ({ left: Math.min(p.x + 16, innerWidth - 300), top: Math.min(p.y + 18, innerHeight - 130) });
   const tip = ask ? <div className="drag-ask" role="alertdialog" aria-label="请留意" style={near(ask)}><p>{ask.text}</p><button className="btn sm" onClick={() => { ask.no(); setAsk(null); }}>算了</button><button className="btn sm primary" autoFocus onClick={() => { setAsk(null); ask.go(); }}>仍然挪过去</button></div> : hold && <div className={`drag-tip${stop || hold.past ? " bad" : ""}`} style={near(hold)}>
     <b>{dayLabel(hold.next.startsAt)} {clock(hold.next.startsAt)}–{clock(hold.next.endsAt)}</b>
-    {hold.past ? <span>这个时间已经过了</span> : stop ? <span>放不下：{conflictText(stop, name)}</span> : warn ? <span>{conflictText(warn, name)}</span> : teachersOf(hold.next).join() !== teachersOf(hold.e).join() ? <span>换成{teachersOf(hold.next).map(short).join("、")}</span> : null}
+    {hold.past ? <span>这个时间已经过了</span> : stop ? <span>放不下：{conflictText(stop, name)}</span> : warn ? <span>{conflictText(warn, name)}</span> : teachersOf(hold.next).join() !== teachersOf(hold.e).join() ? <span>换成 {teachersOf(hold.next).map(short).join("、")}</span> : null}
   </div>;
   return { start, id: hold?.e.id, tip, moved: () => moved.current };
 }

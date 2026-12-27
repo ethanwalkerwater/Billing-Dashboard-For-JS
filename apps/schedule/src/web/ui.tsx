@@ -1,3 +1,4 @@
+import { matches } from "@/domain/pinyin";
 import { Ban, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Flag, House, MessageCircle, MessagesSquare, Minus, Moon, PencilLine, Plus, Presentation, Search, TriangleAlert, User, Users, X } from "lucide-react";
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from "react";
@@ -40,6 +41,9 @@ export function Segmented<T extends string>({ value, options, onChange, label, w
 }
 
 /** 从某个按钮长出来的浮层。放在最顶层，不会被面板裁掉；点外面、按 Esc 就收 */
+/** 点空白处是为了关掉弹层，那一下不能再当成「在这里新建」 */
+let shutAt = 0;
+export const justShut = () => Date.now() - shutAt < 500;
 export function Pop({ at, onClose, children, className = "", side = "below", label, list, focus }: { focus?: boolean; at: RefObject<HTMLElement | null> | HTMLElement; onClose: (esc?: boolean) => void; children: ReactNode; className?: string; side?: "below" | "beside"; label?: string; list?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const shut = useRef(onClose); shut.current = onClose;
@@ -63,7 +67,7 @@ export function Pop({ at, onClose, children, className = "", side = "below", lab
     };
     place();
     const o = new ResizeObserver(place); o.observe(el);
-    const out = (e: PointerEvent) => { const t = e.target as Node; if (!el.contains(t) && !anchor()?.contains(t)) shut.current(); };
+    const out = (e: PointerEvent) => { const t = e.target as Node; if (!el.contains(t) && !anchor()?.contains(t)) { shutAt = Date.now(); shut.current(); } };
     const esc = (e: globalThis.KeyboardEvent) => { if (e.key !== "Escape" || el.querySelector("[popover]:popover-open")) return; e.preventDefault(); e.stopPropagation(); shut.current(true); };
     const roll = (e: Event) => { if (!el.contains(e.target as Node)) place(); };
     document.addEventListener("pointerdown", out, true); document.addEventListener("keydown", esc, true); addEventListener("scroll", roll, true); addEventListener("resize", place);
@@ -94,7 +98,7 @@ export function Combo({ value, groups, onChange, label, placeholder, free = "新
   const [i, setI] = useState(0);
   const box = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null), id = useId();
   const k = (q ?? "").trim().toLowerCase(), seen = new Set<string>();
-  const shown = groups.map((g) => ({ name: g.name, items: g.items.filter((x) => !seen.has(x) && seen.add(x) && (!k || x.toLowerCase().includes(k))) })).filter((g) => g.items.length);
+  const shown = groups.map((g) => ({ name: g.name, items: g.items.filter((x) => !seen.has(x) && seen.add(x) && matches(x, k)) })).filter((g) => g.items.length);
   const flat = shown.flatMap((g) => g.items).slice(0, 80), extra = k && !flat.some((x) => x.toLowerCase() === k) ? q!.trim() : "", rows = [...flat, ...(extra ? [extra] : [])];
   const open = q !== null;
   useEffect(() => { if (open) list.current?.querySelector("[data-on=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);
@@ -229,7 +233,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
   const byId = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const hits = useMemo(() => {
     const k = q.trim().toLowerCase();
-    return people.filter((p) => p.active && !(multi && value.includes(p.id)) && !picked?.includes(p.id) && (!k || `${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`.toLowerCase().includes(k))).slice(0, 60);
+    return people.filter((p) => p.active && !(multi && value.includes(p.id)) && !picked?.includes(p.id) && matches(`${p.name}${p.code ?? ""}${p.subjects?.join("") ?? ""}`, k)).slice(0, 60);
   }, [q, people, value, multi, picked]);
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => { if (open) list.current?.querySelector("[data-on=true]")?.scrollIntoView({ block: "nearest" }); }, [i, open]);

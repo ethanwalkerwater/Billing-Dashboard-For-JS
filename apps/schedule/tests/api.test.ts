@@ -425,3 +425,25 @@ test("起草一次几百位也不漏人：每位要么起草了，要么说明�
   const r = (await call("教务", "POST", "/plans/draft", { month: "2027-01", students })).body as { made: number; skipped: string[] };
   assert.equal(r.made + r.skipped.length, 261); assert.equal(r.made, 1);
 });
+
+test("撤回一律放行：原来的时间后来排了别的课，也能回去，两节都标成撞课", async () => {
+  const { call, month } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!, { id: _i, rev: _r, ...copy } = e;
+  const moved = (await call("教务", "POST", "/changes", { requestId: "undo-clash-1", changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, startsAt: e.startsAt + 7 * 864e5, endsAt: e.endsAt + 7 * 864e5 } }] })).body as { logs: string[] };
+  assert.equal((await call("教务", "POST", "/changes", { requestId: "undo-clash-2", allowWarn: true, changes: [{ op: "create", entry: { ...copy, seats: copy.seats.map((s) => ({ ...s, rid: null })) } }] })).status, 200);
+  assert.equal((await call("教务", "POST", "/undo", { ids: moved.logs })).status, 200);
+  assert.equal((await month()).filter((x) => x.startsAt === e.startsAt && x.title === e.title).length, 2);
+});
+
+test("批过的申请记着改了哪几条，「处理过」里能撤回；家长看不到这些编号", async () => {
+  const { call, month } = await setup();
+  const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
+  await call("家长", "POST", "/requests", { entryId: e.id, kind: "leave", reason: "sick" });
+  type R = { id: string; status: string; logs?: string[] };
+  const req = async (who = "教务") => ((await call(who, "GET", "/requests")).body as { requests: R[] }).requests[0];
+  await call("教务", "POST", "/requests/resolve", { id: (await req()).id, status: "done", requestId: "res-logs-01", changes: [{ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => ({ ...s, cancel: "学生病假-0%" })) } }] });
+  const r = await req();
+  assert.equal(r.logs?.length, 1); assert.equal((await req("家长")).logs, undefined);
+  assert.equal((await call("教务", "POST", "/undo", { ids: r.logs, requests: [r.id] })).status, 200);
+  assert.deepEqual([(await req()).status, (await req()).logs], ["open", []]);
+});

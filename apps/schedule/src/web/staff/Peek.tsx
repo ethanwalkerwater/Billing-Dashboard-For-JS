@@ -41,7 +41,7 @@ export function Peek({ e, at, onClose }: { e: Entry; at: HTMLElement; onClose: (
         {ask ? <><span className="quiet">删掉后可以马上撤回</span><div className="grow" /><button className="btn sm" onClick={() => setAsk(false)}>留着</button><button className="btn sm danger" disabled={busy} onClick={() => void run(apply({ changes: night.map((x) => ({ op: "remove", id: x.id, rev: x.rev })), done: night.length > 1 ? "这一晚已删除" : "已删除" }))}>{night.length > 1 ? "删除整晚" : "删除"}</button></>
           : <><button className="btn sm primary" onClick={() => edit(night[0])}><Pencil size={14} />修改</button>
             {single && e.seats.length === 1 && <Select className="btn sm" label="取消这节" text={off ? undefined : "取消这节"} value={e.seats[0].cancel} disabled={busy} onChange={(v) => { if (v !== e.seats[0].cancel) void cancel(v); }} options={(off ? ["", ...tiers] : tiers).map((id) => ({ id: id as string, label: id ? `${TIER_TEXT[id]}${id === fit && !off ? "（按现在算）" : ""}` : "恢复上课" }))} />}
-            <div className="grow" /><button className="icon" title="照着再排一个" aria-label="照着再排一个" onClick={() => create({ startsAt: e.startsAt }, e)}><Copy size={16} /></button>
+            <div className="grow" /><button className="icon" title="照着再排一个" aria-label="照着再排一个" onClick={() => create({ startsAt: e.startsAt + 7 * DAY }, e)}><Copy size={16} /></button>
             {e.startsAt > now && <button className="icon" title="删除" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={16} /></button>}</>}
       </footer> : <footer><span className="quiet">{draft ? `到「下月排课」里改 ${Number(monthKey(e.startsAt).slice(5))} 月的草稿` : "现在以飞书为准，要改请到飞书"}</span></footer>}
     </Pop>
