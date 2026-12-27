@@ -8,7 +8,7 @@ import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, 
 import { assist } from "./assistant";
 import { Fail, fail } from "./ports";
 import type { Account, Deps, Phase, Settings } from "./ports";
-import { absorb, apply, checkMonth, loadMonth, pullMonth } from "./write";
+import { absorb, apply, checkMonth, loadMonth, pullMonth, syncPeople } from "./write";
 
 export interface Req { method: string; path: string; query: Record<string, string>; body: unknown; token: string }
 export interface Res { status: number; body: unknown }
@@ -335,7 +335,7 @@ export function createApi(deps: Deps) {
       return ok({ changed: await pullMonth(deps, m) });
     }
     if (path === "/sync/check" && method === "POST") return ok(await checkMonth(deps, isMonth(body.month) ? body.month : fail(400, "请选择月份")));
-    if (path === "/sync/people" && method === "POST") { const p = await deps.feishu.people(); if (!p.length) fail(502, "飞书没有返回名单，没有更新"); await store.savePeople(p); await drop("core"); return ok({ count: p.length }); }
+    if (path === "/sync/people" && method === "POST") return ok({ count: await syncPeople(deps) });
     return fail(404, "没有这个接口");
   }
 

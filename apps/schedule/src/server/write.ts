@@ -1,3 +1,4 @@
+import { teachersOf } from "../domain/types";
 import { DAY, dayLabel, monthKey, monthRange, span } from "../domain/time";
 import { findConflicts } from "../domain/conflict";
 import type { Conflict } from "../domain/conflict";
@@ -176,6 +177,18 @@ export async function refreshMonths(deps: Deps, entries: Pick<Entry, "startsAt">
 export async function loadMonth(deps: Deps, month: string): Promise<Entry[]> {
   const [from, to] = monthRange(month);
   return (await deps.store.between(from, to)).filter((e) => monthKey(e.startsAt) === month).sort((a, b) => a.startsAt - b.startsAt || a.id.localeCompare(b.id));
+}
+
+/** 名单从飞书重读。课表里有课、「老师信息」里却没登记的老师也补进来，不然选人时找不到 */
+export async function syncPeople(deps: Deps): Promise<number> {
+  const people = await deps.feishu.people();
+  if (!people.length) fail(502, "飞书没有返回名单，没有更新");
+  const known = new Set(people.map((p) => p.id));
+  const used = new Set((await deps.store.between(deps.now() - 30 * DAY, deps.now() + 60 * DAY)).flatMap(teachersOf));
+  for (const id of used) if (!known.has(id)) people.push({ id, role: "teacher", name: id, active: true });
+  await deps.store.savePeople(people);
+  await deps.snap.put("core", null);
+  return people.length;
 }
 
 /** 并行对账：只比不改 */

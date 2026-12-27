@@ -143,3 +143,29 @@ export async function forwardToBlacklist(input: {
     return { status: 500, body: { ok: false } };
   }
 }
+
+/**
+ * 同一批变更也转给菁仕课表（apps/schedule）：它要跟着改任何一个字段，所以不按字段筛，只带 record_id，内容由它回读飞书。
+ * 没配 SCHEDULE_INTERNAL_KEY 就不转。失败回 500 让飞书重推；重推时两边都不会重复处理。
+ */
+export async function forwardToSchedule(input: {
+  payload: FeishuEventEnvelope;
+  scheduleTableId?: string;
+  key?: string;
+  signed: boolean;
+  call: (data: Record<string, unknown>) => Promise<unknown>;
+  log?: (message: string) => void;
+}): Promise<boolean> {
+  const event = input.payload.event;
+  if (!input.key || !input.signed || !input.scheduleTableId || event?.table_id !== input.scheduleTableId) return true;
+  const rids = [...new Set((event.action_list ?? []).map((action) => action.record_id).filter(Boolean))];
+  if (!rids.length) return true;
+  try {
+    const result = (await input.call({ action: "feishu-change", key: input.key, rids })) as { ok?: boolean } | undefined;
+    if (result?.ok) return true;
+    input.log?.(`菁仕课表没有跟上这次变更 ${JSON.stringify(result)}`);
+  } catch (error) {
+    input.log?.(`转发给菁仕课表失败 ${error instanceof Error ? error.message : error}`);
+  }
+  return false;
+}

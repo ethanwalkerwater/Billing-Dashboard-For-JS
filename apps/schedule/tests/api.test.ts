@@ -181,6 +181,13 @@ test("按步切换：没对过账不能往下走；只看的时候不能改", as
   assert.equal((await call("教务", "POST", "/settings", { phase: 3 })).status, 409, "有差异不能切");
 });
 
+test("名单同步：没登记的老师也能选到", async () => {
+  const { call, feishu, store } = await setup();
+  feishu.roster = people.filter((p) => p.id !== "陈老师");
+  assert.equal((await call("教务", "POST", "/sync/people")).status, 200);
+  assert.ok(store.persons.some((p) => p.id === "陈老师" && p.role === "teacher"));
+});
+
 test("邀请码绑定、微信直接登录、停用后旧登录失效", async () => {
   const { call } = await setup();
   const { code } = (await call("教务", "POST", "/invites", { role: "family", people: ["s2"], name: "陈妈妈" })).body as { code: string };
