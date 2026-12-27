@@ -17,8 +17,17 @@ export interface Intent {
   /** 改期：移到哪天、几点 */
   toDay: number | null;
   toStart: number | null;
+  /** 「往后挪一天」「晚半小时」：比原来挪多少分钟 */
+  shift: number | null;
+  /** 一共几节，不是每周几节 */
+  times: number | null;
+  /** 点了名来代课的老师 */
+  cover: string | null;
+  /** 只说了「雅思」「数学」：原话和对得上的科目 */
+  said: string;
+  maybe: string[];
 }
-export const blankIntent = (): Intent => ({ type: "unknown", students: [], teachers: [], subject: "", perWeek: null, minutes: null, weekdays: [], window: null, from: null, to: null, toDay: null, toStart: null });
+export const blankIntent = (): Intent => ({ type: "unknown", students: [], teachers: [], subject: "", perWeek: null, minutes: null, weekdays: [], window: null, from: null, to: null, toDay: null, toStart: null, shift: null, times: null, cover: null, said: "", maybe: [] });
 
 const CN: Record<string, number> = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10, 日: 7, 天: 7 };
 const digit = (s: string): number => {
@@ -85,6 +94,27 @@ function readDay(s: string, now: number): number | null {
   return null;
 }
 
+/** 「雅思」对上雅思写作、雅思口语；「数学」对上 IG数学、AP数学。取说得最长的那个词 */
+function halfSaid(s: string, subjects: string[]): { said: string; maybe: string[] } {
+  let said = "", maybe: string[] = [];
+  const low = s.toLowerCase();
+  for (const x of subjects) for (let n = x.length - 1; n >= Math.max(2, said.length); n--) {
+    const w = [x.slice(0, n), x.slice(-n)].find((y) => low.includes(y.toLowerCase()));
+    if (!w) continue;
+    if (n > said.length) { said = w; maybe = []; }
+    if (w === said) maybe.push(x);
+    break;
+  }
+  return { said, maybe };
+}
+
+/** 「往后挪一天」「提前半小时」「晚两个小时」 */
+const SHIFT = new RegExp(`(往后|向后|推迟|延后|顺延|晚|往前|向前|提前|提早|早)(?:挪|推|移|延|调|改)?了?\\s*(?:${N}\\s*(天|周|个星期|个半小时|个?小时|分钟)|半个?小时)`);
+function readShift(m: RegExpExecArray): number {
+  const n = m[2] ? digit(m[2]) : 0, len = !m[2] ? 30 : m[3] === "天" ? n * 1440 : /周|星期/.test(m[3]) ? n * 7 * 1440 : m[3] === "分钟" ? n : n * 60 + (m[3] === "个半小时" ? 30 : 0);
+  return /前|早/.test(m[1]) ? -len : len;
+}
+
 /** 只说了几月：已经过去的月份算明年 */
 const readMonth = (n: number, now: number) => `${Number(monthKey(now).slice(0, 4)) + (n < Number(monthKey(now).slice(5)) ? 1 : 0)}-${String(n).padStart(2, "0")}`;
 
@@ -119,14 +149,19 @@ function readRange(s: string, now: number, weekly = false): [number | null, numb
 
 /** 常见说法直接读，不花钱、不等网络；读不全的返回 unknown，再交给大模型 */
 export function readCommand(text: string, people: Person[], now: number, subjects: string[] = []): Intent {
-  const { masked, names } = mask(text, people);
+  const { masked, names } = mask(text.replace(/今(早|晚)/g, "今天$1上").replace(/明(早|晚)/g, "明天$1上").replace(/上上/g, "上"), people);
   // 「下午 3 点」中间的空格去掉再读
   const s = masked.replace(/ [ST]\d+ /g, "#").replace(/(\d)\s+(?=[点月号日个小])/g, "$1").replace(/(上午|早上|中午|下午|晚上|到|至)\s+(?=\d)/g, "$1");
   const out = blankIntent();
   for (const [, p] of names) (p.role === "student" ? out.students : out.teachers).push(p.id);
   out.subject = [...subjects].sort((a, b) => b.length - a.length).find((x) => x && s.toLowerCase().includes(x.toLowerCase())) ?? "";
+  if (!out.subject) Object.assign(out, halfSaid(s, subjects));
+  const sub = / (T\d+) (?:老师)?(?:来|去)?(?:顶上|顶班|顶|代课|代班|代|替|接着)/.exec(masked) ?? /(?:让|请|由|换成?) (T\d+) /.exec(masked);
+  if (sub && out.teachers.length > 1) { out.cover = names.get(sub[1])!.id; out.teachers = out.teachers.filter((t) => t !== out.cover); }
   const per = new RegExp(`(?:每周|一周|每星期)[^，。]{0,3}?${N}(?:次|节)`).exec(s);
   if (per) out.perWeek = digit(per[1]);
+  const total = !per && !/每/.test(s) && new RegExp(`(?:^|[^第\\d一二两三四五六七八九十])${N}(?:节|次)`).exec(s);
+  if (total) out.times = digit(total[1]);
   const days = /(每)?(?:个)?(?:周|星期)([一二三四五六日天](?:[、,和\s]?(?:周|星期)?[一二三四五六日天](?![点节个次十]))*)/.exec(s);
   if (days && (/每|、|和/.test(days[0]) || days[2].length > 1)) out.weekdays = [...new Set([...days[2].matchAll(/[一二三四五六日天]/g)].map((x) => CN[x[0]] - 1))];
   if (/周末/.test(s)) out.weekdays = [5, 6];
@@ -141,7 +176,9 @@ export function readCommand(text: string, people: Person[], now: number, subject
   const range = readRange(plain, now, out.weekdays.length > 0 && !/(下|这|本)周/.test(plain));
   if (range) [out.from, out.to] = range;
 
-  if (/(哪些|哪位|哪个|哪几位|有没有)老师|谁/.test(s) && /有空|空闲|能上|能代|没课/.test(s)) {
+  // 「谁能代某老师明天的课」没说几点：按那位老师来不了处理，一节一节找人
+  if (/谁|哪/.test(s) && /代|顶/.test(s) && out.teachers.length && !out.window && readClock(s) === null) out.type = "leave";
+  else if (/(哪些|哪位|哪个|哪几位|有没有)老师|谁/.test(s) && /有空|空闲|能上|能代|没课/.test(s)) {
     out.type = "who";
     const two = new RegExp(`${N}(?:[:：]\\d{2}|点半?)\\s*(?:到|至|~|—|-)\\s*(.+)`).exec(s);
     out.toStart = readClock(s);
@@ -149,16 +186,22 @@ export function readCommand(text: string, people: Person[], now: number, subject
     if (out.toStart !== null && end !== null && end > out.toStart) out.minutes = end - out.toStart;
   }
   else if ((/取消/.test(s) || (/请假|来不了|生病|病假/.test(s) && !out.teachers.length)) && names.size) out.type = "cancel";
-  else if (/请假|不在|出差|来不了/.test(s) && out.teachers.length) out.type = "leave";
+  else if (out.teachers.length && (out.cover || /请假|不在|出差|来不了/.test(s) || /[点\d半刻].{0,3}(?:走|离开)/.test(s))) { out.type = "leave"; if (/走|离开/.test(s)) out.toStart = readClock(s); }
+  else if (names.size && SHIFT.test(s) && !/排|安排|加/.test(s)) {
+    const m = SHIFT.exec(s)!, src = readRange(s.replace(m[0], ""), now);
+    out.shift = readShift(m); out.type = "move"; out.window = null; out.weekdays = [];
+    [out.from, out.to] = src ?? [null, null];
+  }
   else if (/改到|挪到|移到|调到|换到|改成|推迟|提前到/.test(s)) {
     const [head, tail] = s.split(/改到|挪到|移到|调到|换到|改成|推迟到?|提前到/);
     const src = readRange(head, now);
     if (src) [out.from, out.to] = src;
-    out.toDay = readDay(tail ?? "", out.from ?? now);
+    // 「下周一的课改到下周三」：两个「下周」都从今天算；只说「周三」才跟着原来那节
+    out.toDay = readDay(tail ?? "", /今天|明天|后天|[下这本]个?(?:周|星期|礼拜)/.test(tail ?? "") ? now : out.from ?? now);
     out.toStart = readClock(tail ?? "");
     // 「挪到周日下午」的下午是说要去的时间，不是原来那节的
     out.window = part(tail ?? "");
-    if ((out.toDay !== null || out.toStart !== null) && (out.students.length || out.teachers.length)) out.type = "move";
+    if ((out.toDay !== null || out.toStart !== null || out.window) && (out.students.length || out.teachers.length)) out.type = "move";
   } else if (/有空|空闲|什么时候有|哪些时间|空档/.test(s) && out.teachers.length) out.type = "free";
   else if (/草稿|下个?月.*(课表|排课)|按(这|本)个?月/.test(s) && !out.perWeek) out.type = "plan";
   else if (/排|安排|加|找.*时间|约/.test(s) && out.students.length) {

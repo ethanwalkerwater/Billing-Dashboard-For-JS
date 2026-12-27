@@ -19,7 +19,7 @@ const lengthOf = (m: number) => (m < 60 ? `${m} 分钟` : m % 60 ? `${Math.floor
 /** 新建和修改共用；每一类出现哪些栏，规则和网页同一份（domain/staff 的 RULES） */
 Page({
   data: { into: "", noDuty: false, allNotes: false, soft: [], moreBad: 0, other: [], ends: [], bar: { safe: 0 }, still: "", isNew: true, locked: false, past: false, busy: false, sure: false, f: {}, rule: {}, fam: "lesson", famAt: 0, families: FAMS.map((id) => ({ id, t: FAMILIES[id] })), kinds: [], teachers: "", students: "", kids: [], staff: [], classes: [], gaps: "", day: "", dayText: "", a: "", b: "", len: "", whole: false, places: PLACES, tiers: TIERS.map((t) => TIER_TEXT[t]), comes: ["会来", "不来"], duty: ["值班", "不来"], bad: [], stop: false, clear: 0, missing: "", save: "保存",
-    naming: false, q: "", names: [], fresh: "", repeating: false, every: EVERY, rep: {}, repText: "不重复", repSum: "", days: WEEKDAYS.map((w, i) => ({ i, t: w.slice(1) })), byText: [], calHead: "", cal: [], calMonth: "", untilText: "", unit: "周", times: 1, draft: true, draftText: "", later: 0, laterText: "", follow: false },
+    naming: false, q: "", names: [], fresh: "", repeating: false, every: EVERY, rep: {}, repText: "不重复", repSum: "", days: WEEKDAYS.map((w, i) => ({ i, t: w.slice(1) })), byText: [], calHead: "", jumpTo: "", cal: [], calMonth: "", untilText: "", unit: "周", times: 1, draft: true, draftText: "", later: 0, laterText: "", follow: false },
   async onLoad() {
     const { entry, night, like, seed = {} } = app().hand ?? {}, t = now();
     app().hand = null;
@@ -78,6 +78,7 @@ Page({
       rep, repText: on ? repeatText(rep, day) : "不重复", repSum: on ? `${untilLabel(rep)}，${kept.size} 次` : "", unit: rep.every === "day" ? "天" : rep.every === "month" ? "个月" : "周",
       days: WEEKDAYS.map((w, i) => ({ i, t: w.slice(1), on: rep.days.includes(i) })), byText: [repeatText({ ...rep, every: "month", by: "date", gap: 1 }, day), repeatText({ ...rep, every: "month", by: "nth", gap: 1 }, day)],
       untilText: `${dayLabel(rep.until)} ${WEEKDAYS[weekday(rep.until)]}`, untilKey: dateKey(rep.until), ends: [0, 1].map((n) => monthRange(addMonths(monthKey(day), n))[1] - DAY).filter((d) => d !== rep.until && d > day).map((d) => ({ d, t: `${Number(monthKey(d).slice(5))} 月底` })), calHead: `${m.slice(0, 4)} 年 ${Number(m.slice(5))} 月`,
+      jumpTo: ((last, first) => (!on || last === first ? "" : last > m ? last : first))(monthKey(Math.max(day, ...all)), monthKey(day)),
       cal: on ? monthDays(m).map((x) => ({ d: x.d, n: x.n, cls: `${x.out ? "out" : ""} ${kept.has(x.d) ? (hits.get(x.d)?.some((c) => c.level === "stop") ? "on bad" : "on") : all.has(x.d) ? "cut" : ""}` })) : [],
     });
   },
@@ -142,6 +143,7 @@ Page({
   end(e: any) { tap(); this.turn({ end: e.currentTarget.dataset.v }); },
   count(e: any) { const count = this.rep.count + Number(e.currentTarget.dataset.n); if (count < 1 || count > MAX_TIMES) return; tap(); this.turn({ count }); },
   until(e: any) { this.turn({ until: untilOf(e.detail.value) }); },
+  calGo(e: any) { tap(); this.setData({ calMonth: e.currentTarget.dataset.m }); this.draw(); },
   calTurn(e: any) { tap(); this.setData({ calMonth: addMonths(this.data.calMonth, Number(e.currentTarget.dataset.n)) }); this.draw(); },
   cut(e: any) { const d = e.currentTarget.dataset.d, r = this.rep as Repeat; if (!datesOf(r, dayStart(this.f.startsAt)).includes(d)) return; tap(); this.turn({ skip: r.skip.includes(d) ? r.skip.filter((x) => x !== d) : [...r.skip, d] }); },
   cutBad() { tap(); this.turn({ skip: [...this.rep.skip, ...this.badDays] }); },

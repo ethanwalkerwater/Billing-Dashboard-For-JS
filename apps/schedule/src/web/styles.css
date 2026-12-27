@@ -73,7 +73,7 @@ blockquote { padding: 8px 12px; border-radius: 4px 12px 12px; background: var(--
 .k-drill .tile, .k-evening .tile, .k-exam .tile { background: var(--sky); color: var(--sky-ink); } .k-team .tile, .k-duo .tile, .k-parent .tile, .k-consult .tile { background: var(--sun); color: var(--sun-ink); } .k-block .tile { background: var(--fill); color: var(--text); }
 .peek dl { display: grid; grid-template-columns: 36px 1fr; gap: 7px 10px; max-height: 44vh; overflow: auto; } .peek dt { color: var(--muted); } .peek dd p { display: flex; justify-content: space-between; gap: 10px; } .peek dd span { color: var(--muted); } .peek .off { color: var(--muted); } .peek-hit { display: grid; gap: 6px; justify-items: start; margin-top: 12px; padding: 10px; border-radius: 10px; background: var(--act-bg); font-size: 13px; } .peek-hit .mark { padding: 0; height: auto; } .peek footer { display: flex; align-items: center; gap: 6px; margin-top: 14px; }
 .peek footer .popup { max-width: 150px; font-weight: 550; }
-.acct-menu { display: grid; min-width: 180px; padding: 6px; } .acct-menu label, .acct-menu button { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 10px; border-radius: 8px; } .acct-menu button:hover { background: var(--fill); }
+.acct-menu { display: grid; min-width: 180px; padding: 6px; } .acct-menu label, .acct-menu > button { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 10px; border-radius: 8px; } .acct-menu > button:hover { background: var(--fill); }
 
 /* ---- 小日历 ---- */
 .mc { width: 100%; min-width: 210px; } .mc header { display: flex; align-items: center; margin-bottom: 4px; padding-left: 7px; } .mc header b { flex: 1; font-weight: 650; } .mc header .icon { width: 26px; height: 26px; }
@@ -269,5 +269,8 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
 /* 待处理：卡片高度稳住，换下一条时下面不跳 */
 .req-main .req-card { min-height: var(--tall); grid-template-rows: auto; align-content: start; } .req-main .req-card > footer { align-self: end; } .strip u.can { cursor: copy; transition: background .15s; } .strip u.can:hover { background: var(--tint-2); }
 .cover { scroll-margin-bottom: 12px; }
-.ppl .popup.plain { max-width: 82px; } .ppl b { min-width: 74px; } .ppl .price { flex: none; width: 62px; padding-left: 7px; } .ppl .price input { width: 100%; padding: 0 2px; }
+.ppl .popup.plain { max-width: 82px; } .ppl b { min-width: 74px; } .ppl li { gap: 4px; } .ppl .price { flex: none; width: 62px; padding-left: 7px; } .ppl .price input { width: 100%; padding: 0 2px; }
 .me-cal { overflow: clip; } .me-cal .mc-w { position: relative; z-index: 1; background: inherit; }
+.agenda .gone { display: block; width: 100%; min-height: 44px; margin-bottom: 6px; border-radius: 12px; color: var(--brand); font-size: 14px; font-weight: 550; } .agenda .gone:active { background: var(--fill); }
+.ask + .plan-state, .sheet .plan-state { margin: 14px 0; } .answer .chips { display: flex; flex-wrap: wrap; gap: 8px; } .plan-line .why button { color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; }
+/* 名字长就折成两行，不截断 */ .ppl b { white-space: normal; line-height: 1.25; }

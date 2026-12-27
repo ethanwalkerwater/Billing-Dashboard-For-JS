@@ -14,6 +14,7 @@
   <x-week wx:else weeks="{{weeks}}" index="{{index}}" bind:turn="turn" bind:day="jump" />
   <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{into}}" scroll-with-animation="{{motion}}" refresher-enabled refresher-triggered="{{pulling}}" bindrefresherrefresh="pull">
     <view class="list">
+      <view wx:if="{{gone}}" class="gone" hover-class="down" bindtap="more" aria-role="button">本周上过的 {{gone}} 节</view>
       <block wx:for="{{[listKey]}}" wx:key="*this" wx:for-item="k"><view class="rise">
         <block wx:if="{{!days}}"><view wx:if="{{error}}" class="empty"><text>{{error}}</text><button class="btn sm" bindtap="load">再试一次</button></view><block wx:else><view class="sk" wx:for="{{4}}" wx:key="*this"></view></block></block>
         <view wx:elif="{{!days.length}}" class="empty"><text>{{none}}</text><button wx:if="{{then}}" class="btn sm" hover-class="down" bindtap="goNext">{{then.t}}</button><button wx:if="{{view === 'week' && index <= 4}}" class="btn sm" hover-class="down" bindtap="nextWeek">看下一周</button></view>

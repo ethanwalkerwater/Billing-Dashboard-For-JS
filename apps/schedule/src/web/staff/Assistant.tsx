@@ -28,9 +28,11 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
   const show = (q: Proposal, sel: Record<number, number>, skip: Set<number>) => onGhosts(q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : ghostsOf(g.options[sel[i]]))).map((e, i) => ({ ...e, id: `ghost-${i}` })), q.groups.flatMap((g, i) => (skip.has(i) || sel[i] === undefined ? [] : (g.options[sel[i]]?.changes ?? []).flatMap((c) => (c.op === "create" ? [] : [c.id])))));
   const ask = async (line: string) => {
     if (!line.trim() || busy) return;
+    // 上一句问了「是不是某某」，回一个「是」就当点了第一个
+    if (p?.choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(line.trim())) line = p.choices[0].say;
     setSaid(line); setText(""); setBusy(true); setErr(""); setP(null); setDone(new Set()); onGhosts([]);
     try {
-      const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text: line });
+      const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text: line, before: said });
       const sel = Object.fromEntries(r.proposal.groups.map((g, i) => [i, g.options.length ? 0 : -1]).filter(([, v]) => v !== -1)) as Record<number, number>;
       setP(r.proposal); setPick(sel);
       // 排的是下个月：把那边已有的草稿也显示出来，看得到挤不挤
@@ -74,6 +76,7 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
         {p && <div className="answer">
           {p.heard && <p className="heard">{p.heard}</p>}
           {p.ask && <p>{p.ask}</p>}
+          {p.choices && <div className="chips">{p.choices.map((c) => <button key={c.label} className="btn sm" disabled={busy} onClick={() => ask(c.say)}>{c.label}</button>)}</div>}
           {p.groups.map((g, i) => <div className={`group${done.has(i) ? " done" : ""}`} key={i}>
             {g.title && <h3>{g.title}</h3>}
             {done.has(i) ? <p className="ok"><Check size={16} />已排好</p> : !g.options.length ? <p className="quiet">没有合适的时间</p> : <>

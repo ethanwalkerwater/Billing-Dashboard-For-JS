@@ -47,7 +47,10 @@ export const justShut = () => Date.now() - shutAt < 500;
 export function Pop({ at, onClose, children, className = "", side = "below", label, list, focus }: { focus?: boolean; at: RefObject<HTMLElement | null> | HTMLElement; onClose: (esc?: boolean) => void; children: ReactNode; className?: string; side?: "below" | "beside"; label?: string; list?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const shut = useRef(onClose); shut.current = onClose;
-  const anchor = () => (at instanceof HTMLElement ? at : at.current);
+  const now = useRef(at), again = useRef(() => {}); now.current = at;
+  const anchor = () => (now.current instanceof HTMLElement ? now.current : now.current.current);
+  // 改了日期，那节课换了格子：等它滑到位再贴过去
+  useEffect(() => { again.current(); const t = setTimeout(() => again.current(), 340); return () => clearTimeout(t); }, [at]);
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showPopover();
@@ -55,6 +58,7 @@ export function Pop({ at, onClose, children, className = "", side = "below", lab
     if (focus) el.focus({ preventScroll: true });
     const place = () => {
       const a = anchor()?.getBoundingClientRect();
+      if (a && !a.width) return;
       if (!a || innerWidth <= 600) { el.style.cssText = ""; return; }
       const w = el.offsetWidth, h = el.offsetHeight, gap = 6, pad = 10;
       let x = a.left, y = a.bottom + gap, from = "top left";
@@ -65,7 +69,7 @@ export function Pop({ at, onClose, children, className = "", side = "below", lab
       el.style.transformOrigin = from;
       if (list) el.style.minWidth = `${a.width}px`;
     };
-    place();
+    place(); again.current = place;
     const o = new ResizeObserver(place); o.observe(el);
     const out = (e: PointerEvent) => { const t = e.target as Node; if (!el.contains(t) && !anchor()?.contains(t)) { shutAt = Date.now(); shut.current(); } };
     const esc = (e: globalThis.KeyboardEvent) => { if (e.key !== "Escape" || el.querySelector("[popover]:popover-open")) return; e.preventDefault(); e.stopPropagation(); shut.current(true); };
@@ -258,7 +262,7 @@ export function PeoplePicker({ people, value, onChange, multi, placeholder, labe
         {compact && <Search size={14} strokeWidth={2.4} aria-hidden />}
         {multi && value.map((v) => <span className="token" key={v}>{byId.get(v)?.name ?? v}<button type="button" aria-label={`去掉${byId.get(v)?.name ?? v}`} onClick={(e) => { e.stopPropagation(); onChange(value.filter((x) => x !== v)); }}><X size={11} strokeWidth={2.6} /></button></span>)}
         {!full && <input ref={input} role="combobox" aria-expanded={open} aria-controls={id} aria-label={label} autoComplete="off" value={open ? q : multi ? q : single} placeholder={open && single ? single : multi && value.length ? "再加一位" : open && picked?.length ? `已选 ${picked.map((v) => byId.get(v)?.name.split(" ")[0] ?? v).join("、")}` : placeholder}
-          onFocus={() => setOpen(true)} onClick={() => setOpen(true)} onBlur={() => { setOpen(false); setQ(""); }} onChange={(e) => { setQ(e.target.value); setOpen(true); setI(0); }}
+          onFocus={(e) => { if (!e.target.dataset.quiet) setOpen(true); delete e.target.dataset.quiet; }} onClick={() => setOpen(true)} onBlur={() => { setOpen(false); setQ(""); }} onChange={(e) => { setQ(e.target.value); setOpen(true); setI(0); }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown") { e.preventDefault(); setOpen(true); setI((x) => Math.min(x + 1, hits.length - 1)); }

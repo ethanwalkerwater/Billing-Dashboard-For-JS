@@ -1,9 +1,9 @@
 import { randomBytes } from "node:crypto";
 
-import { DAY, HOUR, addMonths, dayStart, isMonth, monthKey, monthRange } from "../domain/time";
+import { DAY, HOUR, addMonths, dayLabel, dayStart, isMonth, monthKey, monthRange } from "../domain/time";
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { checkPlan, draftItems, patternsOf, planEntries, publishChanges } from "../domain/plan";
-import { moveSlots, settledBy, slotText } from "../domain/staff";
+import { itemGap, moveSlots, settledBy, slotText } from "../domain/staff";
 import { CANCEL_TIERS, KINDS, familyOf, isCancelled, planState, studentsOf, teachersOf } from "../domain/types";
 import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, Seat } from "../domain/types";
 import { assist } from "./assistant";
@@ -53,7 +53,7 @@ function readItem(v: unknown, newId: () => string): PlanItem {
   const i = rec(v);
   if (!(str(i.kind) in KINDS)) fail(400, "请选择类型");
   const item: PlanItem = { id: str(i.id, 40) || newId(), kind: str(i.kind) as PlanItem["kind"], title: str(i.title, 80), startsAt: time(i.startsAt), endsAt: time(i.endsAt), place: str(i.place, 20), teachers: strs(i.teachers), types: strs(i.types), method: str(i.method, 30), price: str(i.price, 12), reply: null, entryId: null };
-  if (item.endsAt <= item.startsAt || !item.title || !item.teachers.length) fail(400, "草稿里有一节没填完整");
+  if (item.endsAt <= item.startsAt || itemGap(item)) fail(400, `${dayLabel(item.startsAt)}${itemGap(item)}`);
   return item;
 }
 
@@ -409,7 +409,7 @@ export function createApi(deps: Deps) {
       const text = str(body.text, 300);
       if (!text) fail(400, "请说一句要做什么");
       const drafts = async (a: number, b: number) => (await Promise.all(monthsIn(a, b).map(plansOf))).flat().flatMap(planEntries).filter((e) => e.startsAt < b && e.endsAt > a);
-      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, drafts, llm: deps.llm });
+      const proposal = await assist(text, { people: me.core.people, now: now(), load: range, drafts, llm: deps.llm }, str(body.before, 300));
       // 那个月的课已经发布过，就没有草稿可放，直接进课表
       if (proposal.plan && (await plansOf(proposal.plan.month)).some((p) => proposal.plan!.students.includes(p.studentId) && p.status === "published")) delete proposal.plan;
       // 自动执行只放行最稳的：一组、一个方案、没有任何提醒

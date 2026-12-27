@@ -69,7 +69,7 @@
       <view wx:if="{{thinking}}" class="dots"><view></view><view></view><view></view></view>
       <view wx:if="{{aiErr}}" class="why">{{aiErr}}</view>
       <view wx:if="{{ans}}" class="ans rise">
-        <view wx:if="{{ans.heard}}" class="heard">{{ans.heard}}</view><view wx:if="{{ans.ask}}">{{ans.ask}}</view>
+        <view wx:if="{{ans.heard}}" class="heard">{{ans.heard}}</view><view wx:if="{{ans.ask}}">{{ans.ask}}</view><view wx:if="{{ans.choices.length}}" class="choose"><button wx:for="{{ans.choices}}" wx:key="label" class="btn sm" hover-class="down" data-t="{{item.say}}" bindtap="ask">{{item.label}}</button></view>
         <view wx:for="{{ans.groups}}" wx:key="i" wx:for-item="g" class="grp">
           <view wx:if="{{g.title}}" class="gt">{{g.title}}</view>
           <view wx:if="{{g.done}}" class="okay"><view class="i i-check"></view>{{g.options[g.pick].title}}，已排好</view>

@@ -457,3 +457,10 @@ test("起草时，下个月按规律已经排满的学生说「已经排好」�
   assert.deepEqual([r.made, r.skipped, r.settled], [0, ["s1", "没课的人"], ["s1"]]);
   assert.equal(skippedText(r, 1), "1 位 1 月已经排好，1 位没有固定规律");
 });
+
+test("AI：接着上一句说；只说「数学」先问哪一门；名字打错给能点的回答", async () => {
+  const { call } = await setup();
+  const ask = async (text: string, before = "") => ((await call("教务", "POST", "/ai", { text, before })).body as { proposal: { heard: string; ask?: string; choices?: { label: string; say: string }[]; groups: unknown[] } }).proposal;
+  assert.deepEqual((await ask("给林知春明天排课")).choices, [{ label: "是，林知夏", say: "给林知夏明天排课" }]);
+  assert.match((await ask("往后挪一天", "把林知夏12月29日的课改到12月31日")).heard, /林知夏.*往后挪 1 天/);
+});

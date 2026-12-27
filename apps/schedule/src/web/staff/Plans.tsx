@@ -9,7 +9,7 @@ import type { PlanItem } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { Combo, ConflictMark, DatePick, Failed, Glyph, PeoplePicker, Pop, Select, Sheet, Skeleton, SureButton, TimePick, useToast } from "../ui";
-import { freeStarts, shortTitle } from "@/domain/staff";
+import { RULES, freeStarts, itemGap, shortTitle } from "@/domain/staff";
 import { useFlip } from "../motion";
 import { Bar } from "./Bar";
 import { useEntries } from "./Board";
@@ -51,6 +51,8 @@ export function Plans({ month, setMonth }: { month: string; setMonth: (m: string
   const tally = STEPS.map((s) => ({ ...s, n: plans.filter((p) => fits(s.id, p)).length })).filter((s) => s.n);
   const [q, setQ] = useState(""), k = useDeferredValue(q).trim().toLowerCase();
   const listed = plans.filter((p) => (!only || fits(only, p)) && matches(name(p.studentId), k));
+  // 看的那一种都办完了，回到全部
+  useEffect(() => { if (only && data && !plans.some((p) => fits(only, p))) setOnly(null); }); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = plans.find((p) => p.id === open);
   useEffect(() => { if (!cur && plans.length && !narrow()) setOpen(plans[0].id); }, [cur, plans]);
   const [turn, redraw] = useState(0), [fresh, renew] = useState(0);
@@ -121,7 +123,8 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { 
     const sort = (l: PlanItem[]) => l.sort((a, b) => a.startsAt - b.startsAt), kept = unsaved.get(keyOf(plan));
     if (alive.current) setItems(sort(back(latest.current)));
     else if (kept) { unsaved.set(keyOf(plan), sort(back(kept))); renew(); }
-    else toast({ text: "这份已经保存过，请直接拖回去", bad: true });
+    else { toast({ text: "这份已经保存过，请直接拖回去", bad: true }); return; }
+    toast({ text: "已撤回" });
   } } });
   const [note, write] = useState(notes.get(plan.id) ?? (plan.status === "changes" ? "" : plan.note));
   const setNote = (v: string) => { notes.set(plan.id, v); write(v); };
@@ -152,7 +155,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { 
   const patch = (id: string, p: Partial<PlanItem>) => setItems(items.map((i) => (i.id === id ? { ...i, ...p } : i)).sort((a, b) => a.startsAt - b.startsAt));
   // 点了哪天就加在哪天；没点就接着最后一节往后排
   const add = (on?: number) => { const base = items[items.length - 1]; const id = requestId(); const hour = base ? minuteOfDay(base.startsAt) * 60000 : 10 * 3600e3, s = Math.max(base ? base.startsAt + 7 * DAY : from + 5 * DAY + hour, now); const startsAt = on !== undefined ? on + hour : s < to ? s : from + 5 * DAY + hour; show(id, [...items, { ...(base ?? { kind: "one", title: "", place: PLACES[0], teachers: [], types: [], method: "1v1", price: "" }), id, startsAt, endsAt: startsAt + (base ? base.endsAt - base.startsAt : 2 * 3600e3), reply: null, entryId: null }].sort((a, b) => a.startsAt - b.startsAt)); };
-  const body = { id: plan.id, rev: plan.rev }, unfinished = items.some((x) => !x.title || !x.teachers.length);
+  const body = { id: plan.id, rev: plan.rev }, gapAt = items.find((x) => itemGap(x)), unfinished = !!gapAt;
   const save = () => run("save", async () => { await call("PUT", "/plans", { ...body, items, note }); unsaved.delete(keyOf(plan)); return "已保存"; });
   // 改过就先存再发，一步做完，不留「改了没发」
   const send = () => run("send", async () => {
@@ -200,6 +203,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { 
     const up = () => end(true), off = () => end(false), key = (k: KeyboardEvent) => { if (k.key === "Escape") end(false); };
     addEventListener("pointermove", move); addEventListener("pointerup", up); addEventListener("pointercancel", off); addEventListener("keydown", key);
   };
+  const recall = () => run("recall", async () => { await call("POST", "/plans/recall", body); return "已收回，家长看不到这一版了"; });
   const drop = () => run("drop", async () => { await call("POST", "/plans/drop", body); return "草稿已删除"; });
 
   return (
@@ -209,13 +213,13 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { 
         {dirty ? <><button className="btn sm" onClick={() => { setItems(plan.items); setEdit(null); }}>放弃修改</button><button className="btn sm" disabled={!!busy || unfinished} onClick={save}>先保存</button><SendBtn left={days} disabled={!!busy || unfinished || stop || !items.length} onSend={send}>保存并发给家长</SendBtn></> : !locked && <>
           {(plan.status === "sent" || plan.status === "changes") && <SureButton sure="家长还没同意，仍然发布" disabled={!!busy || stop || me.phase < 2} onSure={publish}>发布到课表</SureButton>}
           {(plan.status === "draft" || plan.status === "sent") && <SureButton className="btn sm ghost" label="删除草稿" sure={plan.status === "sent" ? "家长已经看到了，仍然删除" : "确定删除"} disabled={!!busy} onSure={drop}><Trash2 size={15} /></SureButton>}
-          <button className="btn sm" onClick={() => add()}><Plus size={14} />加一节</button>
+          {plan.status === "sent" && <button className="btn sm" disabled={!!busy} onClick={recall}>收回</button>}<button className="btn sm" onClick={() => add()}><Plus size={14} />加一节</button>
           {(plan.status === "draft" || plan.status === "changes") && <SendBtn left={days} disabled={!!busy || stop || !items.length} onSend={send}>{again ? "再发给家长" : "发给家长"}</SendBtn>}
           {plan.status === "confirmed" && <button className="btn sm primary" disabled={!!busy || stop || me.phase < 2} onClick={publish}>{warn ? "知道了，仍然发布" : "发布到课表"}</button>}</>}
       </header>
       {plan.message && <blockquote>{plan.message}</blockquote>}
       {told.length > 0 && <p className="quiet">家长上次说：{told.join("；")}</p>}
-      {!locked && <div className="plan-line">{(plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}{stop && <p className="why"><TriangleAlert size={14} strokeWidth={2.4} />{firstBad}，改好才能{!dirty && (plan.status === "confirmed" || plan.status === "sent") ? "发布" : "发给家长"}</p>}</div>}
+      {!locked && <div className="plan-line">{(plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}{stop && <p className="why"><TriangleAlert size={14} strokeWidth={2.4} />{firstBad}，改好才能{!dirty && (plan.status === "confirmed" || plan.status === "sent") ? "发布" : "发给家长"}</p>}{!stop && gapAt && <p className="why"><button onClick={() => show(gapAt.id)}>{dayLabel(gapAt.startsAt)} {itemGap(gapAt)}</button></p>}</div>}
       <div ref={cal}>{narrow() ? <div className="dl">{items.map((x) => { const cs = conflicts[x.id] ?? [], fixed = changedFrom(x, plan.items), no = x.reply && !x.reply.ok && !fixed; return (
         <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}{fixed && <p className="fixed">已改</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
         {weeks.map((w) => <div className="plan-week" key={w}>{WEEKDAYS.map((_, i) => { const d = w + i * DAY, out = d < from || d >= to; return (
@@ -226,7 +230,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew }: { 
       {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? [], day = dayStart(x.startsAt), a = minuteOfDay(x.startsAt), b = minuteOfDay(x.endsAt), len = x.endsAt - x.startsAt, his = [...new Set(staff.filter((t) => x.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))];
         const fields = <div className="rows">
           <div className="row"><span className="lb">科目</span><div className="ct"><Combo label="科目" value={x.title} placeholder="选科目或输入" free="加一个新科目" onChange={(title) => patch(x.id, { title, types: title.split(/[、,，]/).map((t) => t.trim()).filter(Boolean) })} groups={[{ name: his.length ? "老师教的" : "", items: his }, { name: his.length ? "其他科目" : "", items: [...new Set([...items.map((i) => i.title).filter(Boolean), ...staff.flatMap((t) => t.subjects ?? [])])] }]} /></div></div>
-          <div className="row"><span className="lb">老师</span><div className="ct"><PeoplePicker people={staff} value={x.teachers} onChange={(v) => patch(x.id, { teachers: v })} label="老师" placeholder="选老师" /></div></div>
+          <div className="row"><span className="lb">老师</span><div className="ct"><PeoplePicker people={staff} value={x.teachers} onChange={(v) => patch(x.id, { teachers: v })} label="老师" placeholder={RULES[x.kind].teachers === "maybe" ? "可以不填" : "选老师"} /></div></div>
           <div className="row"><span className="lb">时间</span><div className="ct when"><DatePick now={now} value={day} min={from} max={to - DAY} onChange={(d) => patch(x.id, { startsAt: d + a * 60000, endsAt: d + a * 60000 + len })} /><span className="tt"><TimePick label="开始" value={a} onChange={(m) => patch(x.id, { startsAt: day + m * 60000, endsAt: Math.min(day + m * 60000 + len, day + 1425 * 60000) })} />–<TimePick label="结束" from={a} value={b} onChange={(m) => { if (m > a) patch(x.id, { endsAt: day + m * 60000 }); }} /></span></div></div>
           <div className="row"><span className="lb">地点</span><div className="ct"><div className="tiles" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === x.place} onClick={() => patch(x.id, { place: p })}>{p}</button>)}</div></div></div>
           {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}

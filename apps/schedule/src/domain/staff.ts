@@ -5,7 +5,7 @@ import { classify, makeSeats, methodFor, reseat, sameEntry } from "./feishu";
 import { coverFor, propose } from "./solver";
 import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayLabel, dayStart, span, weekday } from "./time";
 import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "./types";
-import type { Change, ChangeRequest, Entry, EntryInput, Kind, Person, Seat } from "./types";
+import type { Change, ChangeRequest, Entry, EntryInput, Kind, Person, PlanItem, Seat } from "./types";
 
 /** 家长孩子的英文名留着太长，块里只写中文名 */
 export const short = (name: string) => (/^[\u4e00-\u9fa5]/.test(name) ? name.split(" ")[0] : name);
@@ -213,6 +213,8 @@ export function moveOwn([a, b]: [number, number], k: 0 | 1, v: number): [number,
 export const draftable = (kind: Kind) => kind === "one" || kind === "group";
 
 export const withCalendar = (e: EntryInput, people: Person[]): EntryInput => ({ ...e, seats: e.seats.map((s) => ({ ...s, calendar: s.calendar || (people.find((p) => p.role === "teacher" && p.id === s.teachers[0])?.openId ?? "") })) });
+/** 一位家长想换时间，会连带改到几位同学 */
+export const alongWith = (e: Entry, r: Pick<ChangeRequest, "kind" | "role" | "personId">): number => (r.kind !== "move" || r.role !== "student" ? 0 : new Set(e.seats.filter((s) => !s.cancel).flatMap((s) => s.students).filter((x) => x !== r.personId)).size);
 export interface Way { kind: "skip" | "sub" | "move" | "cancel"; title: string; detail: string; entry: EntryInput }
 /** 老师来不了的那一节怎么办：多人会议照开、同科老师代课、挪时间、取消。AI 和「待处理」共用 */
 export function leaveWays(e: Entry, teacher: string, all: Entry[], now: number, until: number, people: Person[]): Way[] {
@@ -250,12 +252,15 @@ export function moveSlots(e: Entry, all: Entry[], now: number, note: string, pic
   const end = Math.round((e.endsAt - dayStart(e.startsAt)) / 60000), begin = Math.round((e.startsAt - dayStart(e.startsAt)) / 60000);
   const same = later || earlier ? propose(ask(dayStart(e.startsAt), dayStart(e.startsAt) + DAY, [], later ? [begin + 30, 1290] : [540, end - 30]), rest, now) : [];
   const wanted = want.weekdays.length || want.window ? search(want.weekdays, want.window ?? [540, 1290]) : [];
-  const found = [...same, ...(wanted.length ? wanted : search([], [540, 1290]))];
+  const found = [...same, ...(wanted.length ? wanted : search([], [540, 1290])).map((o) => ({ ...o, slots: o.slots.filter((x) => dayStart(x.startsAt) !== dayStart(e.startsAt) || !(later ? x.startsAt < e.startsAt : earlier && x.startsAt > e.startsAt)) }))];
   // 对方自己挑过的先列，中间被人占了的不列
   const own = picked.filter((t) => t > now && !findConflicts({ ...e, startsAt: t, endsAt: t + e.endsAt - e.startsAt }, rest).some((c) => c.level === "stop")).map((startsAt) => ({ startsAt, endsAt: startsAt + e.endsAt - e.startsAt }));
   const seen = new Set<number>(own.map((x) => dayStart(x.startsAt)));
   return own.concat(found.flatMap((o) => o.slots).filter((x) => { const d = dayStart(x.startsAt); return !seen.has(d) && !!seen.add(d); }).sort((a, b) => a.startsAt - b.startsAt).slice(0, 5).map(({ startsAt, endsAt }) => ({ startsAt, endsAt }))).slice(0, 6);
 }
+
+/** 草稿里的一节还缺什么；自习、晚托、考试可以没有老师，和新建面板一个标准 */
+export const itemGap = (x: Pick<PlanItem, "kind" | "title" | "teachers">): string => (!x.title ? "还没选科目" : !x.teachers.length && RULES[x.kind].teachers !== "maybe" ? `${x.title}还没选老师` : "");
 
 /** 名单里写了这位老师教什么，而这节课的科目不在里面 */
 export function unusual(e: EntryInput, teacher: string, people: Person[]): string {

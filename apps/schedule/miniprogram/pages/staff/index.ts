@@ -1,6 +1,6 @@
 import { conflictMap, findConflicts } from "../../../src/domain/conflict";
 import { freeTeachers } from "../../../src/domain/solver";
-import { conflictText, foldNights, isClass, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
+import { conflictText, foldNights, isClass, alongWith, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, monthKey, monthRange, span, toMinutes, weekday } from "../../../src/domain/time";
 import { itemsOf, skippedText, splitAhead } from "../../../src/domain/plan";
 import { CANCEL_TIERS, FAMILIES, TIER_TEXT, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
@@ -116,7 +116,7 @@ Page({
       const cover = this.data.phase >= 3 && r.kind === "leave" && r.role === "teacher" && !!e;
       if (cover) ways.set(r.id, leaveWays(e, r.personId, all, t, dayStart(e.startsAt) + DAY, this.people));
       const also = (this.asks as Asked[]).filter((o) => o.id !== r.id && o.entryId === r.entryId).map((o) => `${o.who.split(" ")[0]}也为这节课提了${o.kind === "move" ? "换时间" : "请假"}`).join("，");
-      return { id: r.id, who: r.who, also: also && `${also}，批一条，另一条一起办结`, with: e ? [...studentsOf(e), ...teachersOf(e)].filter((x) => x !== r.personId).map((x) => this.name(x).split(" ")[0]).join("、") : "", cover, cancelAt: (ways.get(r.id) ?? []).findIndex((w) => w.kind === "cancel") + 1, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : r.about ? `${r.about}，已经不在课表里` : "这节课已经不在课表里", note: r.note,
+      return { id: r.id, who: r.who, also: [also && `${also}，批一条，另一条一起办结`, e && alongWith(e, r) ? `一起上课的另外 ${alongWith(e, r)} 位也会改时间` : ""].filter(Boolean).join("；"), with: e ? [...studentsOf(e), ...teachersOf(e)].filter((x) => x !== r.personId).map((x) => this.name(x).split(" ")[0]).join("、") : "", cover, cancelAt: (ways.get(r.id) ?? []).findIndex((w) => w.kind === "cancel") + 1, direct: this.data.phase >= 3 && !!e, act: this.act(r), ago: ago(t - r.createdAt), entry: e?.id, kind: e?.kind ?? "one", slot: e ? `${slotText(e)} ${e.title}` : r.about ? `${r.about}，已经不在课表里` : "这节课已经不在课表里", note: r.note,
         move: r.kind === "move" && !!e, slots: r.kind === "move" && e ? moveSlots(e, all, t, r.note, r.want).map((s) => ({ ...s, mine: r.want?.includes(s.startsAt), t: `${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}`, d: `${dayLabel(s.startsAt)}${r.want?.includes(s.startsAt) ? "，对方挑的" : ""}` })) : (ways.get(r.id) ?? []).map((w, i) => ({ startsAt: i + 1, t: w.title, d: w.detail })), pick: was?.pick ?? (r.kind === "move" && r.want?.length && e ? moveSlots(e, all, t, r.note, r.want)[0]?.startsAt : 0), own: was?.own ?? "", at: [0, 28],
         tiered, tier, tierT: TIER_TEXT[tier] ?? "", tierAt: Math.max(0, (CANCEL_TIERS as readonly string[]).indexOf(tier)), reply: was?.reply ?? "", bad: was?.bad ?? "", stop: false, gone: false, warned: false };
     }) });
@@ -185,16 +185,18 @@ Page({
   typing(e: any) { this.setData({ text: e.detail.value }); },
   keyboard(e: any) { this.setData({ kb: e.detail.height }); },
   async ask(e: any) {
-    const text = String(e.currentTarget.dataset.t || e.detail?.value || this.data.text).trim();
+    let text = String(e.currentTarget.dataset.t || e.detail?.value || this.data.text).trim();
     if (!text || this.data.thinking) return;
+    const before = this.data.said, choices = (this.proposal as Proposal | undefined)?.choices;
+    if (choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(text)) text = choices[0].say;
     this.setData({ said: text, text: "", thinking: true, aiErr: "", ans: null, aiEnd: "" });
     this.setData({ aiEnd: "top" });
     try {
-      const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text });
+      const r = await call<{ proposal: Proposal; applied: boolean }>("POST", "/ai", { text, before });
       this.proposal = r.proposal; const p = r.proposal, name = (id: string) => this.name(id);
       const groups = p.groups.map((g, i) => ({ i, title: g.title, pick: g.options.length ? 0 : -1, done: r.applied, options: g.options.map((o, k) => ({ k, title: o.title, detail: o.detail, warn: o.warnings[0] ? `${conflictText(o.warnings[0], name)}${o.warnings.length > 1 ? `，还有 ${o.warnings.length - 1} 处` : ""}` : "" })) }));
       const rows = p.who ? p.who.list.map((x) => ({ a: x.id, b: x.note || x.subjects.slice(0, 3).join("、"), t: x.id, from: p.who!.from, to: p.who!.to })) : p.free ? p.free.days.map((d) => ({ a: `${dayLabel(d.day)} ${WEEKDAYS[weekday(d.day)]}`, b: d.spans.length ? d.spans.map(([x, y]) => span(x, y)).join("，") : "排满了" })) : [];
-      this.setData({ ans: { heard: p.heard, ask: p.ask, draft: !!p.draft, into: p.plan ? Number(p.plan.month.slice(5)) : 0, groups, rows, left: r.applied ? 0 : groups.filter((g) => g.pick >= 0).length } }); this.ahead();
+      this.setData({ ans: { heard: p.heard, ask: p.ask, choices: p.choices ?? [], draft: !!p.draft, into: p.plan ? Number(p.plan.month.slice(5)) : 0, groups, rows, left: r.applied ? 0 : groups.filter((g) => g.pick >= 0).length } }); this.ahead();
     } catch (err: any) { this.setData({ aiErr: err.message, text }); }
     this.setData({ thinking: false });
   },

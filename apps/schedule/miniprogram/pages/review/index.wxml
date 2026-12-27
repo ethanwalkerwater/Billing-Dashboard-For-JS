@@ -16,7 +16,7 @@
       </scroll-view>
       <view class="act">
         <block wx:if="{{!g}}"><button class="btn primary full" hover-class="down" disabled="{{busy}}" bindtap="send">{{busy ? '正在提交' : count || message ? '交给教务' : '确认'}}</button></block>
-        <block wx:elif="{{asking}}"><button class="btn primary full" hover-class="down" bindtap="next">{{g.picked ? '这 ' + g.picked + ' 天不行，下一条' : '下一条'}}</button><button class="btn plain full" hover-class="down" bindtap="fine">都可以了</button></block>
+        <block wx:elif="{{asking}}"><button class="btn primary full" hover-class="down" bindtap="next">{{g.picked ? '这 ' + g.picked + ' 天不行，下一条' : '下一条'}}</button><button class="btn plain full" hover-class="down" bindtap="fine">其实都行</button></block>
         <block wx:else><button class="btn primary full" hover-class="down" bindtap="fine">可以</button><button class="btn full" hover-class="down" bindtap="some">{{g.items.length > 1 ? '有几天不行' : '这天不行'}}</button></block>
       </view>
     </view>

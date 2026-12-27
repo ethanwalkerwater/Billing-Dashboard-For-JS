@@ -81,7 +81,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 
   const can = !busy && !missing && !stop && !tooMany && !(entry && !dirty && !follow);
   // 新建：面板停稳后光标就在第一个空格里
-  useEffect(() => { if (entry || matchMedia("(max-width: 900px)").matches) return; const t = setTimeout(() => { const x = [...document.querySelectorAll<HTMLInputElement>(".sheet .rows input[role=combobox]")].find((i) => !i.value); if (document.activeElement?.matches(".sheet-in")) { x?.focus(); } }, document.documentElement.dataset.motion === "on" ? 470 : 0); return () => clearTimeout(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (entry || matchMedia("(max-width: 900px)").matches) return; const t = setTimeout(() => { const x = [...document.querySelectorAll<HTMLInputElement>(".sheet .rows input[role=combobox]")].find((i) => !i.value); if (document.activeElement?.matches(".sheet-in")) { if (x) x.dataset.quiet = "1"; x?.focus(); } }, document.documentElement.dataset.motion === "on" ? 470 : 0); return () => clearTimeout(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
     if (!changes.length) { onClose(); return; }
     setBusy(true);
@@ -156,7 +156,8 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 /** 重复：先选多久一次，再选周几；下面的日历就是会排上的日子，点一下可以去掉 */
 function RepeatRows({ rep, setRep, day, now, bad }: { rep: Repeat; setRep: (r: Repeat) => void; day: number; now: number; bad: Map<number, Conflict[]> }) {
   const all = datesOf(rep, day), kept = new Set(keptDates(rep, day)), off = new Set(rep.skip), [m, setM] = useState(monthKey(day));
-  useEffect(() => setM(monthKey(day)), [day]);
+  // 换了重复方式，日历回到第一次
+  useEffect(() => setM(monthKey(day)), [day, rep.every, rep.by]);
   const ends = [0, 1].map((n) => monthRange(addMonths(monthKey(day), n))[1] - DAY).filter((d) => d !== rep.until && d > day);
   const on = rep.every !== "none", lastMonth = monthKey(all[all.length - 1] ?? day);
   const box = useRef<HTMLDivElement>(null);
@@ -170,7 +171,7 @@ function RepeatRows({ rep, setRep, day, now, bad }: { rep: Repeat; setRep: (r: R
       <div className="rep-line"><span>每</span><Stepper label="间隔" value={rep.gap} max={12} onChange={(gap) => setRep({ ...rep, gap, skip: [] })} /><span>{rep.every === "day" ? "天" : rep.every === "week" ? "周" : "个月"}</span></div>
       <div className="rep-line"><span>到</span><Segmented label="到什么时候" value={rep.end} onChange={(end) => setRep({ ...rep, end })} options={[{ id: "until", label: "某天" }, { id: "count", label: "几次" }]} />{rep.end === "until" ? <><DatePick label="最后一天" now={now} value={rep.until} min={day} onChange={(until) => setRep({ ...rep, until })} />{ends.map((d) => <button type="button" key={d} className="btn sm" onClick={() => setRep({ ...rep, until: d })}>{Number(monthKey(d).slice(5))} 月底</button>)}</> : <><Stepper label="次数" value={rep.count} max={MAX_TIMES} onChange={(count) => setRep({ ...rep, count })} /><span>次</span></>}</div>
       <MonthCal month={m} setMonth={setM} now={now} onPick={(d) => { if (all.includes(d)) toggle(d); }} minDay={day} marks={(d) => { const hit = bad.get(d)?.some((c) => c.level === "stop"); return kept.has(d) ? { on: true, bad: hit, label: hit ? "撞课，点一下去掉" : "会排上，点一下去掉" } : off.has(d) && all.includes(d) ? { off: true, label: "已去掉，点一下加回来" } : undefined; }} />
-      <p className="rep-sum"><b>{repeatText(rep, day)}，{untilLabel(rep)}</b><span>{kept.size} 次{off.size > 0 && all.length > kept.size ? `，去掉了 ${all.length - kept.size} 天` : ""}{lastMonth > m && <button type="button" onClick={() => setM(lastMonth)}>看最后一次</button>}</span></p>
+      <p className="rep-sum"><b>{repeatText(rep, day)}，{untilLabel(rep)}</b><span>{kept.size} 次{off.size > 0 && all.length > kept.size ? `，去掉了 ${all.length - kept.size} 天` : ""}{lastMonth > m ? <button type="button" onClick={() => setM(lastMonth)}>看最后一次</button> : lastMonth > monthKey(day) && <button type="button" onClick={() => setM(monthKey(day))}>看第一次</button>}</span></p>
     </div>}
   </>;
 }

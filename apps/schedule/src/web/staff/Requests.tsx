@@ -4,7 +4,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { cancellationTier } from "../../../../course-feedback-tracker/src/cancellation/rules";
 import { findConflicts } from "@/domain/conflict";
 import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayLabel, dayStart, minuteOfDay, weekday } from "@/domain/time";
-import { leaveWays, moveSlots, shortTitle } from "@/domain/staff";
+import { alongWith, leaveWays, moveSlots, shortTitle } from "@/domain/staff";
 import { CANCEL_TIERS, TIER_TEXT, isCancelled, studentsOf, teachersOf } from "@/domain/types";
 import type { ChangeRequest, Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
@@ -134,6 +134,7 @@ function Card({ r, others, onDone, onBack }: { onBack: (id: string) => void; r: 
         : <p className="quiet">{r.about ? `${r.about}，已经不在课表里` : "这节课已经不在课表里"}</p>}
       {r.note && <blockquote>{r.note}</blockquote>}
       {others.length > 0 && <p className="req-also"><CircleAlert size={14} />{others.map((o) => `${short(o.who)}也为这节课提了${o.kind === "move" ? "换时间" : "请假"}`).join("，")}，批一条，另一条一起办结</p>}
+      {e && alongWith(e, r) > 0 && <p className="req-also"><CircleAlert size={14} />一起上课的另外 {alongWith(e, r)} 位也会改时间</p>}
       {r.kind === "move" ? near.entries && e && <div className="options" role="radiogroup" aria-label="改到">
         {!slots.length && <p className="quiet">三周内没有师生都空的时间，可以自选</p>}
         {shown.map((s, i) => option(!own && i === pick, () => { setOwn(null); setPick(i); }, String(s.startsAt), `${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}`, `${dayLabel(s.startsAt)}${r.want?.includes(s.startsAt) ? "，对方挑的" : ""}`))}

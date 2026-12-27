@@ -107,8 +107,7 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
   // 只有一位老师时，换掉已给出的时段，再给一两种不同的排法
   const banned = new Set<string>();
   while (options.length && options.length < limit && ask.teachers.length < limit) {
-    const last = options[options.length - 1];
-    for (const p of last.pattern) for (let d = -60; d <= 60; d += 30) banned.add(`${p.weekday}|${p.start + d}`);
+    for (const o of options) for (const p of o.pattern) for (let d = -60; d <= 60; d += 30) banned.add(`${p.weekday}|${p.start + d}`);
     const o = build(ask.teachers[0], banned);
     if (!o) break;
     options.push(o);

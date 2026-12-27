@@ -1,6 +1,6 @@
 import { matches } from "../src/domain/pinyin";
 import { feeHint } from "../src/domain/agenda";
-import { blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -352,4 +352,28 @@ test("晚托一行：每段几个人，哪段没人值班", () => {
   assert.deepEqual(r.counts.map((c) => `${clock(c.from)}-${clock(c.to)} ${c.n}`), ["16:30-17:00 1", "17:00-20:30 2", "20:30-21:00 1"]);
   assert.deepEqual(r.gaps.map(([a, b]) => `${clock(a)}-${clock(b)}`), ["19:30-21:00"]);
   assert.equal(r.total, 2);
+});
+
+test("班课一位家长想换时间：说清会连带几位同学，请假的不算", () => {
+  const seat = (id: string, cancel = "") => ({ teachers: ["陈老师"], students: [id], types: [], method: "", price: "", cancel, promo: "", info: "", tz: "", calendar: "", rid: null });
+  const e = { id: "g", rev: 1, kind: "group", title: "", place: "", startsAt: 0, endsAt: 1, seats: [seat("a"), seat("b"), seat("c", "提前取消-0%")] } as unknown as Entry;
+  assert.equal(alongWith(e, { kind: "move", role: "student", personId: "a" }), 1);
+  assert.equal(alongWith(e, { kind: "leave", role: "student", personId: "a" }), 0);
+});
+
+test("AI：两个「下周」都从今天算；往后挪、一共几节、只说半个科目、点名代课", () => {
+  const now = at("2026-12-23", "14:20"), read = (s: string) => readCommand(s, people, now, ["IG数学", "雅思写作", "雅思口语"]);
+  const a = read("把陈一诺下周一的课改到下周三晚上七点");
+  assert.deepEqual([dateKey(a.from!), dateKey(a.toDay!), a.toStart], ["2026-12-28", "2026-12-30", 1140]);
+  assert.deepEqual(["往后挪一天", "晚半小时", "提前两个小时", "推迟一周"].map((x) => read(`陈一诺明天的课${x}`)).map((x) => [x.type, x.shift]), [["move", 1440], ["move", 30], ["move", -120], ["move", 10080]]);
+  const b = read("给陈一诺加两节雅思，这周末都行");
+  assert.deepEqual([b.times, b.subject, b.said, b.maybe], [2, "", "雅思", ["雅思写作", "雅思口语"]]);
+  assert.equal(read("给陈一诺每周排两节IG数学").times, null);
+  const c = read("Chris 今晚七点半走，陈老师顶上");
+  assert.deepEqual([c.type, c.teachers.length, c.toStart, c.cover !== null && !c.teachers.includes(c.cover)], ["leave", 1, 1170, true]);
+});
+
+test("草稿：自习没有老师也能存，课没有老师不行", () => {
+  assert.equal(itemGap({ kind: "drill", title: "自习", teachers: [] }), "");
+  assert.equal(itemGap({ kind: "one", title: "IG数学", teachers: [] }), "IG数学还没选老师");
 });

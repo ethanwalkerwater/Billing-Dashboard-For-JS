@@ -23,7 +23,7 @@ Page({
   },
   use(p: Plan) { this.plan = p; this.items = p.items; this.setData({ name: this.nameOf(p.studentId), status: planLabel(p), again: p.status === "changes" || planState(p) === "stale", tone: p.status === "changes" || planState(p) === "stale" ? "warn" : ["confirmed", "published"].includes(p.status) ? "blue" : "", message: p.message, note: p.status === "changes" ? "" : p.note, published: p.status === "published", canSend: ["draft", "changes"].includes(p.status), canPublish: p.status !== "draft" && p.status !== "published", sure: p.status === "confirmed", canDrop: ["draft", "sent"].includes(p.status), canRecall: p.status === "sent" && !!p.before, told: p.status === "sent" && p.before ? [p.before.message, ...p.before.items.filter((x) => x.reply && !x.reply.ok).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`)].filter(Boolean).join("；") : "" }); this.draw(); },
   nameOf(id: string) { return (this.people as Person[]).find((p) => p.id === id)?.name ?? id; },
-  say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
+  say(text: string, bad = false, run?: () => void) { this.selectComponent("#snack").show({ text, bad, ...(run ? { action: "撤回", run } : {}) }); },
   draw() {
     const items = this.items as PlanItem[], saved = this.plan.items as PlanItem[], locked = this.plan.status === "published", name = (id: string) => this.nameOf(id);
     const hits: Map<string, Conflict[]> = locked ? new Map() : checkPlan({ ...this.plan, items }, held<Entry>(), this.others);
@@ -32,12 +32,12 @@ Page({
     const set = inTable(this.plan, held<Entry>().filter((e) => monthKey(e.startsAt) === this.plan.month));
     this.setData({
       already: set.length ? `另有 ${set.length} 节已在课表里` : "", alreadyOn: groupPlan(set.map((e) => ({ ...e, teachers: teachersOf(e) }))).map((g) => `${g.when} ${g.title}`),
-      groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: `${g.title}，${g.teachers.join("、")}，${g.place}`, items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), fixed = changedFrom(x as PlanItem, saved), no = !fixed && x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, fixed, cls: stop ? "clash" : fixed ? "fixed" : no ? "no" : locked ? "solid" : "" }; }), notes: stillAsked(g.items as PlanItem[], saved).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
+      groups: groupPlan(items).map((g) => ({ key: g.key, when: g.when, sub: [g.title, g.teachers.join("、"), g.place].filter(Boolean).join("，"), items: g.items.map((x) => { const stop = (hits.get(x.id) ?? []).some((c) => c.level === "stop"), fixed = changedFrom(x as PlanItem, saved), no = !fixed && x.reply && !x.reply.ok; return { id: x.id, t: dayLabel(x.startsAt), stop, fixed, cls: stop ? "clash" : fixed ? "fixed" : no ? "no" : locked ? "solid" : "" }; }), notes: stillAsked(g.items as PlanItem[], saved).map((x) => `${dayLabel(x.startsAt)}：${x.reply!.note || "想换时间"}`) })),
       stop: stops.length > 0, why: stops[0] ? `${conflictText(stops[0], name)}，改好才能${["confirmed", "sent"].includes(this.plan.status) ? "发布" : "发给家长"}` : "", dirty: JSON.stringify(items) !== JSON.stringify(this.plan.items),
     });
     if (this.data.cur) this.show(this.data.cur.id);
   },
-  show(id: string) { const x = (this.items as PlanItem[]).find((i) => i.id === id); this.setData({ cur: x ? { id, more: spreadPlan(this.items, this.plan.items, x).length, title: x.title, teachers: x.teachers.map((t) => this.nameOf(t)).join("、"), place: x.place, placeAt: Math.max(0, (PLACES as readonly string[]).indexOf(x.place)), note: x.reply && !x.reply.ok ? x.reply.note : "", day: dateKey(x.startsAt), dayText: `${dayLabel(x.startsAt)} ${WEEKDAYS[weekday(x.startsAt)]}`, a: clock(x.startsAt), b: clock(x.endsAt), bad: (this.hits.get(id) ?? []).slice(0, 2).map((c: Conflict) => conflictText(c, (y: string) => this.nameOf(y))) } : null }); },
+  show(id: string) { const x = (this.items as PlanItem[]).find((i) => i.id === id); this.setData({ cur: x ? { id, more: spreadPlan(this.items, this.plan.items, x).length, title: x.title, teachers: x.teachers.map((t) => this.nameOf(t)).join("、") || "可以不填", place: x.place, placeAt: Math.max(0, (PLACES as readonly string[]).indexOf(x.place)), note: x.reply && !x.reply.ok ? x.reply.note : "", day: dateKey(x.startsAt), dayText: `${dayLabel(x.startsAt)} ${WEEKDAYS[weekday(x.startsAt)]}`, a: clock(x.startsAt), b: clock(x.endsAt), bad: (this.hits.get(id) ?? []).slice(0, 2).map((c: Conflict) => conflictText(c, (y: string) => this.nameOf(y))) } : null }); },
   edit(e: any) { if (this.plan.status === "published") return; tap(); this.show(e.currentTarget.dataset.id); },
   shut() { this.setData({ cur: null }); },
   move(p: (x: PlanItem) => Partial<PlanItem>) { const id = this.data.cur.id; this.items = (this.items as PlanItem[]).map((x) => (x.id === id ? { ...x, ...p(x) } : x)).sort((a, b) => a.startsAt - b.startsAt); this.draw(); },
@@ -54,7 +54,7 @@ Page({
     this.draw(); this.show(id);
   },
   /** 同一条安排后面几周照着改 */
-  spread() { const x = (this.items as PlanItem[]).find((i) => i.id === this.data.cur.id)!, next = new Map(spreadPlan(this.items, this.plan.items, x).map((i) => [i.id, i])); tap("medium"); this.items = (this.items as PlanItem[]).map((i) => next.get(i.id) ?? i).sort((a, b) => a.startsAt - b.startsAt); this.setData({ cur: null }); this.draw(); this.say(`后面 ${next.size} 周也改好了`); },
+  spread() { const x = (this.items as PlanItem[]).find((i) => i.id === this.data.cur.id)!, next = new Map(spreadPlan(this.items, this.plan.items, x).map((i) => [i.id, i])), old = new Map((this.items as PlanItem[]).map((i) => [i.id, i])); tap("medium"); this.items = (this.items as PlanItem[]).map((i) => next.get(i.id) ?? i).sort((a, b) => a.startsAt - b.startsAt); this.setData({ cur: null }); this.draw(); this.say(`后面 ${next.size} 周也改好了`, false, () => { this.items = (this.items as PlanItem[]).map((i) => (next.has(i.id) ? old.get(i.id)! : i)).sort((a, b) => a.startsAt - b.startsAt); this.draw(); }); },
   cut() { const id = this.data.cur.id; this.items = (this.items as PlanItem[]).filter((x) => x.id !== id); this.setData({ cur: null }); this.draw(); },
   note(e: any) { this.setData({ note: e.detail.value }); },
   async act(fn: () => Promise<{ plan?: Plan }>, text: string, away = false) {

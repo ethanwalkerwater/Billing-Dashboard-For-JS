@@ -140,7 +140,7 @@ export function Board({ state, set, ghosts, moving, fresh, ai }: { ai: ReactNode
   const fresh1 = () => create({ ...seedAt, teachers: person?.role === "teacher" ? [person.id] : [], students: person?.role === "student" ? [person.id] : [] });
   // 键盘：N 新建，T 回今天，左右翻页，1/2/3 换天周月
   const keys = useRef<Record<string, () => void>>({});
-  keys.current = { n: fresh1, t: () => set({ day: dayStart(now) }), ArrowLeft: () => go(-1), ArrowRight: () => go(1), "1": () => set({ view: "day" }), "2": () => set({ view: "week" }), "3": () => set({ view: "month" }), d: () => set({ view: "day" }), w: () => set({ view: "week" }), m: () => set({ view: "month" }) };
+  keys.current = { n: fresh1, "/": () => document.querySelector<HTMLElement>(".bar .picker input")?.focus(), t: () => set({ day: dayStart(now) }), ArrowLeft: () => go(-1), ArrowRight: () => go(1), "1": () => set({ view: "day" }), "2": () => set({ view: "week" }), "3": () => set({ view: "month" }), d: () => set({ view: "day" }), w: () => set({ view: "week" }), m: () => set({ view: "month" }) };
   useEffect(() => { const f = (e: KeyboardEvent) => { if (e.metaKey || e.ctrlKey || e.altKey || (e.target as Element).closest("input, textarea, [role=radiogroup], [role=combobox], .mc, dialog, .pop, .ai")) return; const run = keys.current[e.key]; if (run) { e.preventDefault(); run(); } }; addEventListener("keydown", f); return () => removeEventListener("keydown", f); }, []);
 
   return (
@@ -278,12 +278,12 @@ function DayLine({ blocks, clashes, day, drag, idle, span, fresh }: { fresh: Rea
 
 /** 晚托合成一行：上面几点有几个学生，下面谁在值班、哪段没人值；点开再看每一位 */
 function NightRow({ list, duty, place, clashes, pos, day }: { list: Block[]; duty: Block[]; place: string; clashes: Clashes; pos: (e: Entry) => CSSProperties; day: number }) {
-  const bad = list.some((e) => clashes.has(e.id)), [open, setOpen] = useState(bad), lanes = laneOf(list), { counts, gaps, total } = nightOf(list, duty);
+  const bad = list.some((e) => clashes.has(e.id)), [open, setOpen] = useState(bad), lanes = laneOf(list), shifts = laneOf(duty), rows = Math.max(1, shifts.count), { counts, gaps, total } = nightOf(list, duty);
   const seg = (a: number, b: number) => pos({ startsAt: a, endsAt: b } as Entry), top = Math.max(1, ...counts.map((c) => c.n));
   return <div className="line-row night"><button className="who soft" aria-expanded={open} onClick={() => setOpen(!open)}><b>晚托班</b><small>{place} {total} 人<ChevronRight size={13} strokeWidth={2.4} /></small></button>
     {open ? <div className="track" style={{ height: 8 + lanes.count * 44 }}>{list.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} style={{ ...pos(e), top: 4 + lanes.at.get(e.id)! * 44 }} />)}</div>
-      : <div className="track" onClick={() => setOpen(true)}>{counts.map((c) => <i key={c.from} className="nk" style={{ ...seg(c.from, c.to), height: 14 + (c.n / top) * 10 }}>{c.n} 人</i>)}
-        {duty.map((e) => <i key={e.id} className="nt" style={pos(e)}>{teachersOf(e).map(short).join("、")}</i>)}{gaps.map(([a, b]) => <i key={a} className="ng" style={seg(a, b)} title={`${clock(a)}–${clock(b)} 没有老师值班`}>没人值班</i>)}</div>}</div>;
+      : <div className="track" style={{ height: 36 + rows * 24 }} onClick={() => setOpen(true)}>{counts.map((c) => <i key={c.from} className="nk" style={{ ...seg(c.from, c.to), bottom: "auto", top: 5 + 24 - (14 + (c.n / top) * 10), height: 14 + (c.n / top) * 10 }}>{c.n} 人</i>)}
+        {duty.map((e) => <i key={e.id} className="nt" style={{ ...pos(e), top: 32 + shifts.at.get(e.id)! * 24 }}>{teachersOf(e).map(short).join("、")}</i>)}{gaps.map(([a, b]) => <i key={a} className="ng" style={seg(a, b)} title={`${clock(a)}–${clock(b)} 没有老师值班`}>没人值班</i>)}</div>}</div>;
 }
 
 /** 手机上看一天：按时间往下排 */

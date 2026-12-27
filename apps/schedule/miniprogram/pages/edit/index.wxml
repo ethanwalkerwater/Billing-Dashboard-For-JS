@@ -61,7 +61,7 @@
       </view>
       <view class="cal"><view class="ch"><text class="grow b">{{calHead}}</text><view class="cb" data-n="-1" bindtap="calTurn" aria-role="button" aria-label="上个月"><view class="i i-chevron-left"></view></view><view class="cb" data-n="1" bindtap="calTurn" aria-role="button" aria-label="下个月"><view class="i i-chevron-right"></view></view></view>
         <view class="cg"><view wx:for="{{cal}}" wx:key="d" class="cd {{item.cls}}" data-d="{{item.d}}" bindtap="cut"><view>{{item.n}}</view></view></view></view>
-      <view class="sum"><text class="b">{{repText}}</text><text class="quiet">{{repSum}}</text></view>
+      <view class="sum"><text class="b">{{repText}}</text><text class="quiet">{{repSum}}</text><view class="grow"></view><view wx:if="{{jumpTo}}" class="lk" data-m="{{jumpTo}}" bindtap="calGo" aria-role="button">{{jumpTo > calMonth ? '看最后一次' : '看第一次'}}</view></view>
     </block>
     <view slot="foot"><button class="btn primary full" hover-class="down" bindtap="repeatOff">完成</button></view>
   </x-sheet>
