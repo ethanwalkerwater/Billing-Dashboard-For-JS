@@ -10,7 +10,7 @@ import { Bar } from "./Bar";
 import { useStaff } from "./model";
 
 interface SyncData { settings: Settings; consumers: { id: string; name: string; reads: string }[] }
-const STEPS = [["只看", "飞书照常用，新课表自动跟着变"], ["排下月", "下月草稿在这里排，确认后写进飞书"], ["在这里改", "改动先写飞书再保存，两边始终一样"], ["停用飞书", "所有服务都改读新课表之后"]] as const;
+const STEPS = [["只看", "飞书照常用，这里只看"], ["排下月", "下月草稿在这里排，确认后写进飞书"], ["在这里改", "改动先写飞书再保存，两边始终一样"], ["停用飞书", "所有服务都改读新课表之后"]] as const;
 /** 切之前把后果说在按钮上 */
 const GO = ["", "确定，草稿发布会写进飞书", "确定，在这里改会写进飞书", "确定，飞书不再更新"], BACK = ["确定，全校只能在飞书里改课", "确定，改课要回到飞书", "确定，重新写回飞书"];
 const VIA: Record<string, string> = { manual: "手动", ai: "AI", plan: "下月排课", feishu: "飞书里改的", undo: "撤回" };
@@ -36,7 +36,7 @@ export function Sync() {
   return (
     <section className="sync">
       <Bar title="飞书同步" />
-      <div className={`sync-now${s.checked?.diffs ? " bad" : ""}`}><i>{s.checked?.diffs ? <TriangleAlert size={22} /> : <Check size={22} strokeWidth={2.6} />}</i><div><b>{!s.checked ? "还没和飞书对过" : s.checked.diffs ? `和飞书有 ${s.checked.diffs} 处不一样` : "和飞书一样"}</b><span>{s.checked ? `${dayLabel(s.checked.at)} ${clock(s.checked.at)} 核对了 ${Number(s.checked.month.slice(5))} 月 ${s.checked.rows} 行${stale ? "，已经过了一天" : ""}` : "核对一次就知道两边对不对得上"}</span></div>
+      <div className={`sync-now${s.checked?.diffs ? " bad" : ""}`}><i>{s.checked?.diffs ? <TriangleAlert size={22} /> : <Check size={22} strokeWidth={2.6} />}</i><div><b>{!s.checked ? "还没和飞书对过" : s.checked.diffs ? `和飞书有 ${s.checked.diffs} 处不一样` : "和飞书一样"}</b><span>{s.checked ? `${dayLabel(s.checked.at)} ${clock(s.checked.at)} 核对了 ${Number(s.checked.month.slice(5))} 月 ${s.checked.rows} 行${stale ? "，已经过了一天" : ""}` : "核对一次就知道两边对不对得上"}{s.syncedAt[month] ? `，${label(Number(off))}的课读到 ${dayLabel(s.syncedAt[month])} ${clock(s.syncedAt[month])}` : ""}</span></div>
         <div className="grow" /><Segmented label="哪个月" value={off} onChange={(v) => { setOff(v); setDiffs(null); }} options={[{ id: "0", label: label(0) }, { id: "1", label: label(1) }]} /><button className="btn" disabled={!!busy || me.phase === 4} onClick={pull}>{busy === "pull" ? "正在读飞书" : s.syncedAt[month] ? "从飞书重读" : "从飞书读入"}</button><button className="btn primary" disabled={!!busy || me.phase === 4} onClick={check}>{busy === "check" ? "正在逐行比" : "核对"}</button></div>
       {diffs && diffs.length > 0 && <ul className="why">{diffs.slice(0, 8).map((d) => <li key={d.rid}>{dayLabel(d.startsAt)} {clock(d.startsAt)}：{d.kind === "missing" ? "新课表里没有" : d.kind === "extra" ? "飞书里没有" : d.fields.join("、")}</li>)}</ul>}
       <ol className="steps">{STEPS.map(([t, d], i) => { const n = i + 1; return (
