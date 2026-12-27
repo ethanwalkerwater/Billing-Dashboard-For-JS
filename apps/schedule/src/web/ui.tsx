@@ -211,6 +211,8 @@ export function Sheet({ title, onClose, children, footer, dirty, head, onSubmit 
 
 interface ToastItem { /** 设置类的撤回只在提示条上，不进 ⌘Z */ solo?: boolean; id: number; text: string; action?: { label: string; run: () => void }; bad?: boolean; back?: boolean }
 const ToastCtx = createContext<(t: Omit<ToastItem, "id">) => void>(() => {});
+/** AI 面板里说「撤回刚才的」用：退一步，没有可退的返回 false */
+export const undoLast = { run: () => false };
 export const useToast = () => useContext(ToastCtx);
 export function Toasts({ children }: { children: ReactNode }) {
   const [items, set] = useState<ToastItem[]>([]);
@@ -221,6 +223,7 @@ export function Toasts({ children }: { children: ReactNode }) {
   // 能撤回的一步步记着：⌘Z 从最近的往回退；提示条没了也还能退
   const steps = useRef<{ run: () => void }[]>([]), after = useRef(false);
   const undo = useCallback((x = steps.current.at(-1)) => { if (!x) return; steps.current = steps.current.filter((y) => y !== x); after.current = true; x.run(); }, []);
+  undoLast.run = () => { if (!steps.current.length) return false; undo(); return true; };
   const push = useCallback((t: Omit<ToastItem, "id">) => {
     const id = ++n.current, back = !!t.action && !t.solo && /^(撤回|收回)/.test(t.action.label);
     let item: ToastItem = { ...t, id };

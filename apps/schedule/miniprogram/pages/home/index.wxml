@@ -41,7 +41,7 @@
     </view>
     <view class="state in" wx:if="{{cur.asked}}"><text class="grow">{{cur.asked}}</text><text class="again" wx:if="{{cur.canBack}}" bindtap="withdraw">撤回</text></view>
     <view wx:if="{{cur.can}}" class="ask">
-      <view class="two"><button class="btn {{kind === 'leave' ? 'sel' : ''}}" hover-class="down" data-k="leave" bindtap="kind">{{cur.meeting ? '来不了' : '请假'}}</button><button class="btn {{kind === 'move' ? 'sel' : ''}}" hover-class="down" data-k="move" bindtap="kind">换个时间</button></view>
+      <view class="{{cur.fixed ? '' : 'two'}}"><button class="btn {{cur.fixed ? 'full' : ''}} {{kind === 'leave' ? 'sel' : ''}}" hover-class="down" data-k="leave" bindtap="kind">{{cur.meeting ? '来不了' : '请假'}}</button><button wx:if="{{!cur.fixed}}" class="btn {{kind === 'move' ? 'sel' : ''}}" hover-class="down" data-k="move" bindtap="kind">换个时间</button></view>
       <view wx:if="{{kind === 'leave'}}" class="chips rise"><view class="chip {{reason === 'personal' ? 'on' : ''}}" data-r="personal" bindtap="reason">有事</view><view class="chip {{reason === 'sick' ? 'on' : ''}}" data-r="sick" bindtap="reason">生病</view></view>
       <view wx:if="{{kind === 'move' && slots.length}}" class="slots rise"><view wx:for="{{slots}}" wx:key="s" class="sl {{item.on ? 'on' : ''}}" data-s="{{item.s}}" bindtap="want" hover-class="down" aria-role="checkbox" aria-checked="{{item.on}}"><view class="b">{{item.t}}</view><view class="quiet">{{item.d}}</view></view></view>
       <view wx:if="{{fee && kind === 'leave'}}" class="fee {{noFee ? 'free' : ''}} rise">{{fee}}</view>

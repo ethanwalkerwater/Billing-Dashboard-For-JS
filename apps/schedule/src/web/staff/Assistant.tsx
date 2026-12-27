@@ -5,7 +5,7 @@ import { itemsOf, splitAhead } from "@/domain/plan";
 import type { Entry } from "@/domain/types";
 import type { Proposal, ProposalOption } from "@/server/assistant";
 import { call, invalidate } from "../client";
-import { ConflictMark, useToast } from "../ui";
+import { ConflictMark, useToast, undoLast } from "../ui";
 import { conflictText, useStaff } from "./model";
 
 const TRY = ["给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "周六下午 3 点到 5 点哪些老师有空", "取消林听澜明天的课", "按最近的规律起草下个月课表"];
@@ -34,6 +34,7 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
     // 上一句问了「是不是某某」，回一个「是」就当点了第一个
     if (p?.choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(line.trim())) line = p.choices[0].say;
     if (said) setPast((l) => [...l, { said, got: done.size ? `已改好 ${done.size} 个` : (p?.heard.split("\n")[0] || p?.ask) ?? "" }]);
+    if (/^(?:把?刚才(?:的|那个|那步)?|上一步)?(?:撤回|撤销|不算|恢复)(?:掉|一下)?(?:刚才|上一步|刚刚)?(?:的|那个|那步|改动)*了?[。！]?$/.test(line.trim())) { const did = undoLast.run(); setSaid(line); setText(""); setErr(""); setPick({}); setDone(new Set()); onGhosts([]); setP({ groups: [], by: "rules", heard: did ? "已退回上一步。" : "", ask: did ? undefined : "没有能撤回的改动。更早的在「飞书同步」的改动记录里撤回。" }); return; }
     const before = said ? [...past.map((x) => x.said), said].slice(-4) : [];
     setSaid(line); setText(""); setBusy(true); setErr(""); setP(null); setDone(new Set()); onGhosts([]);
     try {

@@ -24,11 +24,11 @@ function placed(n: HTMLElement, root: HTMLElement) {
  * key 变了（换周、换视图）整体重来，不做位移。
  */
 export function useFlip(root: React.RefObject<HTMLElement | null>, key: string, fresh?: ReadonlySet<string>) {
-  const was = useRef<{ key: string; at: Map<string, DOMRect> }>({ key: "", at: new Map() });
+  const was = useRef<{ key: string; at: Map<string, DOMRect>; rev: Map<string, string | undefined> }>({ key: "", at: new Map(), rev: new Map() });
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
-    const at = new Map<string, DOMRect>();
+    const at = new Map<string, DOMRect>(), rev = new Map<string, string | undefined>();
     const base = el.getBoundingClientRect();
     const animate = document.documentElement.dataset.motion === "on" && was.current.key === key;
     let i = 0;
@@ -41,17 +41,19 @@ export function useFlip(root: React.RefObject<HTMLElement | null>, key: string, 
       if (n.dataset.drop && n.dataset.drop !== n.dataset.rev) { delete n.dataset.drop; n.classList.remove("held"); n.style.transform = ""; n.style.pointerEvents = ""; }
       // 位移动画还在播时量屏幕位置，会把「飞到一半」当成落点，下一次重画越差越远；所以量版面位置。拿在手上的才量屏幕上的
       const box = n.style.transform ? ((r) => new DOMRect(r.left - base.left, r.top - base.top))(n.getBoundingClientRect()) : placed(n, el);
-      at.set(id, box);
+      at.set(id, box); rev.set(id.split("@")[0], n.dataset.rev);
       // 还拿在手上的不动画：动画会盖掉手上的位移，看着像先跳回原位再飞过去
       if (!animate || n.dataset.drag || n.dataset.drop) continue;
       const old = was.current.at.get(id) ?? left.get(id.split("@")[0]);
       if (old) {
         const dx = old.left - box.left, dy = old.top - box.top;
-        if (Math.abs(dx) + Math.abs(dy) > 1) n.animate([{ transform: `translate(${dx}px,${dy}px)`, zIndex: 5 }, { transform: "none", zIndex: 5 }], { duration: 420, easing: EASE });
+        // 自己没改过、只是别的行读出来把它挤远了：直接到位，不横穿整个月飞过去
+        const pushed = n.dataset.rev !== undefined && was.current.rev.get(id.split("@")[0]) === n.dataset.rev && Math.abs(dx) + Math.abs(dy) > 120;
+        if (!pushed && Math.abs(dx) + Math.abs(dy) > 1) n.animate([{ transform: `translate(${dx}px,${dy}px)`, zIndex: 5 }, { transform: "none", zIndex: 5 }], { duration: 420, easing: EASE });
       } else if (fresh?.has(id.split("@")[0])) {
         n.animate([{ opacity: 0, transform: "scale(.86)", filter: "blur(3px)" }, { opacity: 1, transform: "none", filter: "none" }], { duration: 380, delay: Math.min(i++, 24) * 34, easing: EASE, fill: "backwards" });
       }
     }
-    was.current = { key, at };
+    was.current = { key, at, rev };
   });
 }

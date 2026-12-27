@@ -6,7 +6,7 @@ import type { Conflict } from "@/domain/conflict";
 import { itemsOf, planEntries } from "@/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel } from "@/domain/repeat";
 import type { Every, Repeat } from "@/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, timeOf, uncovered, unusual } from "@/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
 import type { EntryForm } from "@/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, weekday } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "@/domain/types";
@@ -42,7 +42,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   // 已有的课改重复：点开才动，不点就只改这一节
   const [redo, setRedo] = useState(false);
   const [draft, setDraft] = useState(true);
-  const [follow, setFollow] = useState(false);
+  const [follow, setFollow] = useState(false), [both, setBoth] = useState(false);
   const [busy, setBusy] = useState(false);
   const [ask, setAsk] = useState(false), [all, setAll] = useState(false);
   const live = useRef(false);
@@ -63,14 +63,20 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const mine = useMemo(() => new Set(was.map((e) => e.id)), [was]);
   const base = useMemo(() => (missing ? [] : changesOf(full, was, people)), [full, was, people, missing]);
   const later = useMemo(() => (entry ? followersOf(entry, ahead.entries ?? []) : []), [entry, ahead.entries]);
+  // 每周二、四一起建的课：改周四时也能把周二的带上。只搬几点、老师这些，不搬到别的星期几
+  const twins = useMemo(() => (entry && !redo ? twinsOf(entry, ahead.entries ?? []) : []), [entry, redo, ahead.entries]);
+  const along = useMemo(() => [...(follow ? later : []), ...(both ? twins : [])], [follow, both, later, twins]);
   const has = useMemo(() => new Set([day, ...later.map((x) => dayStart(x.startsAt))]), [day, later]), fresh = redo ? dates.filter((d) => !has.has(d)) : [], gone = redo ? later.filter((x) => !dates.includes(dayStart(x.startsAt))) : [];
-  const changes = useMemo(() => (entry && redo ? [...base, ...later.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : followChange(full, entry, x, people))), ...(missing ? [] : fresh.flatMap((d) => changesOf({ ...full, cancels: {} }, [], people).map((c) => onDay(c, d, day))))] : entry ? [...base, ...(follow ? later.flatMap((x) => followChange(full, entry, x, people)) : [])] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)))), [base, dates, day, entry, follow, redo, full, later, people]); // eslint-disable-line react-hooks/exhaustive-deps
+  const changes = useMemo(() => (entry && redo ? [...base, ...later.flatMap((x): Change[] => (gone.includes(x) ? [{ op: "remove", id: x.id, rev: x.rev }] : followChange(full, entry, x, people))), ...(missing ? [] : fresh.flatMap((d) => changesOf({ ...full, cancels: {} }, [], people).map((c) => onDay(c, d, day))))] : entry ? [...base, ...along.flatMap((x) => { const by = later.includes(x) ? 0 : day - dayStart(entry.startsAt); return followChange({ ...full, startsAt: full.startsAt - by, endsAt: full.endsAt - by }, entry, x, people); })] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)))), [base, dates, day, entry, along, redo, full, later, people]); // eslint-disable-line react-hooks/exhaustive-deps
   // 哪几天撞课：重复的预览里标出来，可以只去掉那几天
   const bad = useMemo(() => {
-    const all = [...new Map([...(near.entries ?? []), ...(follow || redo ? ahead.entries ?? [] : [])].map((e) => [e.id, e])).values(), ...soft0], skip = new Set([...mine, ...(follow || redo ? later.map((x) => x.id) : [])]), out = new Map<number, Conflict[]>();
+    const all = [...new Map([...(near.entries ?? []), ...(along.length || redo ? ahead.entries ?? [] : [])].map((e) => [e.id, e])).values(), ...soft0], skip = new Set([...mine, ...(redo ? later : along).map((x) => x.id)]), out = new Map<number, Conflict[]>();
     for (const c of changes) if (c.op !== "remove") { const hit = findConflicts({ ...c.entry, id: undefined }, all, skip); if (hit.length) out.set(dayStart(c.entry.startsAt), [...(out.get(dayStart(c.entry.startsAt)) ?? []), ...hit]); }
     return out;
-  }, [changes, near.entries, ahead.entries, mine, follow, redo, later, soft0]);
+  }, [changes, near.entries, ahead.entries, mine, along, redo, later, soft0]);
+  // 提示框会盖住日历下半截：头一次撞课时把撞的那天滚出来
+  const firstBad = [...bad].find(([, l]) => l.some((c) => c.level === "stop"))?.[0];
+  useEffect(() => { if (firstBad && dates.length > 1) requestAnimationFrame(() => document.querySelector(`.rep .mc [data-d="${firstBad}"]`)?.closest(".mc")?.scrollIntoView({ block: "center", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" })); }, [firstBad]); // eslint-disable-line react-hooks/exhaustive-deps
   // 打开一节本来就撞着的课：还没改也要先说出来
   const held = useMemo(() => (entry && !base.length && !missing ? was.flatMap((e) => findConflicts({ ...e, id: undefined }, near.entries ?? [], mine)) : []), [entry, base, missing, was, near.entries, mine]);
   const clash = [...bad.values()].flat().concat(held), stop = clash.some((c) => c.level === "stop"), badDays = [...bad].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
@@ -87,7 +93,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const dirty = JSON.stringify(f) !== JSON.stringify(entry ? first : switchKind(first, f.kind)) || (entry ? redo && changes.length > 0 : rep.every !== "none");
   const many = all ? 99 : dates.length > 1 ? 1 : 3, tooMany = changes.length > MAX_TIMES;
 
-  const can = !busy && !missing && !stop && !tooMany && !(entry && !dirty && !follow);
+  const can = !busy && !missing && !stop && !tooMany && !(entry && !dirty && !along.length);
   // 新建：面板停稳后光标就在第一个空格里
   useEffect(() => { if (entry || matchMedia("(max-width: 900px)").matches) return; const t = setTimeout(() => { const x = [...document.querySelectorAll<HTMLInputElement>(".sheet .rows input[role=combobox]")].find((i) => !i.value); if (document.activeElement?.matches(".sheet-in")) { if (x) x.dataset.quiet = "1"; x?.focus(); } }, document.documentElement.dataset.motion === "on" ? 470 : 0); return () => clearTimeout(t); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
@@ -96,7 +102,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     const drafts = new Set(toDraft), series = dates.length > 1 ? requestId() : null;
     const now = changes.filter((c) => c.op !== "create" || !drafts.has(dayStart(c.entry.startsAt))).map((c): Change => (c.op === "create" && series ? { op: "create", entry: { ...c.entry, seriesId: series } } : c));
     const items = changes.flatMap((c) => (c.op === "create" && drafts.has(dayStart(c.entry.startsAt)) ? itemsOf(c.entry) : []));
-    const what = redo ? `重复改好了${[fresh.length && `加了 ${fresh.length} 次`, gone.length && `去掉 ${gone.length} 次`].filter(Boolean).map((t) => `，${t}`).join("")}` : entry ? (follow ? `这次和后面 ${later.length} 次都改好了` : "已保存") : drafts.size ? `${now.length ? `${dates.length - drafts.size} 节进了课表，` : ""}${drafts.size} 节放进了草稿` : dates.length > 1 ? `已新建 ${dates.length} 次` : "已新建";
+    const what = redo ? `重复改好了${[fresh.length && `加了 ${fresh.length} 次`, gone.length && `去掉 ${gone.length} 次`].filter(Boolean).map((t) => `，${t}`).join("")}` : entry ? (along.length ? `这次和后面 ${along.length} 次都改好了` : "已保存") : drafts.size ? `${now.length ? `${dates.length - drafts.size} 节进了课表，` : ""}${drafts.size} 节放进了草稿` : dates.length > 1 ? `已新建 ${dates.length} 次` : "已新建";
     const put: { id: string; rev: number }[] = [], takeOut = async () => { for (const x of put) await call("POST", "/plans/unadd", { id: x.id, rev: x.rev }); invalidate("/plans"); };
     // 先写课表再放草稿；草稿没放成时再点一次，只补草稿
     let ok = live.current || !now.length || (live.current = await apply({ changes: now, done: f.kind === "evening" && !entry && dates.length === 1 ? "晚托班已新建" : what, undo: items.length ? takeOut : undefined }));
@@ -107,7 +113,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     setBusy(false);
     if (ok) onClose();
   };
-  const remove = async () => { setBusy(true); const list = [...was, ...(follow ? later : [])]; const ok = await apply({ changes: list.map((e) => ({ op: "remove", id: e.id, rev: e.rev })), done: list.length > 1 ? `已删除 ${list.length} 个` : "已删除" }); setBusy(false); if (ok) onClose(); };
+  const remove = async () => { setBusy(true); const list = [...was, ...along]; const ok = await apply({ changes: list.map((e) => ({ op: "remove", id: e.id, rev: e.rev })), done: list.length > 1 ? `已删除 ${list.length} 个` : "已删除" }); setBusy(false); if (ok) onClose(); };
   const shift = (m: number) => set({ startsAt: day + m * MINUTE, endsAt: day + Math.min(m + b - a, 24 * 60 - 15) * MINUTE });
   const move = (d: number) => { set({ startsAt: d + a * MINUTE, endsAt: d + b * MINUTE }); setRep((r) => (r.every === "none" ? r : { ...repeatFrom(d, r.every), gap: r.gap, by: r.by, end: r.end, count: r.count, days: r.days.length > 1 ? r.days : [weekday(d)] })); };
   const own = (id: string, k: 0 | 1, v: number) => { const t = moveOwn(timeOf(f, id), k, v), times = { ...f.times }; if (t[0] === a && t[1] === b) delete times[id]; else times[id] = t; set({ times }); };
@@ -133,7 +139,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
       {hard.length > 0 && <div className="clashes stop" role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div><b>{changes.length ? "撞课，不能保存" : "这节课现在撞着"}</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && hard.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {hard.length - many} 处撞课</button>}
         {other.length > 0 && <div className="chips"><span>当天不撞的时间</span>{other.map((t) => <button type="button" key={t} onClick={() => shift(minuteOfDay(t))}>{clock(t)}</button>)}</div>}{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
       {soft.length > 0 && <div className="clashes note" role="status"><Info size={15} strokeWidth={2.4} /><div><ul>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</div></div>}
-      {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{follow ? `删除这 ${later.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
+      {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{along.length ? `删除这 ${along.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
       {(missing || tooMany) && <span className="quiet">{missing || `一次最多 ${MAX_TIMES} 处，请分两次排`}</span>}
       <button className="btn primary" title="⌘回车" disabled={!can} onClick={save}>{busy ? "正在写入" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存"}</button></>}>
@@ -144,7 +150,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
         {f.kind !== "evening" && rule.teachers !== "maybe" && <Row label={rule.teacher}><PeoplePicker people={staff} value={f.teachers} onChange={setTeachers} multi={rule.teachers !== "one"} max={f.kind === "duo" ? 2 : undefined} label={rule.teacher} keep={rule.teachers !== "one"} placeholder="选老师" quick={f.kind === "team" ? { label: `全体老师，${staff.filter((t) => t.active).length} 位`, run: () => set({ teachers: staff.filter((t) => t.active).map((t) => t.id) }) } : undefined} /></Row>}
         {rule.picks && <Row label={rule.title!}><Combo label={rule.title!} value={f.title} placeholder={rule.hint} free={rule.picks === "subject" ? "加一个新科目" : "用这个名称"} onChange={(title) => set({ title })} groups={rule.picks === "subject" ? subjects : [{ name: "", items: NAMES[f.kind] ?? [] }]} /></Row>}
         <Row label={f.kind === "evening" || f.kind === "drill" ? "默认时间" : "时间"}><div className="when"><DatePick now={now} value={day} onChange={move} />{!whole && <span className="tt"><TimePick label="开始" value={a} onChange={shift} />–<TimePick label="结束" from={a} value={b} onChange={(m) => set({ endsAt: day + m * MINUTE })} /></span>}{b > a && !whole && !rule.allDay && <span className="quiet len">{lengthOf(b - a)}</span>}{rule.allDay && <label className="whole">整天<Switch label="整天" on={whole} onChange={(v) => set(v ? { startsAt: day, endsAt: day + 23.5 * HOUR } : { startsAt: day + 9 * HOUR, endsAt: day + 11 * HOUR })} /></label>}</div></Row>
-        {entry && !redo && f.kind !== "evening" && entry.startsAt > now && <Row label="重复"><button type="button" className="popup" onClick={() => { const until = later.length ? dayStart(later[later.length - 1].startsAt) : 0, r: Repeat = later.length ? { ...repeatFrom(day, "week"), until } : { ...repeatFrom(day, "week"), every: "none" }; const at = new Set(later.map((x) => dayStart(x.startsAt))); setRep(later.length ? { ...r, skip: datesOf(r, day).filter((d) => d !== day && !at.has(d)) } : r); setFollow(false); setRedo(true); }}>{later.length ? `${dayStart(later[0].startsAt) - day === 7 * DAY ? `每${WEEKDAYS[weekday(day)]}，` : ""}后面还有 ${later.length} 次` : "不重复"}<Pencil size={13} /></button></Row>}
+        {entry && !redo && f.kind !== "evening" && entry.startsAt > now && <Row label="重复"><button type="button" className="popup" onClick={() => { const until = later.length ? dayStart(later[later.length - 1].startsAt) : 0, r: Repeat = later.length ? { ...repeatFrom(day, "week"), until } : { ...repeatFrom(day, "week"), every: "none" }; const at = new Set(later.map((x) => dayStart(x.startsAt))); setRep(later.length ? { ...r, skip: datesOf(r, day).filter((d) => d !== day && !at.has(d)) } : r); setFollow(false); setBoth(false); setRedo(true); }}>{later.length ? `${dayStart(later[0].startsAt) - day === 7 * DAY ? `每${WEEKDAYS[weekday(day)]}，` : ""}后面还有 ${later.length} 次` : "不重复"}<Pencil size={13} /></button></Row>}
         {(!entry || redo) && <RepeatRows rep={rep} setRep={setRep} day={day} now={now} bad={bad} />}
         {rule.place && <Row label="地点"><div className="tiles" role="radiogroup" aria-label="地点" onKeyDown={(e) => arrow(e, PLACES, f.place, (place) => set({ place }))}>{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === f.place} tabIndex={p === f.place ? 0 : -1} onClick={() => set({ place: p })}>{p}</button>)}</div></Row>}
 
@@ -158,6 +164,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
 
         {months.length > 0 && draftable(f.kind) && me.phase < 4 && <div className="opt-row"><div><b>{months.map((m) => Number(m.slice(5))).join("、")} 月的先放草稿</b><span>家长确认后再进课表</span></div><Switch label="以后月份的先放草稿" on={draft} onChange={setDraft} /></div>}
         {entry && !redo && later.length > 0 && <div className="opt-row"><div><b>后面 {later.length} 次也一起改</b><span>{WEEKDAYS[weekday(entry.startsAt)]} {span(entry.startsAt, entry.endsAt)}，到{dayLabel(later[later.length - 1].startsAt)}</span></div><Switch label="后面几次一起改" on={follow} onChange={(v) => setFollow(v)} /></div>}
+        {twins.length > 0 && <div className="opt-row"><div><b>{[...new Set(twins.map((x) => weekday(x.startsAt)))].sort().map((d) => WEEKDAYS[d]).join("、")}的 {twins.length} 次也一起改</b><span>还在原来那天，只改几点、老师这些</span></div><Switch label="别的日子也一起改" on={both} onChange={setBoth} /></div>}
       </div>
     </Sheet>
   );

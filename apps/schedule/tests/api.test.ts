@@ -519,3 +519,21 @@ test("一批邀请码：一人一个，已经邀请过的跳过，每个都能�
   const r = (await call("教务", "POST", "/invites", { role: "teacher", each: ["陈老师", "Chris"] })).body as { made: { id: string; code: string }[] };
   assert.deepEqual(r.made.map((x) => x.id), ["Chris"]); assert.ok(r.made[0].code.length >= 8);
 });
+
+test("AI：再多几种说法——先问清、不挪进请假那几天、换地点、停课、约会议", async () => {
+  const { call } = await setup();
+  type O = { title: string; changes: { entry: Entry }[] };
+  const ask = async (text: string, before: string[] = []) => ((await call("教务", "POST", "/ai", { text, before })).body as { proposal: { heard: string; ask?: string; next?: string; plan?: unknown; choices?: { say: string }[]; groups: { title: string; options: O[] }[] } }).proposal;
+  // 「下个月每周二和周四」是每周重复，进下月草稿
+  assert.ok((await ask("给林知夏下个月每周二和周四晚上排IG数学")).plan);
+  const half = await ask("给林知夏排"); assert.equal(half.groups.length, 0); assert.match(half.ask!, /哪门课/); assert.ok(half.choices!.length);
+  const away = (await ask("陈老师12月28日到12月31日请假")).groups.flatMap((g) => g.options).filter((o) => /^挪到/.test(o.title));
+  assert.ok(away.length); assert.ok(away.every((o) => o.changes[0].entry.startsAt >= at("2027-01-01", "00:00")));
+  assert.equal((await ask("林知夏12月29日的课改线上")).groups[0].options[0].changes[0].entry.place, "网课");
+  const off = await ask("12月30日放假，全部取消"); assert.equal(off.groups[0].options[0].changes.length, 1); assert.ok(off.groups[0].options[0].changes[0].entry.seats.every((s) => s.cancel));
+  const meet = await ask("约林知夏家长12月31日下午三点聊"); assert.match(meet.ask!, /哪位老师/);
+  assert.equal((await ask("陈老师", ["约林知夏家长12月31日下午三点聊"])).groups[0].options[0].changes[0].entry.kind, "parent");
+  const two = await ask("林知夏12月29日取消，陈一诺12月30日改到12月31日"); assert.equal(two.groups.length, 1); assert.equal(two.next, "陈一诺12月30日改到12月31日");
+  // 往后推不给原来的时间
+  assert.ok((await ask("林知夏12月29日的课推迟半小时")).groups[0].options.every((o) => o.changes[0].entry.startsAt > at("2026-12-29", "18:00")));
+});

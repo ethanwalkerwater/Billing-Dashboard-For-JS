@@ -281,3 +281,7 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
 .after { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 10px; padding: 11px 14px; border-radius: 14px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--hair); transition: background .15s; } .after:hover { background: var(--tint); } .after span { font-size: 12.5px; color: var(--muted); } .after b { grid-row: 2; font-weight: 550; } .after svg { grid-row: 1 / 3; grid-column: 2; color: var(--brand); }
 .codes { display: grid; } .codes li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); } .codes b { font-weight: 550; } .codes span { font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .sheet textarea, .q textarea { resize: none; }
+.ask-kind.one { grid-template-columns: 1fr; }
+/* 窄屏开着 AI：浮在课表上面，工具栏不挤 */ @media (min-width: 901px) and (max-width: 1239px) { .shell.with-ai { grid-template-columns: 60px minmax(0, 1fr) 0; } .with-ai .ai { position: fixed; inset: 10px 10px 10px auto; height: auto; z-index: 30; border: 0; border-radius: 20px; box-shadow: 0 0 0 .5px rgb(0 0 0 / .1), 0 18px 50px rgb(0 0 0 / .18); } }
+/* 手机上提示放顶上，不压底部的按钮 */ @media (max-width: 600px) { .toasts { inset: calc(10px + env(safe-area-inset-top)) auto auto 50%; } }
+.me-cal .mc-d { animation: none !important; }

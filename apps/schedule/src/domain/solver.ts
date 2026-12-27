@@ -117,7 +117,7 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
 
 export interface Fix { kind: "sub" | "move"; entry: EntryInput; label: string }
 /** 老师请假：每节课先找同科目、那个时间有空的老师代；没有就给原老师在两周内找最近的空档 */
-export function coverFor(e: Entry, entries: Entry[], now: number, awayUntil: number, away = teachersOf(e)[0]): Fix[] {
+export function coverFor(e: Entry, entries: Entry[], now: number, awayUntil: number, away = teachersOf(e)[0], off: (day: number) => boolean = () => false): Fix[] {
   const others = entries.filter((x) => x.id !== e.id);
   const subject = new Set(e.seats.flatMap((s) => s.types));
   const load = new Map<string, number>();
@@ -128,6 +128,7 @@ export function coverFor(e: Entry, entries: Entry[], now: number, awayUntil: num
   const length = e.endsAt - e.startsAt;
   const prefer = minuteOfDay(e.startsAt);
   search: for (let d = dayStart(Math.max(awayUntil, now)); d < dayStart(e.startsAt) + 15 * DAY; d += DAY) {
+    if (off(d)) continue;
     for (let step = 0; step <= 600; step += 30) {
       for (const m of step ? [prefer - step, prefer + step] : [prefer]) {
         const start = d + m * MINUTE;
