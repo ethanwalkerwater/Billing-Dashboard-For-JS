@@ -33,6 +33,9 @@ function together(all: Block[], e: Block): Block[] {
 function gapText(list: Block[], day: number, now: number): string {
   const live = list.filter((e) => e.layer !== "ghost" && !isCancelled(e)).sort((a, b) => a.startsAt - b.startsAt);
   if (!live.length) return "";
+  // 整天占着的直接说是什么事，不说「忙到 23:30」
+  const whole = live.find(allDay);
+  if (whole) return `整天${shortTitle(whole.title)}`;
   if (dayStart(now) !== day) return `${live.length} 个`;
   let end = 0;
   for (const e of live) if (e.startsAt <= Math.max(now, end) && e.endsAt > now) end = Math.max(end, e.endsAt);

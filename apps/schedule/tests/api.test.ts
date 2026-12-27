@@ -418,3 +418,10 @@ test("AI：名单里没有的人直说没找到；没有课就说没有课", asy
   assert.match((await ask("给林知春明天排课")).ask, /是不是林知夏/);
   assert.match((await ask("取消林知夏明天的课")).ask, /^林知夏.*没有要取消的课/);
 });
+
+test("起草一次几百位也不漏人：每位要么起草了，要么说明跳过", async () => {
+  const { call } = await setup();
+  const students = [...Array.from({ length: 260 }, (_, i) => `x${i}`), "s1"];
+  const r = (await call("教务", "POST", "/plans/draft", { month: "2027-01", students })).body as { made: number; skipped: string[] };
+  assert.equal(r.made + r.skipped.length, 261); assert.equal(r.made, 1);
+});

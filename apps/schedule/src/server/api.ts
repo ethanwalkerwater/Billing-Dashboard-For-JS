@@ -132,15 +132,19 @@ export function createApi(deps: Deps) {
     const before = Math.min(start, dayStart(now()) + 7 * DAY);
     const [recent, target, existing] = [await range(before - 28 * DAY, before), await month(m), await plansOf(m)];
     const made: { id: string; rev: number }[] = [], skipped: string[] = [];
-    for (const studentId of strs(body.students, 200)) {
+    const todo: Plan[] = [], wanted = Array.isArray(body.students) ? body.students.length : 0;
+    // 在读两百多位；真超过上限要说，不能悄悄漏人
+    if (wanted > 1500) fail(400, "一次最多起草 1500 位");
+    for (const studentId of strs(body.students, 1500)) {
       if (existing.some((p) => p.studentId === studentId)) { skipped.push(studentId); continue; }
       // 这个月已经有正式课的时段不重复起草
       const own = target.filter((e) => studentsOf(e).includes(studentId));
       const items = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now() && !own.some((e) => e.startsAt < i.endsAt && e.endsAt > i.startsAt));
       if (!items.length && !body.empty) { skipped.push(studentId); continue; }
-      const id = newId();
-      if (await store.savePlan({ id, studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 })) made.push({ id, rev: 1 }); else skipped.push(studentId);
+      todo.push({ id: newId(), studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 });
     }
+    // 一批一批并着存，两百多份一份一份排队会超时
+    for (let i = 0; i < todo.length; i += 20) await Promise.all(todo.slice(i, i + 20).map(async (p) => { if (await store.savePlan(p)) made.push({ id: p.id, rev: 1 }); else skipped.push(p.studentId); }));
     await drop(`p:${m}`);
     return ok({ made: made.length, plans: made, skipped });
   }
