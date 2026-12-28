@@ -2,8 +2,11 @@
  * 菁仕工作台（/work/，也能从 /classroom/workbench/ 打开）：课表、学员、学生档案、跟进、录课管理。
  * 界面照 docs/学生档案.html 的 v9 原型（shadcn/ui 官方 blocks），数据走 classroom-api 的 /wb/*，登录和后台共用飞书登录与 token。
  * 打开时一次拉齐（/wb/boot），课表快照过期了再同步一次；不加定时器。
+ * 再次打开先画本机存的上一份，云端的到了再换上（src/web/snapshot.ts，README「打开速度」）。
  */
 import './styles.css';
+import { keepPages } from '../web/offline';
+import * as snapshot from '../web/snapshot';
 import { PKEYS, personaNote, splitTeachers, STAGES } from '../server/workbench';
 
 const API = '/classroom-api';
@@ -74,6 +77,7 @@ let NOWMS = Date.now(), TODAY = '', NOWT = '', NOW = '', MONTHS = [], SYNCED = 0
 let FIELDS = [], S = {}, ORDER = [], LES = [], BY = {}, LMAP = new Map(), VALS = {}, TODOS = [], GRADES = [], STAFF = [], TEACHERS = [];
 const LOADED = new Set();
 const REP = {}, DETAIL = {};
+const FRESH = new Set(), OLD = {}; // DETAIL 里这次从云端拿到的学生；还在用本机旧数据的学生 → 只有旧数据里才有的课
 let token = '';
 const COLORS = {sec:'灰', good:'蓝', warn:'黄', bad:'橙', info:'黑框'};
 const FTYPE = {select:'单选', text:'文本', date:'日期'};
@@ -99,7 +103,7 @@ function load(B) {
   MONTHS = B.months.filter(m => m <= NOW); SYNCED = B.syncedAt;
   FIELDS = B.fields; S = B.students; VALS = B.vals; STAFF = B.staff; TEACHERS = B.teachers;
   LMAP = new Map(); LES = []; BY = {}; addLessons(B.lessons);
-  B.months.forEach(m => LOADED.add(m));
+  LOADED.clear(); B.months.forEach(m => LOADED.add(m));
   ORDER = [...new Set(B.list)].filter(id => S[id]).sort((a, b) => nm(a).localeCompare(nm(b), 'zh-CN'));
   TODOS = B.todos.map(todoOf);
   GRADES = B.grades.map(g => ({id:g._id, sid:g.student, d:g.date, exam:g.exam, sub:g.subject, score:g.score, by:g.by, file:g.file}));
@@ -107,7 +111,25 @@ function load(B) {
 const todoOf = t => ({id:t._id, s:t.student, t:t.text, type:'人工', owner:t.owner, dueD:t.due, due:md(t.due), b:bucket(t.due), done:t.done, result:t.result, at:shIso(t.createdAt).slice(0, 10), ms:t.createdAt});
 
 // ---------- 接口 ----------
-async function api(path, init = {}) {
+const view = () => store.get(VIEW_KEY) || '';
+let writes = 0;
+const WRITING = new Set();
+/** 改数据的请求记下来：路上的读取可能是改之前读的，见 askFresh。同步课表、自动补月报不算 */
+async function api(path, init) {
+  if (!init?.method || (init.method === 'POST' && /^\/wb\/(sync|monthly)$/.test(path))) return ask(path, init);
+  const work = ask(path, init);
+  writes++; WRITING.add(work);
+  try { const body = await work; keepSoon(); return body; } finally { WRITING.delete(work); }
+}
+/** 读一份最新的；读的时候页面又改了东西就重读，免得把刚改的盖回去 */
+async function askFresh(path) {
+  for (let i = 0; ; i++) {
+    await Promise.allSettled([...WRITING]);
+    const before = writes, body = await ask(path);
+    if (writes === before || i === 2) return body;
+  }
+}
+async function ask(path, init = {}) {
   const viewAs = store.get(VIEW_KEY);
   const headers = {authorization:`Bearer ${token}`, ...(init.body && typeof init.body === 'string' ? {'content-type':'application/json'} : {}), ...(viewAs ? {'x-view-as-teacher':encodeURIComponent(viewAs)} : {}), ...init.headers};
   const res = await fetch(API + path, {...init, headers});
@@ -231,7 +253,22 @@ function go(p) {
   if (p.page || p.sid || p.tab) st.adding = false;
   Object.assign(st, p);
   render(); window.scrollTo(0, 0);
-  if (st.page === 'profile' && st.sid && !DETAIL[st.sid]) loadStudent(st.sid).then(() => st.page === 'profile' && render()).catch(fail);
+  if (st.page === 'profile' && st.sid && !FRESH.has(st.sid)) openStudent(st.sid);
+}
+/** 数据到了自动重画：正在填的内容不动，等填完；搜索框的光标、表格横向滚动的位置留着 */
+let redrawLater = 0;
+function redraw() {
+  const main = $('#main'), on = document.activeElement;
+  const typing = [...main.querySelectorAll('input,textarea,select')].some(x => x.id !== 'q' && (x === on || (/^(text|textarea|date|search)$/.test(x.type) && !x.dataset.fv && x.value !== x.defaultValue)));
+  if (typing) {
+    if (!redrawLater) main.addEventListener('focusout', () => { redrawLater = setTimeout(() => { redrawLater = 0; redraw(); }, 400); }, {once:true}); // 等一下，别把正要点的按钮换掉
+    return void (redrawLater ||= -1);
+  }
+  const wraps = '.table-wrap,.table-flat,.wrap,.tabs,.utabs', left = [...main.querySelectorAll(wraps)].map(x => x.scrollLeft);
+  const caret = on?.id === 'q' && [on.selectionStart, on.selectionEnd];
+  render();
+  main.querySelectorAll(wraps).forEach((x, i) => { if (left[i]) x.scrollLeft = left[i]; });
+  if (caret && $('#q')) { $('#q').focus({preventScroll:true}); $('#q').setSelectionRange(...caret); }
 }
 
 function render() {
@@ -320,10 +357,15 @@ async function openLesson(id, back) {
   const x = LMAP.get(id);
   if (!x) return;
   const sid = x.stu[0];
-  if (sid && !x.meet && !x.exam && !DETAIL[sid]) {
+  const wait = sid && !x.meet && !x.exam && !FRESH.has(sid);
+  if (wait && !DETAIL[sid]) await useOld(sid);
+  if (wait && DETAIL[sid]) { // 先看上次的，新的到了、还开着这节课就换上
+    loadStudent(sid).then(() => sheetLesson === id && $('#sheet').classList.contains('on') && openLesson(id, back)).catch(fail);
+  } else if (wait) {
     showSheet(`<div class="sheet-h"><div class="grow"><h3>${esc(x.stu.map(nm).join('、'))} · ${esc(x.c)}</h3><p class="card-d">正在加载…</p></div><button class="btn ghost sm" data-close aria-label="关闭">${ic('x')}</button></div>`);
     try { await loadStudent(sid); } catch (e) { return fail(e); }
-    if (!$('#sheet').classList.contains('on')) return;
+    if (!$('#sheet').classList.contains('on') || !FRESH.has(sid)) return;
+    return openLesson(id, back);
   }
   const s = stOf(x), inProfile = st.page === 'profile';
   const seq = x.meet || x.exam ? [] : LES.filter(y => y.c === x.c && y.stu.join() === x.stu.join());
@@ -365,6 +407,7 @@ async function openLesson(id, back) {
     ${s === 'meet' ? '' : `<div class="row" style="margin-top:6px">${sb(ST_TXT[s], ST_V[s])}<span class="muted">${esc(x.t)}</span></div>`}
   </div>${nav}<button class="btn ghost sm" data-close aria-label="关闭">${ic('x')}</button></div>
   <div class="sheet-b">${body}${foot}</div>`);
+  sheetLesson = id;
 }
 // 第一次给这个学生上课：直接把目标和画像放进来，不用再点进档案
 function firstBlk(id) {
@@ -511,13 +554,43 @@ function openFields() {
 }
 
 /* ---------- 档案 ---------- */
-async function loadStudent(sid) {
-  const d = await api(`/wb/students/${encodeURIComponent(sid)}`);
-  Object.assign(REP, d.reps);
-  addLessons(d.lessons, d.students);
-  for (const m of d.marks) ((VALS[m.month] ||= {})[ck(sid, m.course)] ||= {})[m.field] = m.value;
+const studentPath = sid => `/wb/students/${encodeURIComponent(sid)}`;
+const ASKING = {};
+/** 从云端拿这个学生的档案；同一个学生同时只问一次 */
+function loadStudent(sid) {
+  if (ASKING[sid]) return ASKING[sid];
+  const key = `${view()} ${studentPath(sid)}`;
+  const work = askFresh(studentPath(sid)).then(d => {
+    if (ASKING[sid] !== work) return; // 路上退出或换了视角
+    useStudent(sid, d);
+    FRESH.add(sid);
+    snapshot.write(key, d);
+  }).finally(() => { if (ASKING[sid] === work) delete ASKING[sid]; });
+  return ASKING[sid] = work;
+}
+function useStudent(sid, d, old) {
+  for (const id of OLD[sid] || []) LMAP.delete(id);
+  delete OLD[sid];
+  let lessons = d.lessons;
+  if (old) { // 旧数据只补没有的，不盖已经从云端拿到的；标记也不补，免得删掉的又出现
+    lessons = {...lessons, rows:lessons.rows.filter(r => !LMAP.has(r[0]))};
+    OLD[sid] = lessons.rows.map(r => r[0]);
+  } else for (const m of d.marks) ((VALS[m.month] ||= {})[ck(sid, m.course)] ||= {})[m.field] = m.value;
+  for (const [id, rep] of Object.entries(d.reps)) if (!old || !REP[id]) REP[id] = rep;
+  addLessons(lessons, d.students);
   DETAIL[sid] = d;
-  return d;
+}
+async function useOld(sid) {
+  const v = view(), d = await snapshot.read(`${v} ${studentPath(sid)}`);
+  if (d && !DETAIL[sid] && token && v === view()) useStudent(sid, d, true);
+}
+/** 打开档案：本机有就先画，云端的到了再画一次 */
+async function openStudent(sid) {
+  const show = () => st.page === 'profile' && st.sid === sid && redraw();
+  const asking = loadStudent(sid);
+  asking.catch(() => { /* 下面会等它 */ });
+  if (!DETAIL[sid]) try { await useOld(sid); if (DETAIL[sid]) show(); } catch (e) { console.error(e); delete DETAIL[sid]; }
+  try { await (DETAIL[sid] ? snapshot.whileUpdating(asking) : asking); show(); } catch (e) { if (token) fail(e); }
 }
 function profile() {
   const s = S[st.sid];
@@ -665,7 +738,7 @@ function courseRep(id, l, k, d) {
   const cnt = `${d.n} 节${d.cx ? `，取消 ${d.cx}` : ''}`;
   if (!d.n) return `<div class="card">${head(d.cx ? `取消 ${d.cx} 节` : '还没上课', '')}${d.cx ? foot : ''}</div>`;
   if (!d.xs.some(hasRep)) return `<div class="card">${head(cnt, sb('都没录，生成不了月报', 'none'))}${foot}</div>`;
-  if (needMonthly(id, l.c, k, d) && !monthlyOf(id, l.c, k)?.error) genMonthly(id, l.c, k);
+  if (FRESH.has(id) && needMonthly(id, l.c, k, d) && !monthlyOf(id, l.c, k)?.error) genMonthly(id, l.c, k);
   const m = monthlyOf(id, l.c, k);
   if (!m || m.error || GEN.has(ek)) return `<div class="card">${head(`${cnt} ${dots(d.dots)}`, '')}<div class="card-b muted">${m?.error ? esc(m.error) : '正在生成月报…'}</div>${foot}</div>`;
   const r = m.rep, lastRep = [...d.xs].reverse().find(hasRep);
@@ -998,7 +1071,9 @@ function monthPage(sid, c, k) {
 }
 
 /* ---------- Sheet ---------- */
+let sheetLesson = '';
 function showSheet(html, wide) {
+  sheetLesson = '';
   $('#sheet').innerHTML = html; $('#sheet').classList.toggle('wide', !!wide);
   $('#sheet').classList.add('on'); $('#overlay').classList.add('on'); $('#sheet').setAttribute('aria-hidden', 'false');
 }
@@ -1008,8 +1083,13 @@ function closeSheet() { $('#sheet').classList.remove('on'); $('#overlay').classL
 async function ensureMonth(k) {
   if (LOADED.has(k)) return;
   LOADED.add(k);
-  try { const r = await api(`/wb/lessons?month=${k}`); addLessons(r.lessons, r.students); } catch (e) { LOADED.delete(k); fail(e); }
-  render();
+  const v = view();
+  try {
+    const r = await api(`/wb/lessons?month=${k}`);
+    if (v !== view() || !token) return;
+    addLessons(r.lessons, r.students); LOADED.add(k); // 等的时候换过整份数据就再记一次
+  } catch (e) { LOADED.delete(k); fail(e); }
+  redraw();
 }
 
 document.addEventListener('click', async e => {
@@ -1019,6 +1099,10 @@ document.addEventListener('click', async e => {
   const t = e.target.closest('button,a');
   if (!t) return;
   const d = t.dataset;
+  // 这几处是整份改完再存的：还在显示本机旧内容时，等云端的到了再打开，免得拿旧的盖掉别人新改的
+  if (['goals', 'persona', 'roster', 'fields', 'copyprev', 'editrep'].some(k => k in d)) {
+    try { await (booting ||= reboot().catch(e => { booting = null; throw e; })); if ('editrep' in d && !FRESH.has(st.sid)) await loadStudent(st.sid); } catch (err) { return fail(err); }
+  }
   if (t.tagName === 'A' && t.getAttribute('href') === '#') e.preventDefault();
   if (d.go) return go({page:d.go});
   if (d.sid) { e.preventDefault(); closeSheet(); return go({page:'profile', sid:d.sid, tab:d.to || 'overview', course:'全部', showDone:false, cm:st.cm}); }
@@ -1179,23 +1263,80 @@ document.addEventListener('input', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
 // ---------- 启动 ----------
+function forget() {
+  for (const o of [DETAIL, OLD, ASKING]) for (const k of Object.keys(o)) delete o[k];
+  FRESH.clear(); ASKED.clear();
+}
 function logout(message = '') {
   token = ''; store.del(TOKEN_KEY); store.del(VIEW_KEY);
+  bootSeq++; forget(); snapshot.clear();
   ME = {name:'', role:'out', scheduleName:'', viewing:null}; st.error = message; st.loading = false;
   closeSheet(); render();
 }
-async function reboot(showLoading) {
-  if (showLoading) { st.loading = true; render(); }
-  const B = await api('/wb/boot');
+
+let BOOT = null, bootKey = '', bootSeq = 0, drawn = '';
+let booting = Promise.resolve(); // 画的是本机旧内容时：等云端的换上
+function useBoot(B, key) {
+  drawn = JSON.stringify({...B, now:0, stale:false});
+  if (!BOOT) st.page = (B.me.role === 'staff' || B.me.role === 'admin') && !B.me.viewing ? 'students' : 'schedule';
+  BOOT = B; bootKey = key;
+  for (const k of Object.keys(OLD)) delete OLD[k];
   load(B);
-  for (const k of Object.keys(DETAIL)) delete DETAIL[k];
-  ASKED.clear();
-  st.loading = false;
+  st.loading = false; st.error = '';
   st.lm ||= NOW; st.cm ||= NOW;
   if (!MONTHS.includes(st.lm)) st.lm = NOW;
-  render();
-  if (st.page === 'profile' && st.sid) go({});
-  return B;
+}
+/** 改完把本机那份也更新，下次打开不会先闪一下改之前的内容 */
+let keepTimer = 0;
+function keepSoon() {
+  clearTimeout(keepTimer);
+  keepTimer = setTimeout(() => {
+    if (!BOOT || !token) return;
+    snapshot.write(bootKey, {...BOOT, students:S, vals:VALS, fields:FIELDS, list:ORDER,
+      todos:TODOS.map(x => ({_id:x.id, student:x.s, text:x.t, owner:x.owner, due:x.dueD, done:x.done, result:x.result, createdAt:x.ms})),
+      grades:GRADES.map(g => ({_id:g.id, student:g.sid, date:g.d, exam:g.exam, subject:g.sub, score:g.score, by:g.by, file:g.file}))});
+    if (FRESH.has(st.sid)) snapshot.write(`${view()} ${studentPath(st.sid)}`, DETAIL[st.sid]);
+  }, 300);
+}
+/** 重新拿整份数据。first = 刚打开或换了视角：先画本机存的上一份 */
+async function reboot(first) {
+  const seq = ++bootSeq, key = `${view()} /wb/boot`;
+  if (first) forget();
+  const asking = askFresh('/wb/boot');
+  asking.catch(() => { /* 下面会等它 */ });
+  let old = null;
+  if (first) {
+    old = await snapshot.read(key);
+    if (seq !== bootSeq) return null;
+    if (old && shIso(old.now).slice(0, 7) !== shIso(Date.now()).slice(0, 7)) old = null; // 换月了，列的月份都变了
+    try { if (old) { useBoot({...old, now:Date.now()}, key); render(); } } catch (e) { console.error(e); old = null; } // 旧版页面存的，画不出来就等云端
+    if (!old) { st.loading = true; render(); }
+  }
+  const work = (async () => {
+    const B = await (first && !old ? asking : snapshot.whileUpdating(asking));
+    if (seq !== bootSeq) return null;
+    snapshot.write(key, B);
+    if (old && drawn === JSON.stringify({...B, now:0, stale:false})) return B; // 没变，不动画面
+    const sid = st.page === 'profile' && st.sid;
+    if (!first) { forget(); if (sid) await loadStudent(sid).catch(fail); }
+    if (seq !== bootSeq) return null;
+    const got = [...FRESH].map(id => [id, DETAIL[id]]); // 刚从云端拿到的档案接着用
+    for (const k of Object.keys(DETAIL)) if (!FRESH.has(k)) delete DETAIL[k];
+    useBoot(B, key);
+    for (const [id, d] of got) useStudent(id, d);
+    if (old || !first) redraw(); else render();
+    ensureMonth(st.cm);
+    if (st.page === 'profile' && st.sid && !FRESH.has(st.sid)) openStudent(st.sid);
+    return B;
+  })();
+  if (!old) return work;
+  booting = work;
+  try { return await work; } catch (e) {
+    if (!token || seq !== bootSeq) throw e;
+    booting = null; // 要整份改的时候再问一次
+    toast(`没连上云端，显示的是上次的内容。${e.message}`);
+    return null;
+  }
 }
 async function start() {
   const hashToken = location.hash.match(/^#token=([\w-]+)$/)?.[1];
@@ -1204,19 +1345,20 @@ async function start() {
   const page = location.hash.match(/^#month\/([^/]+)\/([^/]+)\/(\d{4}-\d{2})$/);
   if (!token) return logout();
   try {
-    const B = await reboot(true);
-    if (page) {
+    if (page) { // 单独一页的月报，用来打印、截图：只画最新的
+      render();
+      await reboot();
       const [sid, c, k] = [decodeURIComponent(page[1]), decodeURIComponent(page[2]), page[3]];
       document.body.classList.add('solo');
       await loadStudent(sid);
       return void ($('#main').innerHTML = monthPage(sid, c, k));
     }
-    st.page = staff() && !ME.viewing ? 'students' : 'schedule';
-    render();
+    keepPages();
+    const B = await reboot(true);
     // 课表快照过期了：先用旧的，后台同步完有变化再刷新一次
-    if (B.stale) send('/wb/sync', 'POST', {}).then(r => r.changed && reboot()).catch(err => console.error(err));
+    if (B?.stale) send('/wb/sync', 'POST', {}).then(r => r.changed && reboot()).catch(err => console.error(err));
   } catch (err) {
-    if (ME.role !== 'out') { st.error = err.message; render(); }
+    if (ME.role !== 'out' || token) { st.error = err.message; render(); }
   }
 }
 start();

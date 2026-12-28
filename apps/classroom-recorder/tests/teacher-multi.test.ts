@@ -210,7 +210,7 @@ test("工作台：合上的课第二位老师也看得到课和学生；教务�
   let role = "teacher", rows: unknown[] = [];
   handler = (url, method) => {
     if (url.includes("classroom_admin_sessions")) return ok([{ openId: "ou_niu", name: "牛老师", scheduleName: "牛", expiresAt: now + 60_000 }]);
-    if (url.includes("wb_roles")) return ok(role === "staff" && url.includes("openId=") ? [{ openId: "ou_niu" }] : []);
+    if (url.includes("wb_roles")) return ok(role === "staff" && url.includes("select=openId") ? [{ openId: "ou_niu" }] : []);
     if (url.includes("wb_cache")) return ok([{ key: `m:${monthOf(at)}`, data: { rows }, syncedAt: now }]);
     if (url.includes("/rdb/rest/")) return ok([]);
     throw new Error(`没有预料到的请求 ${method} ${url}`);

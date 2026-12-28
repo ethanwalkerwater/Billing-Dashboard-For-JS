@@ -369,7 +369,14 @@ const teacherIdOf = (openId: string) => createHash("sha256").update(`classroom-t
 
 async function listLessons(session: Session, scheduleOnly: boolean) {
   const { from, to } = L.lessonWindow(Date.now());
-  const records = await feishu().searchRecords({ ...schedule(), fieldNames: L.SCHEDULE_FIELDS, filter: L.scheduleFilter(session.scheduleName, from, to) });
+  // 随时录制、合并反馈不看课表，和飞书同时查，不排在它后面等
+  const own = (kinds: string, select: string) => scheduleOnly ? [] : pg<LessonDoc>("GET", LESSONS,
+    `teacherOpenId=${eq(session.openId)}&kind=${kinds}&startAt=gte.${from}&startAt=lt.${to}&select=${select}`);
+  const [records, adhoc, merged] = await Promise.all([
+    feishu().searchRecords({ ...schedule(), fieldNames: L.SCHEDULE_FIELDS, filter: L.scheduleFilter(session.scheduleName, from, to) }),
+    own("in.(adhoc,meeting)", "_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec"),
+    own("eq.merged", "_id,student,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources"),
+  ]);
   const lessons = records
     .map(L.parseScheduleRecord)
     // 没有学生的是会议 / 例会 / 「空出」占位，不当课录（「空出」常是 00:00–23:00，否则会整天自动录）
@@ -384,10 +391,6 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
     ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
     : [];
   const byId = new Map(docs.map((doc) => [doc._id, doc]));
-  const adhoc = await pg<LessonDoc>("GET", LESSONS,
-    `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec`);
-  const merged = await pg<LessonDoc>("GET", LESSONS,
-    `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`);
   return json(200, { lessons: [
     ...lessons.map((lesson) => L.toLesson(lesson, byId.get(lesson.id), base, session.openId)),
     ...adhoc.map((doc) => L.adhocLesson(doc, base)),
@@ -1855,12 +1858,16 @@ async function runPipeline(lessonId?: string) {
 // 两种人：老师（「老师信息」表里有的）只看、只改自己的课和会议；超级管理员看全部、管提示词和管理员名单。
 // 超级管理员 = 环境变量 ADMIN_OPEN_IDS（创建者，后台里移不掉）+ classroom_admins 表（后台里增删）。角色每次请求现查，撤销立即生效。
 
-type AdminSession = { _id: string; openId: string; name: string; expiresAt: number; role: "admin" | "teacher"; scheduleName?: string | null };
+type AdminSession = { _id: string; openId: string; name: string; expiresAt: number; role: "admin" | "teacher"; scheduleName?: string | null;
+  /** 登录的本人；切到老师视角时上面几项是那位老师的 */
+  self: { name: string; role: "admin" | "teacher"; openId: string } };
 const ADMIN_TTL_MS = 30 * L.DAY;
 const adminUrl = () => requireEnv("REPORT_BASE_URL").replace(/report\.html$/, "admin/");
 const adminOpenIds = () => (process.env.ADMIN_OPEN_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
-export const isAdmin = async (openId: string) =>
+const isAdmin = async (openId: string) =>
   adminOpenIds().includes(openId) || (await pg("GET", ADMINS, `openId=${eq(openId)}&select=openId`)).length > 0;
+/** 全部超级管理员：名单只有几行，和会话同时查，不用等会话回来再查一趟 */
+export const adminIds = async () => new Set([...adminOpenIds(), ...(await pg<{ openId: string }>("GET", ADMINS, "select=openId")).map((a) => a.openId)]);
 const canSee = (admin: AdminSession, doc: { teacherOpenId: string }) => admin.role === "admin" || doc.teacherOpenId === admin.openId;
 /** 看、改某一节：再加上合上的课课表上有这位老师（别的老师录的那一份） */
 const canOpen = async (admin: AdminSession, doc: Pick<LessonDoc, "_id" | "kind" | "teacherOpenId">) =>
@@ -1979,19 +1986,34 @@ async function adminCallback(state: string, code: string, kind: string) {
 
 async function authenticateAdmin(event: HttpEvent): Promise<AdminSession | undefined> {
   const token = header(event, "authorization").replace(/^Bearer\s+/i, "").trim();
-  const session = token ? await getRow<AdminSession>(ADMIN_SESSIONS, sha256(token)) : undefined;
+  if (!token) return undefined;
+  const [session, admins] = await Promise.all([getRow<AdminSession>(ADMIN_SESSIONS, sha256(token)), adminIds()]);
   if (!session || session.expiresAt <= Date.now()) return undefined;
-  const role = (await isAdmin(session.openId)) ? "admin" : "teacher";
+  const role = admins.has(session.openId) ? "admin" : "teacher";
   // 超级管理员「切换到某位老师的视角」：之后的请求完全按这位老师的权限走
   const viewAs = header(event, "x-view-as");
   // 课表名是管理员自己的，不带到别人的视角里
-  if (role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(viewAs)) return { ...session, openId: viewAs, role: "teacher", scheduleName: null };
-  return { ...session, role };
+  const self = { name: session.name, role, openId: session.openId } as const;
+  if (role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(viewAs)) return { ...session, openId: viewAs, role: "teacher", scheduleName: null, self };
+  return { ...session, role, self };
 }
 
 const STAGE_FILTER: Record<string, string> = { done: "eq.done", recording: "eq.recording", failed: "eq.failed", empty: "eq.empty", processing: "in.(queued,transcribing,summarizing)" };
 
-async function adminLessons(query: Record<string, string>, admin: AdminSession) {
+/**
+ * 打开后台一次拿齐：登录的人（切视角时仍是本人）、老师 × 学生名单、课程列表第一页（打开的不是列表页就不带）。
+ * 名单按本人权限给：超级管理员切视角后，网页自己筛出那位老师的。
+ */
+async function adminBoot(query: Record<string, string>, admin: AdminSession) {
+  const [people, lessons] = await Promise.all([
+    lessonPeople(admin.self).catch((error) => { console.error("老师和学生名单没取到", error); return null; }), // 没有名单也能看课，网页上提示重新加载
+    query.lessons === "1" ? lessonRows({}, admin) : null,
+  ]);
+  return json(200, { me: admin.self, people, lessons });
+}
+
+const adminLessons = async (query: Record<string, string>, admin: AdminSession) => json(200, { lessons: await lessonRows(query, admin) });
+async function lessonRows(query: Record<string, string>, admin: AdminSession) {
   const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
   if (admin.role !== "admin") filters.push(`teacherOpenId=${eq(admin.openId)}`);
   if (STAGE_FILTER[query.stage]) filters.push(`stage=${STAGE_FILTER[query.stage]}`);
@@ -2006,13 +2028,13 @@ async function adminLessons(query: Record<string, string>, admin: AdminSession) 
   // 只留文字和数字：PostgREST 的 or=(…) 里逗号、括号、星号都有含义
   const q = (query.q ?? "").replace(/[^\p{L}\p{N}-]/gu, "").slice(0, 20);
   if (q) filters.push(`or=(${["student", "course", "teacherName"].map((column) => `${column}.ilike.*${encodeURIComponent(q)}*`).join(",")})`);
-  return json(200, { lessons: await pg("GET", LESSONS, filters.join("&")) });
+  return pg("GET", LESSONS, filters.join("&"));
 }
 
 /** 表头筛选的候选：上过课的「老师 × 学生」去重（视图 classroom_lesson_people） */
-async function adminPeople(admin: AdminSession) {
+function lessonPeople(admin: Pick<AdminSession, "role" | "openId">) {
   const mine = admin.role === "admin" ? "" : `&teacherOpenId=${eq(admin.openId)}`;
-  return json(200, { people: await pg("GET", "classroom_lesson_people", `select=teacherName,student,teacherOpenId${mine}&limit=5000`) });
+  return pg("GET", "classroom_lesson_people", `select=teacherName,student,teacherOpenId${mine}&limit=5000`);
 }
 
 async function adminLesson(id: string, admin: AdminSession) {
@@ -2020,9 +2042,12 @@ async function adminLesson(id: string, admin: AdminSession) {
     `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
-  const sourceLessons = doc.sources?.length
-    ? (await pg<{ _id: string; startAt: number; endAt: number }>("GET", LESSONS, `_id=${inList(doc.sources)}&select=_id,startAt,endAt`)).sort((a, b) => a.startAt - b.startAt)
-    : undefined;
+  const [sourceLessons, audioUrl] = await Promise.all([
+    doc.sources?.length
+      ? pg<{ _id: string; startAt: number; endAt: number }>("GET", LESSONS, `_id=${inList(doc.sources)}&select=_id,startAt,endAt`).then((rows) => rows.sort((a, b) => a.startAt - b.startAt))
+      : undefined,
+    doc.mergedFileId ? signedUrl(doc.mergedFileId, 6 * 3600) : null, // 存储同 Supabase：链接后加 &download=文件名 即按附件下载
+  ]);
   const { finish, mergedFileId, rawTranscript, teacherOpenId, ...rest } = doc;
   return json(200, {
     ...rest,
@@ -2033,7 +2058,7 @@ async function adminLesson(id: string, admin: AdminSession) {
     // 课堂时间档案页按真实时钟画：录音开始时刻 = App 上报的 startedAt
     recStart: Date.parse(finish?.startedAt ?? "") || doc.startAt,
     fileName: [doc.student, doc.course, L.shDate(doc.startAt)].filter(Boolean).join("_").replace(/[\\/:*?"<>|\s]/g, ""),
-    audioUrl: mergedFileId ? await signedUrl(mergedFileId, 6 * 3600) : null, // 存储同 Supabase：链接后加 &download=文件名 即按附件下载
+    audioUrl,
     reportUrl: doc.reportToken ? `${requireEnv("REPORT_BASE_URL")}?t=${doc.reportToken}` : null,
   });
 }
@@ -2292,8 +2317,9 @@ async function asrStatus(taskId: number) {
 
 async function adminRoute(method: string, path: string, event: HttpEvent, query: Record<string, string>, admin: AdminSession) {
   if (method === "GET" && path === "/admin/me") return json(200, { name: admin.name, role: admin.role, openId: admin.openId });
+  if (method === "GET" && path === "/admin/boot") return adminBoot(query, admin);
   if (method === "GET" && path === "/admin/lessons") return adminLessons(query, admin);
-  if (method === "GET" && path === "/admin/people") return adminPeople(admin);
+  if (method === "GET" && path === "/admin/people") return json(200, { people: await lessonPeople(admin) });
   if (method === "GET" && path === "/admin/report") return getReportForEdit(query.t ?? "", admin);
   if (method === "PUT" && path === "/admin/report") return saveReport(event, query.t ?? "", admin);
   let m = path.match(/^\/admin\/lessons\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16})(\/retry|\/transcript|\/summary)?$/);

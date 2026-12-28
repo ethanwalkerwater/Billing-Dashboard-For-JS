@@ -12,7 +12,7 @@ import type { ClassReport, LessonDoc } from "../../src/server/logic";
 import * as W from "../../src/server/workbench";
 import type { LessonRow, RosterStudent } from "../../src/server/workbench";
 import {
-  ADMIN_SESSIONS, chat, eq, fail, feishu, getObject, getRow, header, inList, isAdmin, json, jsonBody, pg, putObject, requireEnv, schedule, sha256, signedUrl,
+  ADMIN_SESSIONS, adminIds, chat, eq, fail, feishu, getObject, getRow, header, inList, json, jsonBody, pg, putObject, requireEnv, schedule, sha256, signedUrl,
 } from "./index";
 
 type HttpEvent = Parameters<typeof jsonBody>[0];
@@ -38,10 +38,14 @@ const folderOf = (id: string) => (/^rec\w+$/.test(id) ? id : `n-${sha256(id).sli
 
 export async function authenticateWb(event: HttpEvent): Promise<WbUser | "RELOGIN" | undefined> {
   const token = header(event, "authorization").replace(/^Bearer\s+/i, "").trim();
-  const session = token ? await getRow<{ openId: string; name: string; expiresAt: number; scheduleName?: string | null }>(ADMIN_SESSIONS, sha256(token)) : undefined;
+  if (!token) return undefined;
+  // 管理员和教务名单都只有几行，和会话同时查，不用等会话回来再查一趟
+  const [session, admins, staff] = await Promise.all([
+    getRow<{ openId: string; name: string; expiresAt: number; scheduleName?: string | null }>(ADMIN_SESSIONS, sha256(token)),
+    adminIds(), pg<{ openId: string }>("GET", "wb_roles", "select=openId"),
+  ]);
   if (!session || session.expiresAt <= Date.now()) return undefined;
-  const [admin, staff] = await Promise.all([isAdmin(session.openId), pg("GET", "wb_roles", `openId=${eq(session.openId)}&select=openId`)]);
-  const role: Role = admin ? "admin" : staff.length ? "staff" : "teacher";
+  const role: Role = admins.has(session.openId) ? "admin" : staff.some((s) => s.openId === session.openId) ? "staff" : "teacher";
   // 工作台上线前登录的后台会话没有课表名：老师要重新登录一次
   if (role === "teacher" && !session.scheduleName) return "RELOGIN";
   const viewAs = decodeURIComponent(header(event, "x-view-as-teacher")).trim();
@@ -117,9 +121,11 @@ function normalize(row: LessonRow): LessonRow {
   return row[3].length || !row[4] ? row : [row[0], row[1], row[2], [`n:${row[4]}`], ...row.slice(4)] as LessonRow;
 }
 
-async function context(user: WbUser, months: string[]): Promise<Ctx> {
+const readSnapshot = (months: string[]) => readCache<unknown>([...months.map((m) => `m:${m}`), ROSTER_KEY]);
+
+async function context(user: WbUser, months: string[], reading = readSnapshot(months)): Promise<Ctx> {
   const now = Date.now();
-  const cache = await readCache<unknown>([...months.map((m) => `m:${m}`), ROSTER_KEY]);
+  const cache = await reading;
   const rows = months.flatMap((m) => ((cache.get(`m:${m}`)?.data.rows ?? []) as LessonRow[]).map(normalize));
   const roster = new Map(((cache.get(ROSTER_KEY)?.data.rows ?? []) as RosterStudent[]).map((s) => [s.id, s]));
   const synced = months.map((m) => cache.get(`m:${m}`)?.syncedAt ?? 0);
@@ -165,9 +171,8 @@ function studentOut(ctx: Ctx, id: string, saved?: { stage?: string | null; perso
   return { ...base, stage: W.stageOf(r, saved?.stage, recent), persona: saved?.persona ?? {}, goals: saved?.goals ?? { aim: "", rows: [] }, handover: saved?.handover ?? {} };
 }
 
-async function boot(user: WbUser) {
-  const months = W.windowMonths(Date.now());
-  const ctx = await context(user, months);
+async function boot(user: WbUser, months: string[], reading: ReturnType<typeof readSnapshot>) {
+  const ctx = await context(user, months, reading);
   const send = new Set(W.sendMonths(ctx.now));
   const visible = visibleRows(ctx);
   // 只发上个月到下个月；名单里这几个月没课的学生，带上他最近的一节，列表里才有课程那一行。
@@ -401,7 +406,7 @@ async function generateMonthly(user: WbUser, event: HttpEvent) {
   const input = await monthInput(ctx, student, course, month);
   if (!input.lessons.length) return fail(400, "NO_REPORTS", "这个月的课都没录，生成不了月报");
   const basis = W.basisOf(input.lessons.map((l) => l.id));
-  const [old] = await pg<{ basis: string; editedBy: string | null }>("GET", "wb_monthly", `student=${eq(student)}&course=${eq(course)}&month=${eq(month)}&select=basis,editedBy,rep,updatedAt`);
+  const [old] = await pg<{ basis: string; editedBy: string | null }>("GET", "wb_monthly", `student=${eq(student)}&course=${eq(course)}&month=${eq(month)}&select=student,course,month,basis,editedBy,rep,updatedAt`);
   if (old && body.force !== true && (old.basis === basis || old.editedBy)) return json(200, old);
   const name = ctx.roster.get(student)?.name ?? student.replace(/^n:/, "");
   const prompt = W.monthPrompt({ student: name, course, month, lessons: input.lessons, total: input.total, cancelled: input.cancelled });
@@ -646,10 +651,14 @@ export async function workbenchRoute(method: string, path: string, event: HttpEv
 }
 
 async function route(method: string, path: string, event: HttpEvent, query: Record<string, string>) {
+  // 打开工作台：课表快照和登录同时查；登录没过就不用它
+  const months = W.windowMonths(Date.now());
+  const reading = method === "GET" && path === "/wb/boot" && header(event, "authorization") ? readSnapshot(months) : undefined;
+  reading?.catch(() => { /* 登录没过时没人等它；登录过了在 boot 里照常报错 */ });
   const user = await authenticateWb(event);
   if (user === "RELOGIN") return fail(401, "RELOGIN", "请重新用飞书登录一次");
   if (!user) return fail(401, "UNAUTHORIZED", "登录已失效，请重新用飞书登录");
-  if (method === "GET" && path === "/wb/boot") return boot(user);
+  if (method === "GET" && path === "/wb/boot") return boot(user, months, reading ?? readSnapshot(months));
   if (method === "POST" && path === "/wb/sync") return sync(event);
   if (method === "GET" && path === "/wb/lessons" && W.isMonth(query.month)) return monthLessons(user, query.month);
   if (method === "POST" && path === "/wb/monthly") return generateMonthly(user, event);
