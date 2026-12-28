@@ -1,4 +1,6 @@
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
+import { familyOf } from "./types";
+import type { Kind } from "./types";
 import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayStart, minuteOfDay, weekday } from "./time";
 
 /** 老师和家长手机上看的那份：网页和小程序共用 */
@@ -25,6 +27,8 @@ export function icsOf(...list: Pick<Lesson, "id" | "title" | "startsAt" | "endsA
   const t = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, ""), text = (s: string) => s.replace(/[\\;,]/g, "\\$&").replace(/\n/g, "\\n");
   return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//jingshi//schedule//CN", ...list.flatMap((l) => ["BEGIN:VEVENT", `UID:${l.id}@schedule`, `DTSTAMP:${t(l.startsAt)}`, `DTSTART:${t(l.startsAt)}`, `DTEND:${t(l.endsAt)}`, `SUMMARY:${text(l.title)}`, `LOCATION:${text(l.place)}`, `DESCRIPTION:${text(l.teachers.join("、"))}`, "END:VEVENT"]), "END:VCALENDAR"].join("\r\n");
 }
+/** 「46 节，2 个会」：老师的会不混进课里数 */
+export const countText = (list: Pick<Lesson, "kind">[]): string => { const meets = list.filter((l) => familyOf(l.kind as Kind) === "meeting").length, n = list.length - meets; return [n ? `${n} 节` : "", meets ? `${meets} 个会` : ""].filter(Boolean).join("，"); };
 /** 一个月每门课几节、几小时，多的排前面；取消的不算 */
 export function monthSum(list: Pick<Lesson, "title" | "startsAt" | "endsAt" | "cancelled">[]): { title: string; n: number; hours: number }[] {
   const m = new Map<string, { title: string; n: number; hours: number }>();

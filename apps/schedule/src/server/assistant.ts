@@ -445,12 +445,12 @@ async function always(i: Intent, ctx: Ctx, name: (id: string) => string, text: s
 
 /** 约会议：家长会、老师碰头。大家都空的头几个时间 */
 async function meet(i: Intent, ctx: Ctx, name: (id: string) => string, all: boolean): Promise<Part> {
-  const teachers = i.teachers.length ? i.teachers : all ? ctx.people.filter((p) => p.role === "teacher" && p.active).map((p) => p.id) : [], kind = i.students.length ? "parent" : teachers.length === 2 ? "duo" : "team";
-  const who = [...teachers.length > 4 ? ["全体老师"] : teachers.map(name), ...i.students.map((s) => `${gap(name(s))}家长`)].join("、"), what = kind === "parent" ? "家长会议" : kind === "duo" ? "一对一会议" : "会议";
+  const teachers = i.teachers.length ? i.teachers : all ? ctx.people.filter((p) => p.role === "teacher" && p.active).map((p) => p.id) : [], kind = i.students.length ? "parent" : teachers.length === 2 && !i.called ? "duo" : "team";
+  const who = [...teachers.length > 4 ? ["全体老师"] : teachers.map(name), ...i.students.map((s) => `${gap(name(s))}家长`)].join("、"), what = kind === "parent" ? "家长会议" : kind === "duo" ? "一对一会议" : i.called ?? "会议", title = kind === "team" ? i.called ?? "" : "";
   if (!teachers.length || (kind === "team" && teachers.length < 2)) return { heard: `约${who ? `${gap(who)}开` : ""}${what}`, groups: [], ask: teachers.length ? "和谁开？" : "哪位老师参加？" };
   const minutes = i.minutes ?? RULES[kind].minutes, from = Math.max(i.from ?? dayStart(ctx.now) + DAY, ctx.now), to = i.to ?? dayStart(from) + 7 * DAY, [a, b] = i.toStart !== null ? [i.toStart, i.toStart + minutes] : i.window ?? [600, 1260];
   const entries = [...(await ctx.load(from - DAY, to + DAY)), ...((await ctx.drafts?.(from - DAY, to + DAY)) ?? [])], options: ProposalOption[] = [];
-  const at = (startsAt: number) => { const entry = buildEntry({ ...blankForm(kind, startsAt), teachers, students: i.students, endsAt: startsAt + minutes * MINUTE }, undefined, ctx.people), warnings = findConflicts({ ...entry, id: "" }, entries); return startsAt > ctx.now && !warnings.some((c) => c.level === "stop") ? { title: `${dayLabel(startsAt)}${WEEKDAYS[weekday(startsAt)]} ${span(startsAt, entry.endsAt)}`, detail: "", changes: [{ op: "create" as const, entry }], warnings } : null; };
+  const at = (startsAt: number) => { const entry = buildEntry({ ...blankForm(kind, startsAt), title, teachers, students: i.students, endsAt: startsAt + minutes * MINUTE }, undefined, ctx.people), warnings = findConflicts({ ...entry, id: "" }, entries); return startsAt > ctx.now && !warnings.some((c) => c.level === "stop") ? { title: `${dayLabel(startsAt)}${WEEKDAYS[weekday(startsAt)]} ${span(startsAt, entry.endsAt)}`, detail: "", changes: [{ op: "create" as const, entry }], warnings } : null; };
   const single = to - from <= DAY;
   for (let d = dayStart(from); d < to && options.length < 3; d += DAY) {
     if ((i.days.length && !i.days.includes(d)) || (i.weekdays.length && !i.weekdays.includes(weekday(d)))) continue;
@@ -461,7 +461,7 @@ async function meet(i: Intent, ctx: Ctx, name: (id: string) => string, all: bool
   // 一个大家都空的时间都没有：给来的人最多的，写明缺谁
   if (!options.length && !ask) for (const s of meetSlots(buildEntry({ ...blankForm(kind, dayStart(from) + a * MINUTE), teachers, students: i.students, endsAt: dayStart(from) + (a + minutes) * MINUTE }, undefined, ctx.people), entries, ctx.now, Math.max(1, Math.round((to - dayStart(from)) / DAY)), 3)) {
     const left = teachers.filter((t) => !s.missing.includes(t)); if (left.length < 2 || s.missing.some((x) => i.students.includes(x))) continue;
-    const entry = buildEntry({ ...blankForm(kind, s.startsAt), teachers: left, students: i.students, endsAt: s.startsAt + minutes * MINUTE }, undefined, ctx.people);
+    const entry = buildEntry({ ...blankForm(kind, s.startsAt), title, teachers: left, students: i.students, endsAt: s.startsAt + minutes * MINUTE }, undefined, ctx.people);
     options.push({ title: `${dayLabel(s.startsAt)}${WEEKDAYS[weekday(s.startsAt)]} ${span(s.startsAt, entry.endsAt)}`, detail: `缺 ${s.missing.length > 3 ? `${s.missing.length} 位` : s.missing.map(name).join("、")}`, changes: [{ op: "create", entry }], warnings: [] }); ask = "没有大家都空的时间，下面是来的人最多的：";
   }
   const heard = `约${gap(who)}开${what}，${minutes % 60 ? `${minutes} 分钟` : `${minutes / 60} 小时`}`;

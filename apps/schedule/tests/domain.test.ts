@@ -1,5 +1,5 @@
 import { matches } from "../src/domain/pinyin";
-import { feeHint, monthSum } from "../src/domain/agenda";
+import { countText, feeHint, monthSum } from "../src/domain/agenda";
 import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, meetSlots, missingIn, nightOf, priced, sessionOf, settledBy, sheetText, shortTitle, tallyOf, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -467,4 +467,9 @@ test("手机月视图：每门课几节几小时，取消的不算；几节课�
 test("复制课表时，草稿照实写明还没定", () => {
   const e = { id: "d", rev: 0, kind: "one", title: "IG数学", startsAt: at("2027-01-08", "17:00"), endsAt: at("2027-01-08", "19:00"), place: "文定", seats: [{ rid: null, teachers: ["甲"], students: ["s"], types: ["IG数学"], method: "1v1", price: "", cancel: "", promo: "", info: "", tz: null, calendar: "" }] } as never, p = { id: "s", role: "student", name: "乙" } as never;
   assert.match(sheetText(p, [e], (x) => x, true), /1 节课（还没定，以确认后的为准）/); assert.doesNotMatch(sheetText(p, [e], (x) => x), /还没定/);
+});
+
+test("老师这个月几节课、几个会分开数", () => {
+  assert.equal(countText([{ kind: "one" }, { kind: "one" }, { kind: "team" }]), "2 节，1 个会");
+  assert.equal(countText([{ kind: "duo" }]), "1 个会"); assert.equal(countText([]), "");
 });

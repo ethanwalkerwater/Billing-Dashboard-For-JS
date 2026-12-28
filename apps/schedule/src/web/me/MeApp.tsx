@@ -1,6 +1,6 @@
 import { ArrowLeft, CalendarPlus, Check, ChevronLeft, ChevronRight, CircleDashed, MapPin, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
-import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, monthSum, untilText } from "@/domain/agenda";
+import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, countText, monthSum, untilText } from "@/domain/agenda";
 import type { Lesson, PlanLesson } from "@/domain/agenda";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { KINDS, familyOf } from "@/domain/types";
@@ -87,7 +87,7 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
       {family && plan && plan.status === "sent" && <button className="plan-call" onClick={() => setReview(true)}><b>{Number(nextMonth.slice(5))} 月的课排好了，请看一下</b><ChevronRight size={18} /></button>}
       {family && plan && (plan.status === "changes" || plan.status === "confirmed") && <p className="plan-state">{plan.status === "confirmed" ? <><Check size={15} />{Number(nextMonth.slice(5))} 月的课已确认{plan.cut ? `，因放假少了 ${plan.cut} 节` : ""}，等教务放进课表</> : `${Number(nextMonth.slice(5))} 月的课已经告诉教务，等回复`}<button onClick={() => setReview(true)}>再看看</button></p>}
       {family && plan?.status === "adjusting" && <p className="plan-state">{Number(nextMonth.slice(5))} 月的课教务在调整，好了会再请你看</p>}
-      <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : `${dayLabel(week)}至${dayLabel(week + 6 * DAY)}`}{view === "month" && a.data && <span>{inMonth.length ? `${inMonth.length} 节` : waiting ? `${waiting.items.length} 节${plan!.status === "sent" ? "等你确认" : "等教务排进课表"}` : month > monthKey(now) ? "还没排课" : "没有课"}</span>}</h2>
+      <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : `${dayLabel(week)}至${dayLabel(week + 6 * DAY)}`}{view === "month" && a.data && <span>{inMonth.length ? countText(inMonth) : waiting ? `${waiting.items.length} 节${plan!.status === "sent" ? "等你确认" : "等教务排进课表"}` : month > monthKey(now) ? "还没排课" : "没有课"}</span>}</h2>
         {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setLeaf(leaf + 1); setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}
         <button className="icon" aria-label={view === "month" ? "上个月" : "上一周"} onClick={() => flip(-1)}><ChevronLeft size={20} /></button><button className="icon" aria-label={view === "month" ? "下个月" : "下一周"} onClick={() => flip(1)}><ChevronRight size={20} /></button></div>
       <div className={`me-cal ${turn}`} key={view === "month" ? month : week} ref={cal} {...swipe}>

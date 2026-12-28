@@ -47,6 +47,8 @@ export interface Intent {
   nth: "" | "first" | "last";
   /** 说的是会，不是课 */
   meets: boolean;
+  /** 「教研会」「备课会」：会叫什么 */
+  called?: string;
   /** 这句话里没用上的词：有就不替人预选 */
   extra: string;
 }
@@ -361,7 +363,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
   else if (names.size && /[改换]/.test(s) && where(s)) { out.type = "place"; out.place = where(s); out.only = which(s); }
   // 「1月1日放假，全部取消」：没点名，但说清了哪天、全部
   else if (!names.size && /取消|停课/.test(s) && /全部|所有|都|放假/.test(s) && (range || picked.days.length) && cutAt === s.length) { out.type = "closed"; out.only = which(s); }
-  else if ((MEET.test(s) || (/约/.test(s) && out.teachers.length > 0 && !out.students.length && !out.subject)) && /约|开|排|安排|加/.test(s) && !/取消|请假|改|挪|推/.test(s)) { out.type = "meet"; out.toStart = readClock(s); }
+  else if ((MEET.test(s) || (/约/.test(s) && out.teachers.length > 0 && !out.students.length && !out.subject)) && /约|开|排|安排|加/.test(s) && !/取消|请假|改|挪|推/.test(s)) { out.type = "meet"; out.toStart = readClock(s); const n = /(教研|备课|培训|复盘|沟通|协调|总结|动员)会/.exec(s); if (n) out.called = `${n[1]}会议`; }
   else if (((/取消/.test(s) && cutAt === s.length) || (/请假|来不了|不来|不上课|生病|病假/.test(s) && !out.teachers.length && cutAt === s.length && !later)) && names.size) { out.type = "cancel"; out.only = which(s); }
   else if (out.teachers.length && !later && (out.cover || /请假|不在|出差|来不了|不来|不能来|没空|找人.{0,2}[代顶]/.test(s) || /[点\d半刻].{0,3}(?:走|离开)/.test(s))) { out.type = "leave"; if (/走|离开/.test(s)) out.toStart = readClock(s); else out.only = which(s); }
   else if (names.size && SHIFT.test(s) && !/排|安排|加/.test(s)) {

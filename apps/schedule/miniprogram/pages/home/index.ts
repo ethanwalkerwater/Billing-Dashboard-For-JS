@@ -1,4 +1,4 @@
-import { byDay, dayWord, feeHint, localTime, monthSum, untilText } from "../../../src/domain/agenda";
+import { byDay, dayWord, feeHint, localTime, countText, monthSum, untilText } from "../../../src/domain/agenda";
 import type { Lesson, PlanLesson } from "../../../src/domain/agenda";
 import { DAY, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, monthKey, monthRange, span, weekday } from "../../../src/domain/time";
 import { KINDS, familyOf } from "../../../src/domain/types";
@@ -58,9 +58,9 @@ Page({
     const after = whole && days && !days.length ? mine.filter((l) => !l.cancelled && l.startsAt >= Math.max(day, t)).sort((a, b) => a.startsAt - b.startsAt)[0] : undefined;
     const first = whole ? month : monthKey(weekAt(index, t)), unset = first > monthKey(t) && !wait.length && !mine.some((l) => !l.cancelled && monthKey(l.startsAt) === first);
     const sums = whole && ready ? monthSum(mine.filter((l) => monthKey(l.startsAt) === month)) : [];
-    const n = mine.filter((l) => !l.cancelled && monthKey(l.startsAt) === month).length;
+    const live = mine.filter((l) => !l.cancelled && monthKey(l.startsAt) === month), n = live.length;
     this.setData({ days, sums, ...(whole ? { mdays: monthStrip(t, mine, day, wait) } : { weeks: strip(t, mine, this.data.sel || null, this.wait = wait) }), now: whole ? mi === THIS_MONTH && day === dayStart(t) : index === THIS_WEEK, then: after ? { d: dayStart(after.startsAt), t: `下一节：${dayLabel(after.startsAt)} ${WEEKDAYS[weekday(after.startsAt)]} ${clock(after.startsAt)}` } : null, gone: cut ? mine.filter((l) => !l.cancelled && l.startsAt >= weekAt(index, t) && l.startsAt < dayStart(t)).length : 0, none: unset ? `${Number(first.slice(5))} 月还没排课` : whole ? `${dayLabel(day)}没有课` : index === THIS_WEEK ? "这周剩下的几天没有课" : "这一周没有课",
-      head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) || Math.abs(mi - THIS_MONTH) < 2 ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : ((a, b) => `${a}–${a.split("月")[0] === b.split("月")[0] ? b.split("月")[1] : b}`)(dayLabel(weekAt(index, t)), dayLabel(weekAt(index, t) + 6 * DAY)), sum: whole && app().cache[month] ? (n ? `${n} 节` : wait.length ? `${wait.length} 节${plan!.status === "sent" ? "待确认" : "等教务排进课表"}` : unset ? "还没排课" : "没有课") : "", plan, listKey: `${whole ? day : index}${this.past ? "p" : ""}|${child}|${days ? 1 : 0}` });
+      head: whole ? `${month.slice(0, 4) === monthKey(t).slice(0, 4) || Math.abs(mi - THIS_MONTH) < 2 ? "" : `${month.slice(0, 4)} 年 `}${Number(month.slice(5))} 月` : ((a, b) => `${a}–${a.split("月")[0] === b.split("月")[0] ? b.split("月")[1] : b}`)(dayLabel(weekAt(index, t)), dayLabel(weekAt(index, t) + 6 * DAY)), sum: whole && app().cache[month] ? (n ? countText(live) : wait.length ? `${wait.length} 节${plan!.status === "sent" ? "待确认" : "等教务排进课表"}` : unset ? "还没排课" : "没有课") : "", plan, listKey: `${whole ? day : index}${this.past ? "p" : ""}|${child}|${days ? 1 : 0}` });
   },
   asked(l: Lesson): ChangeRequest | undefined { return (this.requests as ChangeRequest[]).find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); },
 

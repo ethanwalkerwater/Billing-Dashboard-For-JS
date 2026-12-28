@@ -652,5 +652,5 @@ test("AI：中间换过事，后面的话只接着最后那件", async () => {
   const { call } = await setup();
   const ask = async (text: string, before: string[] = []) => ((await call("教务", "POST", "/ai", { text, before })).body as { proposal: { heard: string; ask?: string; groups: { options: { changes: { entry?: { kind: string } }[] }[] }[] } }).proposal;
   const p = await ask("改成周五下午", ["给林知夏每周五加IG数学", "约沈知远开教研会"]);
-  assert.doesNotMatch(p.heard, /林知夏/); assert.match((await ask("元旦放假不排课")).ask ?? "", /放假/);
+  assert.doesNotMatch(p.heard, /林知夏/); assert.match((await ask("约沈知远、Chris开教研会")).heard, /教研会议/); assert.match((await ask("元旦放假不排课")).ask ?? "", /放假/);
 });
