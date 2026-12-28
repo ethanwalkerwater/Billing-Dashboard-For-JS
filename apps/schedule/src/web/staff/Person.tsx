@@ -24,13 +24,14 @@ export function PersonBar({ person, drafts, withDrafts, day, from, to, pins, pin
   const mine = useMemo(() => { const of = (e: import("@/domain/types").Entry) => (person.role === "teacher" ? teachersOf(e) : studentsOf(e)).includes(person.id); return { all: (entries ?? []).filter(of), soon: (soon ?? []).filter((e) => of(e) && e.startsAt > now && !isCancelled(e) && familyOf(e.kind) !== "block").sort((x, y) => x.startsAt - y.startsAt)[0] }; }, [entries, soon, person, now]);
   const t = tallyOf(mine.all.filter((e) => e.startsAt >= a && e.startsAt < b)), bound = access.reduce((n, x) => n + x.bound, 0);
   // 跨月那一周：后半截的课可能还在下个月的草稿里
-  const last = to - from < 32 * 864e5 ? monthKey(to - 864e5) : month;
-  const soft = (useGet<{ plans: PlanRow[] }>(last > monthKey(now) ? `/plans?month=${last}` : null).data?.plans ?? []).flatMap(planEntries).filter((e) => (person.role === "teacher" ? teachersOf(e) : studentsOf(e)).includes(person.id));
+  const [first, last] = to - from < 32 * 864e5 ? [monthKey(from), monthKey(to - 864e5)] : [month, month];
+  const early = useGet<{ plans: PlanRow[] }>(first !== last && first > monthKey(now) ? `/plans?month=${first}` : null).data?.plans ?? [];
+  const soft = [...early, ...(useGet<{ plans: PlanRow[] }>(last > monthKey(now) ? `/plans?month=${last}` : null).data?.plans ?? [])].flatMap(planEntries).filter((e) => (person.role === "teacher" ? teachersOf(e) : studentsOf(e)).includes(person.id));
   const copy = () => {
     const on = (e: import("@/domain/types").Entry) => e.startsAt >= from && e.startsAt < to && (to - from < 32 * 864e5 || monthKey(e.startsAt) === month), sure = mine.all.filter(on), maybe = soft.filter(on);
     // 没有正式课就别复制一句「没有课」发给家长：草稿里有就说在草稿里
-    if (!sure.some((e) => !isCancelled(e)) && !(drafts && maybe.length)) { toast({ text: maybe.length ? `${Number(last.slice(5))} 月还在草稿里，没有复制` : "这段时间没有课，没有复制", bad: true, ...(maybe.length ? { action: { label: "显示草稿", run: withDrafts } } : {}) }); return; }
-    void navigator.clipboard.writeText(sheetText(person, drafts ? [...sure, ...maybe] : sure, name, drafts && maybe.length > 0)).then(() => toast(!drafts && maybe.length ? { text: `复制好了，但 ${Number(last.slice(5))} 月的 ${maybe.length} 节还在草稿里，没有放进去`, bad: true, action: { label: "显示草稿", run: withDrafts } } : { text: "课表复制好了，去微信粘贴" }), () => toast({ text: "没复制成", bad: true }));
+    if (!sure.some((e) => !isCancelled(e)) && !(drafts && maybe.length)) { toast({ text: maybe.length ? `${Number(monthKey(maybe[0].startsAt).slice(5))} 月还在草稿里，没有复制` : "这段时间没有课，没有复制", bad: true, ...(maybe.length ? { action: { label: "显示草稿", run: withDrafts } } : {}) }); return; }
+    void navigator.clipboard.writeText(sheetText(person, drafts ? [...sure, ...maybe] : sure, name, drafts && maybe.length > 0)).then(() => toast(!drafts && maybe.length ? { text: `复制好了，但 ${Number(monthKey(maybe[0].startsAt).slice(5))} 月的 ${maybe.length} 节还在草稿里，没有放进去`, bad: true, action: { label: "显示草稿", run: withDrafts } } : { text: "课表复制好了，去微信粘贴" }), () => toast({ text: "没复制成", bad: true }));
   };
   const peers = people.filter((p) => p.role === person.role && p.active), at = peers.findIndex((p) => p.id === person.id), on = pins.includes(person.id);
   return <div className="pbar">
