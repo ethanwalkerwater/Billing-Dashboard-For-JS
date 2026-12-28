@@ -62,12 +62,45 @@ function pick(row, candidates) {
   return "";
 }
 
+export const PAYROLL_NAME_COLUMNS = ["老师名字", "老师名", "老师", "姓名", "name", "Name"];
+
+export const REIMBURSEMENT_NON_AMOUNT_COLUMNS = new Set([
+  "报销类型",
+  "报销日期",
+  "报销明细",
+  "报销截图",
+  "报销说明",
+  "报销备注",
+  "报销凭证",
+  "报销单号",
+]);
+
+export function isReimbursementAmountHeader(header) {
+  const cleaned = cleanText(header);
+  if (!cleaned || REIMBURSEMENT_NON_AMOUNT_COLUMNS.has(cleaned)) return false;
+  return ["报销", "补贴报销", "报销金额", "金额"].includes(cleaned)
+    || /报销$/u.test(cleaned)
+    || /报销金额/u.test(cleaned);
+}
+
+export function reimbursementAmountHeaders(headers) {
+  const preferred = ["报销金额", "补贴报销", "报销", "金额"];
+  return [
+    ...preferred.filter((key) => headers.includes(key)),
+    ...headers.filter((key) => !preferred.includes(key) && isReimbursementAmountHeader(key)),
+  ];
+}
+
+export function normalizeMoneyText(value) {
+  return cleanText(value).replace(/[,，￥¥元\s]/g, "");
+}
+
 function rowName(row) {
-  return pick(row, ["老师名字", "老师名", "老师", "姓名", "name", "Name"]);
+  return pick(row, PAYROLL_NAME_COLUMNS);
 }
 
 function parseMoney(value) {
-  return parseNumber(cleanText(value).replace(/¥/g, "")) ?? 0;
+  return parseNumber(normalizeMoneyText(value)) ?? 0;
 }
 
 export function parseBaseSalaryCsv(csvText, options = {}) {
@@ -163,10 +196,11 @@ function parseCsvMatrix(csvText) {
 
 export function parseReimbursementsCsv(csvText, options = {}) {
   const regularRows = parseCsv(csvText);
+  const amountHeaders = reimbursementAmountHeaders(Object.keys(regularRows[0] || {}));
   const regular = regularRows
     .map((row) => {
       const name = rowName(row);
-      const amount = pick(row, ["报销", "补贴报销", "5月报销", "报销金额", "金额"]);
+      const amount = pick(row, amountHeaders);
       if (!cleanText(name) || !cleanText(amount)) return null;
       return {
         teacher: canonicalName(name, options.nameAliases),
@@ -178,11 +212,11 @@ export function parseReimbursementsCsv(csvText, options = {}) {
   if (regular.length) return aggregateReimbursements(regular, options.nameAliases);
 
   const matrix = parseCsvMatrix(csvText);
-  const headerIndex = matrix.findIndex((row) => row.some((cell) => cleanText(cell) === "老师"));
+  const headerIndex = matrix.findIndex((row) => row.some((cell) => PAYROLL_NAME_COLUMNS.includes(cleanText(cell))));
   if (headerIndex < 0) return [];
   const header = matrix[headerIndex].map(cleanText);
-  const teacherIndex = header.findIndex((cell) => cell === "老师");
-  const reimbursementIndex = header.findIndex((cell) => /报销/u.test(cell));
+  const teacherIndex = header.findIndex((cell) => PAYROLL_NAME_COLUMNS.includes(cell));
+  const reimbursementIndex = header.indexOf(reimbursementAmountHeaders(header)[0]);
   if (teacherIndex < 0 || reimbursementIndex < 0) return [];
 
   return aggregateReimbursements(matrix.slice(headerIndex + 1)

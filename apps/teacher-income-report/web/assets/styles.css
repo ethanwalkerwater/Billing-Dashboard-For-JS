@@ -1,5 +1,5 @@
-/* 菁仕老师收入详情 · shadcn 风格设计系统
-   分区：① 月度输入 → ② 主数据维护 → ③ 输出选项 → ④ 收入详情 */
+/* 菁仕老师收入详情 · shadcn 风格设计系统（浅色 + 色弱友好蓝/黄/橙语义）
+   分区：① 月度输入（2×2 持久化文件卡） → ② 主数据维护 → ③ 输出选项与飞书导出 → ④ 收入详情 */
 
 :root {
   color-scheme: light;
@@ -17,10 +17,12 @@
   --primary: 222 47% 11%;
   --primary-foreground: 210 40% 98%;
   --ring: 222 47% 11%;
-  --positive: 152 45% 32%;
-  --negative: 0 52% 44%;
-  --warn: 34 92% 48%;
-  /* radius 尺度：外层容器大、内部元素小 */
+  /* 色弱友好语义色：蓝（正常/已保存/已修改）· 黄（提醒）· 橙（扣减/异常） */
+  --info: 217 85% 44%;
+  --positive: 215 76% 40%;
+  --negative: 22 82% 44%;
+  --warn: 38 92% 46%;
+  /* radius 尺度 */
   --radius-lg: 12px;
   --radius: 8px;
   --radius-sm: 6px;
@@ -30,6 +32,10 @@
 
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -56,7 +62,6 @@ label[for] {
   cursor: pointer;
 }
 
-/* 数字统一等宽对齐（金额/计数） */
 strong,
 b,
 .numeric,
@@ -64,13 +69,60 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-/* 键盘可达性：统一 focus ring */
 :focus-visible {
   outline: 2px solid hsl(var(--ring));
   outline-offset: 2px;
   border-radius: var(--radius-sm);
 }
 
+/* ============ 登录门禁 ============ */
+.auth-gate {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+
+.auth-gate[hidden],
+.shell[hidden] {
+  display: none;
+}
+
+.auth-card {
+  width: min(440px, 100%);
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-lg);
+  background: hsl(var(--card));
+  box-shadow: var(--shadow-md);
+  padding: 28px 26px;
+}
+
+.auth-card h1 {
+  margin-bottom: 8px;
+}
+
+.auth-desc {
+  margin-bottom: 18px;
+  font-size: 13.5px;
+}
+
+.auth-error {
+  margin-bottom: 16px;
+  border: 1px solid hsl(var(--negative) / .35);
+  border-radius: var(--radius-sm);
+  background: hsl(var(--negative) / .08);
+  color: hsl(var(--negative));
+  padding: 10px 12px;
+  font-size: 13px;
+}
+
+.auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ============ 主容器与顶栏 ============ */
 .shell {
   width: min(1440px, calc(100vw - 40px));
   margin: 0 auto;
@@ -80,7 +132,6 @@ select {
   gap: 16px;
 }
 
-/* ============ 顶栏 ============ */
 .topbar {
   display: flex;
   justify-content: space-between;
@@ -139,7 +190,7 @@ p {
 /* ============ 分区容器 ============ */
 .panel,
 .summary-strip,
-.control-row,
+.control-panel,
 .ledger-panel {
   border: 1px solid hsl(var(--border));
   border-radius: var(--radius-lg);
@@ -171,72 +222,140 @@ p {
   font-size: 12.5px;
 }
 
-/* ============ ① 输入区 ============ */
+/* ============ ① 输入区 · 2×2 持久化文件卡 ============ */
 .upload-row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
   padding: 16px 20px 18px;
 }
 
-.upload-slot {
+.upload-slot-card {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 6px;
-}
-
-.upload-slot > .button.ghost {
-  align-self: flex-start;
-}
-
-.upload-card {
-  position: relative;
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 12px;
   border: 1.5px dashed hsl(var(--input));
   border-radius: var(--radius);
   background: hsl(var(--background));
-  padding: 14px;
-  text-align: left;
-  transition: border-color .16s ease, background-color .16s ease;
+  padding: 14px 16px;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
 
-.upload-card strong {
+.upload-slot-card.primary {
+  border-color: hsl(var(--primary) / .38);
+  background: hsl(var(--accent) / .45);
+}
+
+.upload-slot-card.is-saved {
+  border-style: solid;
+  border-color: hsl(var(--info) / .35);
+  background: hsl(var(--card));
+}
+
+.upload-slot-card.is-error {
+  border-style: solid;
+  border-color: hsl(var(--negative) / .5);
+  background: hsl(var(--negative) / .04);
+}
+
+.upload-slot-card.is-dragover {
+  border-style: solid;
+  border-color: hsl(var(--info));
+  background: hsl(var(--info) / .06);
+  box-shadow: 0 0 0 3px hsl(var(--info) / .14);
+}
+
+.upload-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.upload-card-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.upload-card-head strong {
   font-size: 14px;
   font-weight: 600;
 }
 
-.upload-card span {
+.upload-scope-tag {
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+}
+
+.upload-file-body {
+  min-width: 0;
+}
+
+.upload-empty-hint {
+  margin: 0;
   color: hsl(var(--muted-foreground));
   font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.file-saved-box {
+  border: 1px solid hsl(var(--info) / .24);
+  border-radius: var(--radius-sm);
+  background: hsl(var(--info) / .05);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.file-name-full {
+  color: hsl(var(--foreground));
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.upload-hint {
-  margin-top: 6px;
-  color: hsl(var(--muted-foreground) / .8);
-  font-size: 11.5px;
-  font-style: normal;
+.file-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
 }
 
-.upload-card.primary {
-  border-color: hsl(var(--primary) / .4);
-  background: hsl(var(--accent) / .6);
+.file-warning-line {
+  margin-top: 2px;
+  border-radius: 4px;
+  background: hsl(var(--warn) / .14);
+  color: hsl(28 90% 28%);
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
-.upload-card:hover {
-  border-color: hsl(var(--primary) / .55);
-  background: hsl(var(--accent));
+.upload-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
-.upload-card input {
+.upload-trigger {
+  position: relative;
+  overflow: hidden;
+}
+
+.upload-trigger input[type="file"] {
   position: absolute;
   inset: 0;
   opacity: 0;
+  cursor: pointer;
 }
 
 /* ============ ② 配置区 ============ */
@@ -297,31 +416,34 @@ p {
   white-space: nowrap;
 }
 
-/* ============ ③ 选项区（吸顶工具栏） ============ */
-.control-row {
+/* ============ ③ 选项区（吸顶工具栏 + 飞书表格状态条） ============ */
+.control-panel {
   position: sticky;
-  top: 12px;
+  top: 10px;
   z-index: 10;
+  background: hsl(var(--card) / .95);
+  backdrop-filter: blur(8px);
+}
+
+.control-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
   padding: 12px 20px;
-  background: hsl(var(--card) / .92);
-  backdrop-filter: blur(8px);
 }
 
 .control-fields,
 .control-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
 }
 
 .control-fields .zone-step {
-  margin: 0 6px 0 0;
+  margin: 0 4px 0 0;
 }
 
 .control-fields label {
@@ -337,14 +459,135 @@ p {
   white-space: nowrap;
 }
 
+.teacher-picker-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.teacher-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.teacher-pos {
+  min-width: 40px;
+  text-align: center;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.button.icon-btn {
+  width: 30px;
+  height: 36px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.sort-segmented {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid hsl(var(--input));
+  border-radius: var(--radius-sm);
+  background: hsl(var(--muted) / .55);
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn {
+  height: 30px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  padding: 0 10px;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color .14s ease, color .14s ease;
+}
+
+.seg-btn:hover {
+  color: hsl(var(--foreground));
+}
+
+.seg-btn.active {
+  background: hsl(var(--card));
+  color: hsl(var(--info));
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.hide-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* —— 飞书表格导出状态条 —— */
+.feishu-export-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-top: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / .32);
+  padding: 10px 20px;
+  font-size: 12.5px;
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+}
+
+.feishu-export-bar[hidden] {
+  display: none;
+}
+
+.feishu-export-bar.is-ready {
+  background: hsl(var(--info) / .06);
+}
+
+.feishu-export-bar.is-warn {
+  background: hsl(var(--warn) / .1);
+}
+
+.feishu-export-bar.is-error {
+  background: hsl(var(--negative) / .08);
+}
+
+.feishu-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.feishu-bar-info strong {
+  color: hsl(var(--foreground));
+  font-weight: 600;
+}
+
+.feishu-bar-meta {
+  color: hsl(var(--muted-foreground));
+}
+
+.feishu-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 /* —— 可搜索下拉（combobox） —— */
 .combobox {
   position: relative;
-  width: 170px;
+  width: 150px;
 }
 
 .combobox.wide {
-  width: min(300px, 60vw);
+  width: min(260px, 54vw);
 }
 
 .combo-input {
@@ -376,7 +619,7 @@ p {
 }
 
 .combo-list[hidden] {
-  display: none; /* 显式 display:flex 会压过 hidden 属性的 UA 样式，必须补这条 */
+  display: none;
 }
 
 .combo-list {
@@ -399,7 +642,7 @@ p {
 
 .combo-option,
 .combo-empty {
-  flex-shrink: 0; /* 溢出滚动时不许压扁选项，否则文字重叠 */
+  flex-shrink: 0;
 }
 
 .combo-option {
@@ -429,7 +672,7 @@ p {
 .combo-option.selected::after {
   content: "✓";
   float: right;
-  color: hsl(var(--muted-foreground));
+  color: hsl(var(--info));
 }
 
 .combo-empty {
@@ -467,6 +710,12 @@ p {
   margin-bottom: 6px;
   color: hsl(var(--muted-foreground));
   font-size: 12.5px;
+  font-weight: 500;
+}
+
+.summary-subnote {
+  font-style: normal;
+  color: hsl(var(--info));
   font-weight: 500;
 }
 
@@ -611,20 +860,27 @@ p {
   background: hsl(var(--card));
   padding: 0 6px;
   font-size: 13px;
-  transition: border-color .16s ease;
+  transition: border-color .16s ease, background-color .16s ease;
 }
 
 .table-input:hover {
   border-color: hsl(var(--primary) / .4);
 }
 
+.table-input.is-custom {
+  border-color: hsl(var(--info) / .65);
+  background: hsl(var(--info) / .08);
+  color: hsl(var(--info));
+  font-weight: 600;
+}
+
 .number-input {
-  max-width: 64px;
+  max-width: 68px;
   text-align: right;
 }
 
 .reason-input {
-  max-width: 110px;
+  max-width: 120px;
 }
 
 .extra-adjustment-list {
@@ -800,6 +1056,12 @@ p {
   color: hsl(var(--muted-foreground));
 }
 
+.badge.info {
+  border-color: hsl(var(--info) / .3);
+  background: hsl(var(--info) / .1);
+  color: hsl(var(--info));
+}
+
 .badge.warn {
   border-color: hsl(var(--warn) / .34);
   background: hsl(var(--warn) / .12);
@@ -810,6 +1072,7 @@ p {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 6px;
   height: 36px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -817,6 +1080,7 @@ p {
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
+  text-decoration: none;
   transition: background-color .16s ease, border-color .16s ease, color .16s ease, transform .12s ease;
 }
 
@@ -862,7 +1126,7 @@ p {
 }
 
 .button.danger {
-  border-color: hsl(var(--negative) / .25);
+  border-color: hsl(var(--negative) / .28);
   background: hsl(var(--negative) / .06);
   color: hsl(var(--negative));
 }
@@ -892,7 +1156,7 @@ p {
   font-size: 12px;
 }
 
-/* ============ 主数据编辑抽屉 ============ */
+/* ============ 抽屉（主数据 + 排除老师管理） ============ */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -912,6 +1176,10 @@ p {
   background: hsl(var(--card));
   box-shadow: -24px 0 60px hsl(222 47% 11% / .2);
   z-index: 21;
+}
+
+.drawer.narrow {
+  width: min(560px, 94vw);
 }
 
 .drawer.open,
@@ -962,6 +1230,78 @@ p {
   padding: 18px 20px;
 }
 
+.hidden-drawer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  border-bottom: 1px solid hsl(var(--border));
+  background: hsl(var(--muted) / .25);
+}
+
+.search-input {
+  flex: 1;
+  min-width: 180px;
+  height: 34px;
+  border: 1px solid hsl(var(--input));
+  border-radius: var(--radius-sm);
+  background: hsl(var(--card));
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.hidden-teacher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hidden-teacher-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid hsl(var(--border));
+  border-radius: var(--radius-sm);
+  background: hsl(var(--card));
+  padding: 10px 12px;
+}
+
+.hidden-teacher-item.is-hidden {
+  border-style: dashed;
+  background: hsl(var(--muted) / .45);
+}
+
+.hidden-teacher-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hidden-teacher-info strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.hidden-teacher-item.is-hidden .hidden-teacher-info strong {
+  text-decoration: line-through;
+  color: hsl(var(--muted-foreground));
+}
+
+.hidden-teacher-info span {
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
+
+.hidden-teacher-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .score-ranking-legend {
   display: flex;
   align-items: center;
@@ -986,7 +1326,7 @@ p {
   height: 10px;
   margin-right: 5px;
   border-radius: 3px;
-  background: hsl(var(--positive) / .22);
+  background: hsl(var(--info) / .24);
   vertical-align: -1px;
 }
 
@@ -1035,78 +1375,19 @@ p {
 }
 
 .editor-table td.score-top50 {
-  background: hsl(var(--positive) / .12);
+  background: hsl(var(--info) / .12);
 }
 
 .editor-table td.score-top50 input {
-  border-color: hsl(var(--positive) / .38);
-  background: hsl(var(--card) / .72);
-  color: hsl(var(--positive));
+  border-color: hsl(var(--info) / .42);
+  background: hsl(var(--card) / .78);
+  color: hsl(var(--info));
   font-weight: 650;
 }
 
 .editor-action {
   width: 72px;
   text-align: center !important;
-}
-
-/* ============ 响应式 ============ */
-@media (max-width: 1100px) {
-  .upload-row {
-    grid-template-columns: 1fr;
-  }
-
-  .master-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 720px) {
-  .shell {
-    width: calc(100vw - 24px);
-    padding-top: 18px;
-  }
-
-  .topbar,
-  .ledger-head {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .headline-total {
-    text-align: left;
-  }
-
-  .control-row {
-    position: static;
-  }
-
-  .summary-strip,
-  .master-grid,
-  .mini-table {
-    grid-template-columns: 1fr;
-  }
-
-  .extra-adjustment-row {
-    grid-template-columns: 1fr;
-  }
-
-  .summary-strip article {
-    border-right: 0;
-    border-bottom: 1px solid hsl(var(--border));
-  }
-
-  .summary-strip article:last-child {
-    border-bottom: 0;
-  }
-
-  .ledger-row {
-    grid-template-columns: 1fr;
-  }
-
-  .ledger-row b {
-    text-align: left;
-  }
 }
 
 .editor-table input.extra-rate-input {
@@ -1143,4 +1424,63 @@ p {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* ============ 响应式 ============ */
+@media (max-width: 1040px) {
+  .upload-row {
+    grid-template-columns: 1fr;
+  }
+
+  .master-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .shell {
+    width: calc(100vw - 24px);
+    padding-top: 18px;
+  }
+
+  .topbar,
+  .ledger-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .headline-total {
+    text-align: left;
+  }
+
+  .control-panel {
+    position: static;
+  }
+
+  .summary-strip,
+  .master-grid,
+  .mini-table {
+    grid-template-columns: 1fr;
+  }
+
+  .extra-adjustment-row {
+    grid-template-columns: 1fr;
+  }
+
+  .summary-strip article {
+    border-right: 0;
+    border-bottom: 1px solid hsl(var(--border));
+  }
+
+  .summary-strip article:last-child {
+    border-bottom: 0;
+  }
+
+  .ledger-row {
+    grid-template-columns: 1fr;
+  }
+
+  .ledger-row b {
+    text-align: left;
+  }
 }

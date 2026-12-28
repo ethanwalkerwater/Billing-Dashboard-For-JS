@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "version": "2.0",
+  "envId": "jingshi-test-d5gp401i44a0fa7a7",
+  "region": "ap-shanghai",
+  "functionRoot": "dist-functions",
+  "functions": [
+    {
+      "name": "payroll-api",
+      "timeout": 300,
+      "memorySize": 256,
+      "runtime": "Nodejs20.19",
+      "handler": "index.main",
+      "installDependency": false,
+      "description": "菁仕老师收入详情后端：文件云端保存、主数据与排除老师同步、按月覆盖导出飞书表格"
+    }
+  ]
+}
