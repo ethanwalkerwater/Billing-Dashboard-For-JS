@@ -11,12 +11,15 @@ const isAsset = (path) => /^\/classroom\/assets\/.+-[\w-]{8}\.\w+$/.test(path);
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
 
+/** 真的是资源文件，不是托管出错时给的跳转或网页 */
+const good = (response) => response.ok && !response.redirected && !/text\/html/.test(response.headers.get('content-type') ?? '');
 async function asset(url) {
   const cache = await caches.open(ASSETS);
   const hit = await cache.match(url);
   if (hit) return hit;
   const response = await fetch(url);
-  if (response.ok) {
+  if (response.status === 404) await caches.delete(PAGES); // 存着的页面太旧，要的文件已经没了：下次打开从网上取页面
+  if (good(response)) {
     await cache.put(url, response.clone());
     const keys = await cache.keys();
     for (const old of keys.slice(0, Math.max(0, keys.length - MAX_ASSETS))) await cache.delete(old);
@@ -36,7 +39,7 @@ async function refresh(url) {
   if (html === old) return response;
   // 新页面要用的资源先全部存好；有一个没取到就先不换，下次再来
   const files = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => new URL(m[1], url)).filter((u) => isAsset(u.pathname));
-  if (!(await Promise.all(files.map((u) => asset(u.href)))).every((r) => r.ok)) return response;
+  if (!(await Promise.all(files.map((u) => asset(u.href)))).every(good)) return response;
   await cache.put(url, response.clone());
   if (old !== undefined) for (const client of await self.clients.matchAll({ includeUncontrolled: true })) if (client.url.split(/[?#]/)[0] === url) client.postMessage('new-version');
   return response;

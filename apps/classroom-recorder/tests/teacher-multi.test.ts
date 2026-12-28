@@ -155,6 +155,91 @@ test("后台单节：合上的课课表上有这位老师也能看；管理员�
   assert.equal((await get()).statusCode, 200, "超级管理员本人照常看全部");
 });
 
+test("后台打开一次拿齐：老师只拿到自己的名单和课；管理员切视角时本人和名单是自己的、课是那位老师的；登录过期不往下查", async () => {
+  let openId = "ou_niu", expiresAt = Date.now() + 60_000;
+  handler = (url, method) => {
+    if (url.includes("classroom_admin_sessions")) return ok([{ _id: sha256("tok"), name: "本人", scheduleName: "牛", openId, expiresAt }]);
+    if (url.includes("classroom_admins")) return ok([]);
+    if (method === "GET" && /classroom_lesson_people|classroom_lessons/.test(url)) return ok([]);
+    throw new Error(`没有预料到的请求 ${method} ${url}`);
+  };
+  const boot = async (query = {}, headers: Record<string, string> = {}) => {
+    calls.length = 0;
+    const res: any = await main({ httpMethod: "GET", path: "/classroom-api/admin/boot", queryStringParameters: query, headers: { authorization: "Bearer tok", ...headers } });
+    const of = (table: string) => calls.map((c) => c.url).filter((u) => u.includes(`/${table}?`));
+    return { status: res.statusCode, body: JSON.parse(res.body), people: of("classroom_lesson_people"), lessons: of("classroom_lessons"), total: calls.length };
+  };
+  let r = await boot({ lessons: "1" }, { "x-view-as": "ou_someone0001" }); // 老师带这个头也没用
+  assert.deepEqual(r.body.me, { name: "本人", role: "teacher", openId: "ou_niu", expiresAt });
+  assert.ok(r.people.length === 1 && r.people[0].includes("teacherOpenId=eq.ou_niu"));
+  assert.ok(r.lessons.length === 1 && r.lessons[0].includes("teacherOpenId=eq.ou_niu"));
+  r = await boot(); // 直接打开某节课：不带列表和名单
+  assert.deepEqual([r.body.people, r.body.lessons, r.people.length, r.lessons.length], [null, null, 0, 0]);
+  openId = "ou_boss0000001";
+  r = await boot({ lessons: "1" }, { "x-view-as": "ou_someone0001" });
+  assert.deepEqual([r.body.me.role, r.body.me.openId], ["admin", "ou_boss0000001"]);
+  assert.ok(!r.people[0].includes("teacherOpenId=eq") && r.lessons[0].includes("teacherOpenId=eq.ou_someone0001"));
+  expiresAt = Date.now() - 1;
+  r = await boot({ lessons: "1" });
+  assert.deepEqual([r.status, r.total], [401, 1]);
+});
+
+test("内容摘要校验（x-etag）与学生档案单次状态查询：未变化只回几十字节；工作台学生档案不再全表扫 lessonStates", async () => {
+  const expiresAt = Date.now() + 60_000, now = Date.now();
+  const month = new Date(now + 8 * 3_600_000).toISOString().slice(0, 7);
+  const stuRow = ["recL1001", now - 3_600_000, now, ["recStu01"], "小雨", "数学", "牛", "A1", "面授课", "", 0];
+  let summary = "第一版总结";
+  handler = (url, method) => {
+    if (url.includes("classroom_admin_sessions")) return ok([{ _id: sha256("tok"), name: "本人", scheduleName: "牛", openId: "ou_boss0000001", expiresAt }]);
+    if (url.includes("classroom_admins") || url.includes("wb_roles")) return ok([]);
+    if (url.includes("wb_cache")) return ok([
+      { key: `m:${month}`, data: { h: "h1", rows: [stuRow] }, syncedAt: now },
+      { key: "roster", data: { h: "h2", rows: [{ id: "recStu01", name: "小雨", school: "", system: "", grade: "", birth: "", contact: "", channel: "", owner: "", ownerTeacher: "", serviceTeacher: "", remind: "", status: "在读", note: "", created: 0 }] }, syncedAt: now },
+    ]);
+    if (url.includes("wb_students") || url.includes("wb_config") || url.includes("wb_marks") || url.includes("wb_todos") || url.includes("wb_grades") || url.includes("wb_monthly") || url.includes("wb_milestones") || url.includes("classroom_lesson_people")) return ok([]);
+    if (url.includes("/object/sign/classroom/")) return ok({ fullSignedURL: `https://storage/audio?sign=${calls.length}` });
+    if (method === "GET" && url.includes("classroom_lessons")) {
+      if (url.includes("_id=eq.recA")) return ok([{ _id: "recA", teacherOpenId: "ou_niu", teacherName: "牛", student: "小雨", course: "数学", kind: "lesson", startAt: now, endAt: now + 3_600_000, stage: "done", attempts: 0, mergedFileId: "recA/merged.mp3", transcript: "老师：好", summary, reportToken: null }]);
+      if (url.includes("_id=in.")) return ok([{ _id: "recL1001", kind: "lesson", stage: "done", attempts: 0, report: { topic: "函数", mastery: [{ name: "一次函数", status: "基本掌握", evidence: "ok" }] }, summary: "好", reportToken: null }]);
+      return ok([]);
+    }
+    throw new Error(`没有预料到的请求 ${method} ${url}`);
+  };
+  const call = (path: string, headers: Record<string, string> = {}) =>
+    main({ httpMethod: "GET", path: `/classroom-api${path}`, queryStringParameters: {}, headers: { authorization: "Bearer tok", ...headers } }) as Promise<any>;
+
+  // /admin/lessons/:id 未变化只回新的 audioUrl，不重传转写
+  const d1 = await call("/admin/lessons/recA");
+  assert.ok(d1.headers.etag && JSON.parse(d1.body).transcript === "老师：好");
+  const d2 = await call("/admin/lessons/recA", { "x-etag": d1.headers.etag });
+  assert.equal(d2.headers["x-unchanged"], "1");
+  assert.equal(JSON.parse(d2.body).unchanged, true);
+  assert.ok(JSON.parse(d2.body).audioUrl.includes("sign=") && !("transcript" in JSON.parse(d2.body)));
+  summary = "改过的总结";
+  const d3 = await call("/admin/lessons/recA", { "x-etag": d1.headers.etag });
+  assert.notEqual(d3.headers["x-unchanged"], "1");
+  assert.equal(JSON.parse(d3.body).summary, "改过的总结");
+
+  // /wb/boot 未变化忽略 now 差异，直接回 unchanged + 新 now
+  const b1 = await call("/wb/boot");
+  assert.ok(b1.headers.etag);
+  const b2 = await call("/wb/boot", { "x-etag": b1.headers.etag });
+  assert.equal(b2.headers["x-unchanged"], "1");
+  assert.equal(JSON.parse(b2.body).unchanged, true);
+  assert.equal(typeof JSON.parse(b2.body).now, "number");
+
+  // /wb/students/:id 不再多查一次全校 classroom_lessons（lessonStates）
+  calls.length = 0;
+  const p1 = await call("/wb/students/recStu01");
+  const lessonQueries = calls.map((c) => c.url).filter((u) => u.includes("/classroom_lessons?"));
+  assert.equal(lessonQueries.length, 2, "只查本学生的 own + merged，不再全表扫 lessonStates");
+  assert.ok(lessonQueries.every((u) => !u.includes("limit=20000")));
+  assert.equal(JSON.parse(p1.body).lessons.rows[0][10], "g");
+  const p2 = await call("/wb/students/recStu01", { "x-etag": p1.headers.etag });
+  assert.equal(p2.headers["x-unchanged"], "1");
+  assert.equal(JSON.parse(p2.body).unchanged, true);
+});
+
 test("第一次碰到课表课：课表上有我才建档（两位 / 一位 / 空 / 旧字符串）；同时建档输给另一位老师 = 不收这份录音", async () => {
   let row: Record<string, unknown> | undefined, teachers: unknown, lost = false;
   handler = (url, method, body) => {
@@ -210,7 +295,7 @@ test("工作台：合上的课第二位老师也看得到课和学生；教务�
   let role = "teacher", rows: unknown[] = [];
   handler = (url, method) => {
     if (url.includes("classroom_admin_sessions")) return ok([{ openId: "ou_niu", name: "牛老师", scheduleName: "牛", expiresAt: now + 60_000 }]);
-    if (url.includes("wb_roles")) return ok(role === "staff" && url.includes("select=openId") ? [{ openId: "ou_niu" }] : []);
+    if (url.includes("wb_roles")) return ok(role === "staff" && url.includes("openId=") ? [{ openId: "ou_niu" }] : []);
     if (url.includes("wb_cache")) return ok([{ key: `m:${monthOf(at)}`, data: { rows }, syncedAt: now }]);
     if (url.includes("/rdb/rest/")) return ok([]);
     throw new Error(`没有预料到的请求 ${method} ${url}`);

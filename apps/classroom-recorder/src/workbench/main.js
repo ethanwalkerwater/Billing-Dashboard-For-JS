@@ -52,7 +52,14 @@ const IC = {
   out:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   users:'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
 };
-const ic = (n, s) => `<svg class="i" viewBox="0 0 24 24"${s ? ` style="width:${s}px;height:${s}px"` : ''}>${IC[n]}</svg>`;
+const ic = (n, s) => `<svg class="i" viewBox="0 0 24 24"${s ? ` style="width:${s}px;height:${s}px"` : ''}><use href="#ic-${n}"/></svg>`;
+if (typeof document !== 'undefined') {
+  const sprite = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  sprite.setAttribute('aria-hidden', 'true');
+  sprite.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
+  sprite.innerHTML = Object.entries(IC).map(([k, d]) => `<symbol id="ic-${k}" viewBox="0 0 24 24">${d}</symbol>`).join('');
+  document.body.prepend(sprite);
+}
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const badge = (t, v) => `<span class="badge ${v ?? ''}">${esc(t)}</span>`;
 // 状态徽章：颜色之外都带一个图形，色弱也能分清
@@ -60,6 +67,7 @@ const SBI = {good:'ccheck', warn:'calert', bad:'tri', sec:'cdash', none:'cdash',
 const sb = (t, c) => `<span class="sbadge ${c || 'sec'}">${ic(SBI[c] || 'cdash', 12)}${esc(t)}</span>`;
 const DOT = {g:'掌握', a:'部分掌握', r:'没掌握', x:'没录课', c:'取消'};
 
+const zhSort = new Intl.Collator('zh-CN').compare;
 // ---------- 时间（上海） ----------
 const HOUR = 3600e3, DAYMS = 24 * HOUR;
 const shIso = ms => new Date(ms + 8 * HOUR).toISOString();
@@ -73,8 +81,23 @@ const addMonth = (k, n) => { const x = new Date(+k.slice(0, 4), +k.slice(5) - 1 
 
 // ---------- 数据（/wb/boot） ----------
 let ME = {name:'', role:'out', scheduleName:'', viewing:null};
-let NOWMS = Date.now(), TODAY = '', NOWT = '', NOW = '', MONTHS = [], SYNCED = 0;
+let NOWMS = Date.now(), TODAY = '', TODAY_MS = 0, TODAY_P2 = '', TODAY_P7 = '', TODAY_M30 = '', TODAY_M60 = '', NEXT_MONTH_05 = '', NOWT = '', NOW = '', MONTHS = [], SYNCED = 0;
 let FIELDS = [], S = {}, ORDER = [], LES = [], BY = {}, LMAP = new Map(), VALS = {}, TODOS = [], GRADES = [], STAFF = [], TEACHERS = [];
+const EMPTY = [];
+let BY_COURSE = new Map(), GRADES_BY_STU = new Map(), TODOS_BY_STU = new Map();
+const GOALS_CACHE = new Map(), SYS_CACHE = new Map(), HAY_CACHE = new Map(), LEFT_CACHE = new Map();
+let urgentCache = null;
+const dirtyData = () => { GOALS_CACHE.clear(); SYS_CACHE.clear(); HAY_CACHE.clear(); LEFT_CACHE.clear(); urgentCache = null; };
+function indexGrades() {
+  GRADES_BY_STU = new Map();
+  for (const g of GRADES) { let a = GRADES_BY_STU.get(g.sid); if (!a) GRADES_BY_STU.set(g.sid, a = []); a.push(g); }
+  dirtyData();
+}
+function indexTodos() {
+  TODOS_BY_STU = new Map();
+  for (const t of TODOS) { let a = TODOS_BY_STU.get(t.s); if (!a) TODOS_BY_STU.set(t.s, a = []); a.push(t); }
+  dirtyData();
+}
 const LOADED = new Set();
 const REP = {}, DETAIL = {};
 const FRESH = new Set(), OLD = {}; // DETAIL 里这次从云端拿到的学生；还在用本机旧数据的学生 → 只有旧数据里才有的课
@@ -85,28 +108,45 @@ const STAGE = Object.fromEntries(STAGES.map(k => [k, '']));
 const SCALE = ['U','E','D','C','B','A','A*'];
 
 // 课的行见 src/server/workbench.ts encodeLessons：字符串都是字典下标，时间是分钟。t = 显示用的「张、李」，ts = 拆开的老师（合上的课在每位老师下都算）
+const pad2 = n => (n < 10 ? '0' + n : '' + n);
 const toLes = (r, D) => {
-  const at = r[1] * 60e3, end = at + r[2] * 60e3, type = D[r[7]] || '';
-  return {id:r[0], at, end, d:shIso(at).slice(0, 10), s:shIso(at).slice(11, 16), e:shIso(end).slice(11, 16), stu:r[3].map(i => D[i]), c:D[r[4]] || '课程', t:D[r[5]] || '', ts:splitTeachers(D[r[5]] || ''), p:D[r[6]] || '', type,
-    cancel:D[r[8]] || '', trial:!!r[9], q:r[10] || '', meet:!r[3].length || /会议/.test(type) || /会议|咨询|到访|对接会/.test(D[r[4]] || ''), exam:!D[r[5]] || /考试|模考|模测/.test(D[r[4]] || '')};
+  const at = r[1] * 60e3, dur = r[2], end = at + dur * 60e3, type = D[r[7]] || '';
+  const aIso = shIso(at), d = aIso.slice(0, 10), s = aIso.slice(11, 16);
+  const endMin = ((+aIso.slice(11, 13)) * 60 + (+aIso.slice(14, 16)) + dur) % 1440;
+  const e = `${pad2((endMin / 60) | 0)}:${pad2(endMin % 60)}`;
+  const course = D[r[4]] || '课程', teacher = D[r[5]] || '';
+  return {id:r[0], at, end, d, s, e, stu:r[3].map(i => D[i]), c:course, t:teacher, ts:splitTeachers(teacher), p:D[r[6]] || '', type,
+    cancel:D[r[8]] || '', trial:!!r[9], q:r[10] || '', meet:!r[3].length || /会议/.test(type) || /会议|咨询|到访|对接会/.test(D[r[4]] || ''), exam:!teacher || /考试|模考|模测/.test(D[r[4]] || '')};
 };
 function addLessons(enc, students) {
   for (const r of enc.rows) { const x = toLes(r, enc.dict); LMAP.set(x.id, x); }
   LES = [...LMAP.values()].sort((a, b) => a.at - b.at);
   BY = {};
-  for (const x of LES) for (const id of x.stu) (BY[id] ||= []).push(x);
+  BY_COURSE = new Map();
+  for (const x of LES) for (const id of x.stu) {
+    (BY[id] ||= []).push(x);
+    let m = BY_COURSE.get(id); if (!m) BY_COURSE.set(id, m = new Map());
+    let a = m.get(x.c); if (!a) m.set(x.c, a = []);
+    a.push(x);
+  }
   for (const [id, s] of Object.entries(students || {})) if (!S[id]) S[id] = s;
   for (const k of Object.keys(LINEC)) delete LINEC[k];
+  dirtyData();
 }
 function load(B) {
-  ME = B.me; NOWMS = B.now; TODAY = shIso(NOWMS).slice(0, 10); NOWT = shIso(NOWMS).slice(11, 16); NOW = TODAY.slice(0, 7);
+  ME = B.me; NOWMS = B.now;
+  const nowIso = shIso(NOWMS);
+  TODAY = nowIso.slice(0, 10); NOWT = nowIso.slice(11, 16); NOW = TODAY.slice(0, 7);
+  TODAY_MS = dt(TODAY).getTime(); TODAY_P2 = addDays(TODAY, 2); TODAY_P7 = addDays(TODAY, 7); TODAY_M30 = addDays(TODAY, -30); TODAY_M60 = addDays(TODAY, -60); NEXT_MONTH_05 = `${addMonth(NOW, 1)}-05`;
   MONTHS = B.months.filter(m => m <= NOW); SYNCED = B.syncedAt;
   FIELDS = B.fields; S = B.students; VALS = B.vals; STAFF = B.staff; TEACHERS = B.teachers;
   LMAP = new Map(); LES = []; BY = {}; addLessons(B.lessons);
   LOADED.clear(); B.months.forEach(m => LOADED.add(m));
-  ORDER = [...new Set(B.list)].filter(id => S[id]).sort((a, b) => nm(a).localeCompare(nm(b), 'zh-CN'));
+  ORDER = [...new Set(B.list)].filter(id => S[id]).sort((a, b) => zhSort(nm(a), nm(b)));
   TODOS = B.todos.map(todoOf);
   GRADES = B.grades.map(g => ({id:g._id, sid:g.student, d:g.date, exam:g.exam, sub:g.subject, score:g.score, by:g.by, file:g.file}));
+  indexGrades();
+  indexTodos();
 }
 const todoOf = t => ({id:t._id, s:t.student, t:t.text, type:'人工', owner:t.owner, dueD:t.due, due:md(t.due), b:bucket(t.due), done:t.done, result:t.result, at:shIso(t.createdAt).slice(0, 10), ms:t.createdAt});
 
@@ -121,22 +161,29 @@ async function api(path, init) {
   writes++; WRITING.add(work);
   try { const body = await work; keepSoon(); return body; } finally { WRITING.delete(work); }
 }
-/** 读一份最新的；读的时候页面又改了东西就重读，免得把刚改的盖回去 */
-async function askFresh(path) {
-  for (let i = 0; ; i++) {
+/** 读一份最新的。读的时候页面又改了东西，那份就不能用：等存完、停手 2 秒再读，一直改就一直等，不拿旧的盖回去 */
+async function askFreshRaw(path, etag = '') {
+  const mine = token;
+  for (;;) {
     await Promise.allSettled([...WRITING]);
-    const before = writes, body = await ask(path);
-    if (writes === before || i === 2) return body;
+    const before = writes, res = await askRaw(path, etag ? { headers: { 'x-etag': etag } } : {});
+    if (writes === before) return res;
+    etag = ''; // 页面刚改过，下一轮直接拿完整新版
+    for (let n = -1; n !== writes || WRITING.size;) { n = writes; await new Promise(r => setTimeout(r, 2000)); }
+    if (token !== mine) throw new Error('已退出登录');
   }
 }
-async function ask(path, init = {}) {
+async function askRaw(path, init = {}) {
   const viewAs = store.get(VIEW_KEY);
   const headers = {authorization:`Bearer ${token}`, ...(init.body && typeof init.body === 'string' ? {'content-type':'application/json'} : {}), ...(viewAs ? {'x-view-as-teacher':encodeURIComponent(viewAs)} : {}), ...init.headers};
   const res = await fetch(API + path, {...init, headers});
   const body = await res.json().catch(() => ({}));
-  if (res.status === 401) { logout(body.error === 'RELOGIN' ? '请重新用飞书登录一次' : ''); throw new Error(body.message || '登录已失效'); }
-  if (!res.ok) throw new Error(body.message || `请求失败（${res.status}）`);
-  return body;
+  if (res.status === 401) { if (token) logout(body.error === 'RELOGIN' ? '请重新用飞书登录一次' : ''); throw new Error(body.message || '登录已失效'); }
+  if (!res.ok) throw Object.assign(new Error(body.message || `请求失败（${res.status}）`), {status:res.status});
+  return { body, etag: res.headers.get('etag') || '', unchanged: res.headers.get('x-unchanged') === '1' };
+}
+async function ask(path, init = {}) {
+  return (await askRaw(path, init)).body;
 }
 const send = (path, method, body) => api(path, {method, body:JSON.stringify(body)});
 const fail = e => toast(e.message || '没保存成功，请重试');
@@ -153,7 +200,7 @@ const past = x => x.at < NOWMS;
 const meetT = x => x.meet;
 
 // ---------- 学生的课（从课表推出来） ----------
-const lesOf = (id, c) => (BY[id] || []).filter(x => x.c === c);
+const lesOf = (id, c) => BY_COURSE.get(id)?.get(c) || EMPTY;
 const LINEC = {};
 function linesOf(id) {
   if (LINEC[id]) return LINEC[id];
@@ -185,13 +232,18 @@ const unmarkedOf = (id, k = NOW) => S[id]?.stage === '结课' ? 0 : linesOf(id).
 
 // ---------- 目标与成绩 ----------
 function goalsOf(id) {
+  let cached = GOALS_CACHE.get(id);
+  if (cached) return cached;
   const g = S[id]?.goals || {aim:'', rows:[]};
-  return {aim:g.aim, rows:(g.rows || []).map(r => {
-    const hs = GRADES.filter(x => x.sid === id && x.sub === r.sub).sort((a, b) => a.d.localeCompare(b.d));
+  const stuGrades = GRADES_BY_STU.get(id) || EMPTY;
+  cached = {aim:g.aim, rows:(g.rows || []).map(r => {
+    const hs = stuGrades.filter(x => x.sub === r.sub).sort((a, b) => a.d.localeCompare(b.d));
     const last = hs.at(-1), when = examDate(r.date);
     return {...r, cur:last?.score || '', curSrc:last ? `${last.exam} ${md(last.d)}` : '', hist:hs.map(h => [h.exam, h.score, md(h.d)]), lastD:last?.d,
-      days:when ? Math.round((dt(when) - dt(TODAY)) / DAYMS) : null, step:/雅思|IELTS/i.test(r.sub) ? 0.5 : 1};
+      days:when ? Math.round((dt(when).getTime() - TODAY_MS) / DAYMS) : null, step:/雅思|IELTS/i.test(r.sub) ? 0.5 : 1};
   })};
+  GOALS_CACHE.set(id, cached);
+  return cached;
 }
 /** 考试日期写法不固定：2026-11-18、2026/11/18、11/18 都认；「2027 年 5 月」这类不算天数 */
 function examDate(s) {
@@ -200,7 +252,7 @@ function examDate(s) {
   m = String(s || '').match(/^(\d{1,2})\/(\d{1,2})$/);
   if (!m) return '';
   let d = `${TODAY.slice(0, 4)}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
-  if (d < addDays(TODAY, -30)) d = `${+TODAY.slice(0, 4) + 1}${d.slice(4)}`;
+  if (d < TODAY_M30) d = `${+TODAY.slice(0, 4) + 1}${d.slice(4)}`;
   return d;
 }
 function gapOf(r) {
@@ -215,29 +267,39 @@ const targetOf = (sid, sub) => goalsOf(sid).rows.find(r => r.sub === sub);
 
 // ---------- 系统提醒：条件满足就出现，处理完自动消失 ----------
 function sysTodos(id) {
+  let cached = SYS_CACHE.get(id);
+  if (cached) return cached;
   const s = S[id], out = [], mk = (t, why, due = TODAY, to, tab) => out.push({id:`sys-${t}-${id}`, s:id, t, type:'系统', owner:s.owner || '未分配', dueD:due, due:md(due), b:bucket(due), why, to, tab, at:TODAY, ms:NOWMS});
-  if (!s || s.stage === '结课') return out;
+  if (!s || s.stage === '结课') { SYS_CACHE.set(id, out); return out; }
   const n = unmarkedOf(id);
-  if (n) mk(`${+NOW.slice(5)} 月还有 ${n} 门课没标记`, '', `${addMonth(NOW, 1)}-05`, 'review', 'months');
+  if (n) mk(`${+NOW.slice(5)} 月还有 ${n} 门课没标记`, '', NEXT_MONTH_05, 'review', 'months');
   for (const l of linesOf(id)) {
     const done = lesOf(id, l.c).filter(past);
     if (done.length >= 2 && done.slice(-2).every(x => x.cancel) && done.at(-1).at >= NOWMS - 21 * DAYMS) mk(`${l.c} 连续取消 2 次`, `最近一次 ${md(done.at(-1).d)}`);
   }
   for (const r of goalsOf(id).rows) {
     if (r.days != null && r.days >= 0 && r.days <= 30) mk(`安排${r.exam || r.sub}考前的课`, `离考试还有 ${r.days} 天`);
-    if (r.lastD && r.lastD < addDays(TODAY, -60)) mk(`${r.sub}成绩 60 天没更新`, `上次是 ${md(r.lastD)} ${r.curSrc.split(' ')[0]}`);
+    if (r.lastD && r.lastD < TODAY_M60) mk(`${r.sub}成绩 60 天没更新`, `上次是 ${md(r.lastD)} ${r.curSrc.split(' ')[0]}`);
   }
   for (const h of handoversOf(id)) mk(`${h.c} 交接卡还没确认`, `${h.to} ${md(h.first.d)} 开始上，之前是 ${h.from}`, h.first.d < TODAY ? TODAY : h.first.d, undefined, 'overview'), out.at(-1).ho = h.c;
-  const trial = (BY[id] || []).find(x => x.trial && !past(x) && x.d <= addDays(TODAY, 2));
+  const trial = (BY[id] || EMPTY).find(x => x.trial && !past(x) && x.d <= TODAY_P2);
   const missing = PKEYS.filter(k => !s.persona?.[k]).length;
   if (trial && missing >= 2) mk(`学生画像缺 ${missing} 项`, `试听在 ${md(trial.d)}`);
+  SYS_CACHE.set(id, out);
   return out;
 }
 const flagsOf = id => sysTodos(id).filter(t => t.to !== 'review').slice(0, 2).map(t => [t.why.startsWith('离考试') ? t.why.replace('离考试还有', '考试还有') : t.t, t.t.includes('取消') ? 'bad' : 'warn']);
-const todosOf = id => [...(staff() ? sysTodos(id) : []), ...TODOS.filter(t => t.s === id)];
+const todosOf = id => [...(staff() ? sysTodos(id) : EMPTY), ...(TODOS_BY_STU.get(id) || EMPTY)];
+function urgentCount() {
+  if (!staff()) return 0;
+  if (urgentCache !== null) return urgentCache;
+  let n = 0;
+  for (const id of ORDER) for (const t of todosOf(id)) if (!t.done && (t.b === '逾期' || t.b === '今天')) n++;
+  return (urgentCache = n);
+}
 const openTodos = id => todosOf(id).filter(t => !t.done).length;
 const newest = (a, b) => (b.ms || 0) - (a.ms || 0);
-function bucket(due) { return due < TODAY ? '逾期' : due === TODAY ? '今天' : due <= addDays(TODAY, 7) ? '本周' : '以后'; }
+function bucket(due) { return due < TODAY ? '逾期' : due === TODAY ? '今天' : due <= TODAY_P7 ? '本周' : '以后'; }
 
 // 每节课的掌握情况也用带图形的小徽章，和状态徽章是同一套
 const DOTI = {g:'ccheck', a:'calert', r:'tri', x:'cdash', c:'ban'}, DOTV = {g:'good', a:'warn', r:'bad', x:'none', c:'cx'};
@@ -257,10 +319,10 @@ function go(p) {
 }
 /** 数据到了自动重画：正在填的内容不动，等填完；搜索框的光标、表格横向滚动的位置留着 */
 let redrawLater = 0;
+const typing = root => [...root.querySelectorAll('input,textarea,select')].some(x => x.id !== 'q' && (x === document.activeElement || (/^(text|textarea|date|search)$/.test(x.type) && !x.dataset.fv && x.value !== x.defaultValue)));
 function redraw() {
   const main = $('#main'), on = document.activeElement;
-  const typing = [...main.querySelectorAll('input,textarea,select')].some(x => x.id !== 'q' && (x === on || (/^(text|textarea|date|search)$/.test(x.type) && !x.dataset.fv && x.value !== x.defaultValue)));
-  if (typing) {
+  if (typing(main)) {
     if (!redrawLater) main.addEventListener('focusout', () => { redrawLater = setTimeout(() => { redrawLater = 0; redraw(); }, 400); }, {once:true}); // 等一下，别把正要点的按钮换掉
     return void (redrawLater ||= -1);
   }
@@ -278,7 +340,7 @@ function render() {
   document.body.classList.toggle('out', out);
   document.querySelectorAll('.nav').forEach(b => b.classList.toggle('on', b.dataset.go === st.page || (st.page === 'profile' && b.dataset.go === 'students')));
   $('#navStudents').lastChild.textContent = staff() ? '学员' : '我的学员';
-  const urgent = staff() ? ORDER.flatMap(todosOf).filter(t => !t.done && (t.b === '逾期' || t.b === '今天')).length : 0;
+  const urgent = urgentCount();
   $('#fuCount').textContent = urgent || '';
   const n = ME.viewing ? ME.scheduleName : ME.name, r = ME.viewing ? '以老师身份查看' : ROLE_NAME[ME.role] || '';
   $('#acct').innerHTML = `<span class="avatar sq">${esc((n || '?')[0])}</span><span class="grow"><b>${esc(n)}</b><span>${esc(r)}</span></span>${ic('updown',16)}`;
@@ -291,7 +353,9 @@ function render() {
   $('#bar').innerHTML = out ? '' : `<button class="btn ghost icon" data-collapse aria-label="${coll ? '展开侧栏' : '收起侧栏'}" aria-expanded="${!coll}">${ic('panel',16)}</button><span class="vsep"></span><nav class="bc" aria-label="位置">${crumbs.map((c, i) => i === crumbs.length - 1 ? `<b>${c}</b>` : `${c}${ic('chev',14)}`).join('')}</nav>${ME.viewing ? `<span class="grow"></span><span class="viewing">${ic('eye',14)}正在以 ${esc(ME.scheduleName)} 的身份查看</span>` : ''}`;
   if (out) return void ($('#main').innerHTML = login());
   if (st.loading) return void ($('#main').innerHTML = `<div class="loading">${st.error ? esc(st.error) : '正在加载…'}</div>`);
+  cancelRowPaint();
   $('#main').innerHTML = ({schedule, students, profile, followups, rec})[st.page]();
+  if (st.page === 'students' && pendingRows) scheduleRowPaint(pendingRows);
 }
 function login() {
   return `<div class="card login"><span class="logo">菁</span><h2 style="margin:16px 0 24px;font-size:20px">菁仕工作台</h2>
@@ -321,9 +385,11 @@ function evCard(x, mode) {
 function calendar(xs, mode, cap) {
   const k = st.cm, first = k + '-01', last = iso(new Date(+k.slice(0, 4), +k.slice(5), 0));
   const end = addDays(last, (7 - dt(last).getDay()) % 7);
+  const byDay = new Map();
+  for (const x of xs) if (x.d.startsWith(k)) { let a = byDay.get(x.d); if (!a) byDay.set(x.d, a = []); a.push(x); }
   let html = '';
   for (let d = addDays(first, -((dt(first).getDay() + 6) % 7)); d <= end; d = addDays(d, 1)) {
-    const out = !d.startsWith(k), evs = out ? [] : xs.filter(x => x.d === d).sort((a, b) => a.s.localeCompare(b.s));
+    const out = !d.startsWith(k), evs = out ? EMPTY : (byDay.get(d) || EMPTY);
     const show = cap && evs.length > cap ? evs.slice(0, cap - 1) : evs;
     html += `<div class="day ${out ? 'out' : ''} ${d === TODAY ? 'today' : ''} ${evs.length ? '' : 'empty'}"><span class="num"><span class="dn">${+d.slice(8)}</span><span class="wd">${md(d)} ${wd(d)}</span></span>${show.map(x => evCard(x, mode)).join('')}${show.length < evs.length ? `<button class="more" data-day="${d}">还有 ${evs.length - show.length} 节</button>` : ''}</div>`;
   }
@@ -358,17 +424,19 @@ async function openLesson(id, back) {
   if (!x) return;
   const sid = x.stu[0];
   const wait = sid && !x.meet && !x.exam && !FRESH.has(sid);
-  if (wait && !DETAIL[sid]) await useOld(sid);
+  let etag = '';
+  if (wait && !DETAIL[sid]) etag = await useOld(sid);
   if (wait && DETAIL[sid]) { // 先看上次的，新的到了、还开着这节课就换上
-    loadStudent(sid).then(() => sheetLesson === id && $('#sheet').classList.contains('on') && openLesson(id, back)).catch(fail);
+    loadStudent(sid, etag).then(() => sheetLesson === id && $('#sheet').classList.contains('on') && openLesson(id, back)).catch(fail);
   } else if (wait) {
     showSheet(`<div class="sheet-h"><div class="grow"><h3>${esc(x.stu.map(nm).join('、'))} · ${esc(x.c)}</h3><p class="card-d">正在加载…</p></div><button class="btn ghost sm" data-close aria-label="关闭">${ic('x')}</button></div>`);
+    sheetLesson = id;
     try { await loadStudent(sid); } catch (e) { return fail(e); }
-    if (!$('#sheet').classList.contains('on') || !FRESH.has(sid)) return;
-    return openLesson(id, back);
+    return sheetLesson === id && $('#sheet').classList.contains('on') ? openLesson(id, back) : undefined;
   }
   const s = stOf(x), inProfile = st.page === 'profile';
-  const seq = x.meet || x.exam ? [] : LES.filter(y => y.c === x.c && y.stu.join() === x.stu.join());
+  const stuKey = x.stu.join();
+  const seq = x.meet || x.exam ? [] : (sid ? lesOf(sid, x.c) : LES).filter(y => y.c === x.c && y.stu.join() === stuKey);
   const k = seq.indexOf(x), prev = seq[k - 1], next = seq[k + 1];
   const last = seq.slice(0, k).reverse().find(y => REP[y.id]);
   const names = x.stu.map(i => inProfile || !S[i] ? esc(nm(i)) : `<a href="#" class="ul" data-sid="${esc(i)}">${esc(nm(i))}</a>`).join('、');
@@ -446,14 +514,103 @@ function rowsOf(id) {
   return linesOf(id).filter(l => lesOf(id, l.c).some(x => ownX(x) && (x.d.startsWith(st.lm) || (st.lm === NOW && !past(x))))).map(l => ({l, key:ck(id, l.c)})).filter(({l, key}) =>
     !st.mf || !mf || (st.mf === '未标' ? unmarked(id, l.c, st.lm) : valOf(key)[mf.id] === st.mf));
 }
+function hayOf(id) {
+  let h = HAY_CACHE.get(id);
+  if (h !== undefined) return h;
+  const s = S[id];
+  h = [s.name, s.school, ...linesOf(id).flatMap(l => [l.c, l.t])].join(' ').toLowerCase();
+  HAY_CACHE.set(id, h);
+  return h;
+}
 function listIds() {
   const q = st.q.trim().toLowerCase();
   return ORDER.filter(id => {
-    const s = S[id], hay = [s.name, s.school, ...linesOf(id).flatMap(l => [l.c, l.t])].join(' ').toLowerCase();
-    return (st.stage === '全部' || s.stage === st.stage) && (!st.mf || rowsOf(id).length) && (!q || hay.includes(q));
+    const s = S[id];
+    return (st.stage === '全部' || s.stage === st.stage) && (!st.mf || rowsOf(id).length) && (!q || hayOf(id).includes(q));
   });
 }
 const visibleKeys = () => listIds().flatMap(id => rowsOf(id).map(r => r.key));
+const FIRST_ROWS = 40;
+let rowPaint = 0, rowPaintSeq = 0, pendingRows = null;
+function cancelRowPaint() {
+  if (rowPaint) { cancelAnimationFrame(rowPaint); rowPaint = 0; }
+  rowPaintSeq++;
+  pendingRows = null;
+}
+function scheduleRowPaint(buildRest) {
+  const seq = ++rowPaintSeq;
+  pendingRows = null;
+  rowPaint = requestAnimationFrame(() => {
+    rowPaint = 0;
+    if (seq !== rowPaintSeq) return;
+    const tbodyEl = $('#main table.stu tbody');
+    if (tbodyEl) tbodyEl.insertAdjacentHTML('beforeend', buildRest());
+  });
+}
+function studentsData() {
+  const k = st.lm, q = st.q.trim().toLowerCase(), mf = markField();
+  const rowsMap = new Map(), on = [], off = [], keys = [];
+  for (const id of ORDER) {
+    const s = S[id];
+    if (st.stage !== '全部' && s.stage !== st.stage) continue;
+    if (q && !hayOf(id).includes(q)) continue;
+    const rs = rowsOf(id);
+    if (st.mf && !rs.length) continue;
+    rowsMap.set(id, rs);
+    if (rs.length) { on.push(id); for (const r of rs) keys.push(r.key); }
+    else off.push(id);
+  }
+  const ids = [...on, ...off];
+  const F = staff() ? FIELDS : [], ncol = 4 + F.length;
+  const allOn = keys.length && keys.every(x => st.sel.has(x));
+  let left = 0;
+  if (staff() && mf) {
+    left = LEFT_CACHE.get(k);
+    if (left === undefined) { left = ORDER.reduce((a, id) => a + unmarkedOf(id, k), 0); LEFT_CACHE.set(k, left); }
+  }
+  const renderSlice = (start, end) => {
+    let out = '';
+    for (let i = start; i < end; i++) {
+      const id = ids[i], s = S[id], rows = rowsMap.get(id), n = Math.max(rows.length, 1), rs = n > 1 ? ` rowspan="${n}"` : '';
+      const stage = staff() ? `<select class="stage-in" data-stageof="${esc(id)}" aria-label="${esc(s.name)}的阶段">${STAGES.map(stName => `<option ${stName === s.stage ? 'selected' : ''}>${stName}</option>`).join('')}</select>` : esc(s.stage);
+      const head = `<td class="who-col"${rs}><a class="who link" data-sid="${esc(id)}"><span class="avatar">${esc(s.name[0] || '?')}</span><div><b>${esc(s.name)}</b><span class="muted sm">${esc([s.school, s.grade].filter(Boolean).join(' · ') || '—')}</span></div></a></td>${st.stage === '全部' ? `<td class="sub2"${rs}>${stage}</td>` : ''}`;
+      if (i === on.length) out += `<tr class="off-h"><td colspan="${ncol + 3}">${+st.lm.slice(5)} 月没有${staff() ? '' : '你的'}课<span class="n">${off.length}</span></td></tr>`;
+      if (!rows.length) {
+        out += `<tr class="grp idle"><td class="staff-only"></td>${head}<td colspan="${ncol - 1}" class="muted">${idleText(id)}</td><td class="staff-only"></td></tr>`;
+        continue;
+      }
+      for (let j = 0; j < rows.length; j++) {
+        const {l, key} = rows[j], d = stat(id, l.c, k) || {n:0, cx:0};
+        out += `<tr class="${j ? 'cont' : 'grp'} ${st.sel.has(key) ? 'sel' : ''}">
+          <td class="staff-only"><button class="check ${st.sel.has(key) ? 'on' : ''}" data-pick="${esc(key)}" aria-label="选择${esc(s.name)}${esc(l.c)}"></button></td>
+          ${j ? '' : head}
+          <td class="nowrap"><span class="strong">${esc(l.c)}</span>${staff() ? ` <span class="sub2">· ${esc(l.t)}</span>` : ''}</td>
+          <td>${goalBadgeFor(id, l.c)}</td>
+          <td class="tnum">${d.n} 节${d.cx ? ` <span class="muted">· 取消 ${d.cx}</span>` : ''}</td>
+          ${F.map(f => `<td ${f.type === 'text' ? 'class="note-col"' : ''}>${cell(f, key)}</td>`).join('')}<td class="staff-only"></td>
+        </tr>`;
+      }
+    }
+    return out;
+  };
+  const firstEnd = Math.min(ids.length, FIRST_ROWS);
+  const tbody = ids.length ? renderSlice(0, firstEnd) : `<tr><td colspan="${ncol + 4}" class="empty-row">${ORDER.length ? '没有符合条件的学员' : '最近 90 天没有给学生上过课'}</td></tr>`;
+  const rest = ids.length > firstEnd ? () => renderSlice(firstEnd, ids.length) : null;
+  const foot = `<span>${staff() && st.sel.size ? `已选 ${st.sel.size} 门课，` : ''}共 ${ids.length} 人 ${keys.length} 门课</span><span class="grow"></span>${staff() && mf ? `<span>${+k.slice(5)} 月还有 ${left} 门课没${esc(mf.name)}</span>${st.mf === '未标' ? '' : '<button class="btn ghost xs" data-mfset="未标">只看未标</button>'}` : ''}`;
+  return { k, mf, F, allOn, tbody, rest, foot };
+}
+function updateStudentsTable() {
+  const tbodyEl = $('#main table.stu tbody');
+  if (!tbodyEl) return render();
+  cancelRowPaint();
+  const { allOn, tbody, rest, foot } = studentsData();
+  tbodyEl.innerHTML = tbody;
+  if (rest) scheduleRowPaint(rest);
+  const footEl = $('#main .table-foot');
+  if (footEl) footEl.innerHTML = foot;
+  const pickAll = $('#main [data-pickall]');
+  if (pickAll) pickAll.classList.toggle('on', Boolean(allOn));
+}
 function bulkBar() {
   const n = st.sel.size, mf = markField(), tf = textField();
   if (!n || !staff()) return '';
@@ -477,13 +634,12 @@ function idleText(id) {
 function goalBadgeFor(id, c) { const g = targetOf(id, c), x = g && gapOf(g); return x ? sb(x.t, x.c) : '<span class="muted">—</span>'; }
 
 function students() {
-  const k = st.lm, pk = MONTHS[MONTHS.indexOf(k) - 1], mf = markField();
-  const all = ORDER, ids = listIds(), keys = visibleKeys();
+  const { k, mf, F, allOn, tbody, rest, foot } = studentsData();
+  pendingRows = rest;
+  const pk = MONTHS[MONTHS.indexOf(k) - 1];
   const stages = ['全部', ...STAGES];
-  const allOn = keys.length && keys.every(x => st.sel.has(x));
-  const left = all.reduce((a, id) => a + unmarkedOf(id, k), 0);
-  const F = staff() ? FIELDS : [], ncol = 4 + F.length; // 标记和备注是教务自己用的，老师看不到
-  const on = ids.filter(id => rowsOf(id).length), off = ids.filter(id => !rowsOf(id).length);
+  const counts = Object.create(null);
+  for (const id of ORDER) counts[S[id].stage] = (counts[S[id].stage] || 0) + 1;
   return `
   <div class="page-h"><h2>${staff() ? '学员' : '我的学员'}</h2><span class="grow"></span>
     ${pk ? '<button class="btn ghost sm staff-only" data-copyprev>沿用上月</button>' : ''}
@@ -491,7 +647,7 @@ function students() {
     <button class="btn sm staff-only" data-new>${ic('plus',14)}新建学员</button>
   </div>
   <div class="toolbar">
-    <div class="tabs">${stages.map(t => `<button class="tab ${st.stage === t ? 'on' : ''}" data-stage="${t}">${t}<span class="n">${t === '全部' ? all.length : all.filter(id => S[id].stage === t).length}</span></button>`).join('')}</div>
+    <div class="tabs">${stages.map(t => `<button class="tab ${st.stage === t ? 'on' : ''}" data-stage="${t}">${t}<span class="n">${t === '全部' ? ORDER.length : (counts[t] || 0)}</span></button>`).join('')}</div>
     ${mf && staff() ? `<select class="input" id="mf" style="width:auto;height:32px" aria-label="按${esc(mf.name)}筛选"><option value="">全部${esc(mf.name)}</option>${mf.options.map(([o]) => `<option ${st.mf === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}<option ${st.mf === '未标' ? 'selected' : ''}>未标</option></select>` : ''}
     <span class="grow"></span>
     <div class="search">${ic('search',14)}<input class="input" id="q" value="${esc(st.q)}" placeholder="搜索" aria-label="搜姓名、学校、课程、老师"></div>
@@ -499,24 +655,9 @@ function students() {
   <div class="table-wrap"><table class="stu">
     <thead><tr><th class="staff-only" style="width:40px"><button class="check ${allOn ? 'on' : ''}" data-pickall aria-label="全选"></button></th><th class="who-col">学员</th>${st.stage === '全部' ? '<th>阶段</th>' : ''}<th>课程</th><th>目标</th><th>本月</th>${F.map(f => `<th ${f.type === 'text' ? 'class="note-col"' : ''}>${esc(f.name)}</th>`).join('')}
       <th class="staff-only" style="width:44px;padding:0 6px"><button class="btn ghost xs" data-fields title="列设置" aria-label="列设置">${ic('cols',14)}</button></th></tr></thead>
-    <tbody>${[...on, ...off].map((id, i) => {
-      const s = S[id], rows = rowsOf(id), n = Math.max(rows.length, 1), rs = n > 1 ? ` rowspan="${n}"` : '';
-      const stage = staff() ? `<select class="stage-in" data-stageof="${esc(id)}" aria-label="${esc(s.name)}的阶段">${STAGES.map(k => `<option ${k === s.stage ? 'selected' : ''}>${k}</option>`).join('')}</select>` : esc(s.stage);
-      const head = `<td class="who-col"${rs}><a class="who link" data-sid="${esc(id)}"><span class="avatar">${esc(s.name[0] || '?')}</span><div><b>${esc(s.name)}</b><span class="muted sm">${esc([s.school, s.grade].filter(Boolean).join(' · ') || '—')}</span></div></a></td>${st.stage === '全部' ? `<td class="sub2"${rs}>${stage}</td>` : ''}`;
-      const sep = i === on.length ? `<tr class="off-h"><td colspan="${ncol + 3}">${+st.lm.slice(5)} 月没有${staff() ? '' : '你的'}课<span class="n">${off.length}</span></td></tr>` : '';
-      if (!rows.length) return sep + `<tr class="grp idle"><td class="staff-only"></td>${head}<td colspan="${ncol - 1}" class="muted">${idleText(id)}</td><td class="staff-only"></td></tr>`;
-      return rows.map(({l, key}, j) => {
-        const d = stat(id, l.c, k) || {n:0, cx:0};
-        return `<tr class="${j ? 'cont' : 'grp'} ${st.sel.has(key) ? 'sel' : ''}">
-          <td class="staff-only"><button class="check ${st.sel.has(key) ? 'on' : ''}" data-pick="${esc(key)}" aria-label="选择${esc(s.name)}${esc(l.c)}"></button></td>
-          ${j ? '' : head}
-          <td class="nowrap"><span class="strong">${esc(l.c)}</span>${staff() ? ` <span class="sub2">· ${esc(l.t)}</span>` : ''}</td>
-          <td>${goalBadgeFor(id, l.c)}</td>
-          <td class="tnum">${d.n} 节${d.cx ? ` <span class="muted">· 取消 ${d.cx}</span>` : ''}</td>
-          ${F.map(f => `<td ${f.type === 'text' ? 'class="note-col"' : ''}>${cell(f, key)}</td>`).join('')}<td class="staff-only"></td>
-        </tr>`; }).join(''); }).join('') || `<tr><td colspan="${ncol + 4}" class="empty-row">${ORDER.length ? '没有符合条件的学员' : '最近 90 天没有给学生上过课'}</td></tr>`}</tbody>
+    <tbody>${tbody}</tbody>
   </table>
-  <div class="table-foot"><span>${staff() && st.sel.size ? `已选 ${st.sel.size} 门课，` : ''}共 ${ids.length} 人 ${keys.length} 门课</span><span class="grow"></span>${staff() && mf ? `<span>${+k.slice(5)} 月还有 ${left} 门课没${esc(mf.name)}</span>${st.mf === '未标' ? '' : '<button class="btn ghost xs" data-mfset="未标">只看未标</button>'}` : ''}</div></div>
+  <div class="table-foot">${foot}</div></div>
   ${bulkBar()}`;
 }
 function exportCsv() {
@@ -532,9 +673,10 @@ const splitKey = key => { const i = key.indexOf('~'); return [key.slice(0, i), k
 /** 改标记：先改页面，再存；存失败提示并按服务器重新加载 */
 function setVals(k, items) {
   for (const {key, field, value} of items) { const v = ((VALS[k] ||= {})[key] ||= {}); if (value) v[field] = value; else delete v[field]; }
+  dirtyData();
   send('/wb/marks', 'PUT', {month:k, items:items.map(({key, field, value}) => { const [student, course] = splitKey(key); return {student, course, field, value}; })}).catch(e => { fail(e); reboot(); });
 }
-const saveFields = () => send('/wb/fields', 'PUT', {fields:FIELDS}).catch(e => { fail(e); reboot(); });
+const saveFields = () => { dirtyData(); return send('/wb/fields', 'PUT', {fields:FIELDS}).catch(e => { fail(e); reboot(); }); };
 /* ---------- 列设置 ---------- */
 function openFields() {
   const colorSel = id => `<select class="input" id="${id}" style="width:72px;height:32px" aria-label="颜色">${Object.entries(COLORS).map(([c, t]) => `<option value="${c}">${t}</option>`).join('')}</select>`;
@@ -556,15 +698,23 @@ function openFields() {
 /* ---------- 档案 ---------- */
 const studentPath = sid => `/wb/students/${encodeURIComponent(sid)}`;
 const ASKING = {};
-/** 从云端拿这个学生的档案；同一个学生同时只问一次 */
-function loadStudent(sid) {
+/** 从云端拿这个学生的档案；同一个学生同时只问一次；带 etag 时没变化不重传 */
+function loadStudent(sid, etag = '') {
   if (ASKING[sid]) return ASKING[sid];
   const key = `${view()} ${studentPath(sid)}`;
-  const work = askFresh(studentPath(sid)).then(d => {
+  const work = askFreshRaw(studentPath(sid), etag).then(res => {
     if (ASKING[sid] !== work) return; // 路上退出或换了视角
-    useStudent(sid, d);
+    if (res.unchanged && DETAIL[sid]) {
+      useStudent(sid, DETAIL[sid], false);
+      FRESH.add(sid);
+      return;
+    }
+    useStudent(sid, res.body);
     FRESH.add(sid);
-    snapshot.write(key, d);
+    snapshot.write(key, res.body, res.etag);
+  }).catch(e => {
+    if (ASKING[sid] === work && snapshot.refused(e)) { snapshot.drop(key); forgetStudent(sid); }
+    throw e;
   }).finally(() => { if (ASKING[sid] === work) delete ASKING[sid]; });
   return ASKING[sid] = work;
 }
@@ -580,17 +730,30 @@ function useStudent(sid, d, old) {
   addLessons(lessons, d.students);
   DETAIL[sid] = d;
 }
+/** 云端说没有这个学生、或者不再是你的学生：本机的旧档案也撤掉 */
+function forgetStudent(sid) {
+  for (const id of OLD[sid] || []) LMAP.delete(id);
+  delete OLD[sid];
+  for (const x of BY[sid] || []) delete REP[x.id];
+  addLessons({rows:[], dict:[]});
+  if (!DETAIL[sid]) return;
+  delete DETAIL[sid];
+  closeSheet();
+  if (st.page === 'profile' && st.sid === sid) go({page:'students'});
+}
 async function useOld(sid) {
-  const v = view(), d = await snapshot.read(`${v} ${studentPath(sid)}`);
-  if (d && !DETAIL[sid] && token && v === view()) useStudent(sid, d, true);
+  const v = view(), entry = await snapshot.readEntry(`${v} ${studentPath(sid)}`);
+  if (entry && !DETAIL[sid] && token && v === view()) useStudent(sid, entry.data, true);
+  return entry?.etag || '';
 }
 /** 打开档案：本机有就先画，云端的到了再画一次 */
 async function openStudent(sid) {
   const show = () => st.page === 'profile' && st.sid === sid && redraw();
-  const asking = loadStudent(sid);
+  let etag = '';
+  if (!DETAIL[sid]) try { etag = await useOld(sid); if (DETAIL[sid]) show(); } catch (e) { console.error(e); delete DETAIL[sid]; etag = ''; }
+  const asking = loadStudent(sid, DETAIL[sid] ? etag : '');
   asking.catch(() => { /* 下面会等它 */ });
-  if (!DETAIL[sid]) try { await useOld(sid); if (DETAIL[sid]) show(); } catch (e) { console.error(e); delete DETAIL[sid]; }
-  try { await (DETAIL[sid] ? snapshot.whileUpdating(asking) : asking); show(); } catch (e) { if (token) fail(e); }
+  try { await (DETAIL[sid] ? snapshot.whileUpdating(asking) : asking); if (booting) snapshot.stale(false); show(); } catch (e) { if (token) fail(e); if (DETAIL[sid]) snapshot.stale(true); }
 }
 function profile() {
   const s = S[st.sid];
@@ -699,14 +862,17 @@ function genMonthly(id, c, k, force) {
   GEN.add(key); ASKED.add(key);
   send('/wb/monthly', 'POST', {student:id, course:c, month:k, force:!!force}).then(r => {
     const row = {...r, course:c, month:k}; // 云端已有这份时，返回的行里没有课程和月份
-    const list = DETAIL[id].monthly, i = list.findIndex(m => m.course === c && m.month === k);
+    const list = DETAIL[id]?.monthly;
+    if (!list) return; // 路上退出或换了视角
+    const i = list.findIndex(m => m.course === c && m.month === k);
     if (i >= 0) list[i] = row; else list.push(row);
+    keepSoon();
     if (force) toast('已按最新的课堂报告重新生成');
-  }).catch(e => { DETAIL[id].monthly.push({course:c, month:k, error:e.message}); }).finally(() => { GEN.delete(key); if (st.page === 'profile' && st.sid === id && st.tab === 'months') render(); });
+  }).catch(e => { DETAIL[id]?.monthly.push({course:c, month:k, error:e.message}); }).finally(() => { GEN.delete(key); if (st.page === 'profile' && st.sid === id && st.tab === 'months') render(); });
 }
 function months() {
   const id = st.sid, lines = linesOf(id);
-  const miles = [...DETAIL[id].miles.map(m => ({...m, d:m.date, c:m.course})), ...GRADES.filter(g => g.sid === id).map(gradeMile)];
+  const miles = [...DETAIL[id].miles.map(m => ({...m, d:m.date, c:m.course})), ...(GRADES_BY_STU.get(id) || EMPTY).map(gradeMile)];
   const keys = [...new Set([...MONTHS, ...LES.filter(x => x.stu.includes(id) && x.d.slice(0, 7) < NOW).map(x => x.d.slice(0, 7))])].sort()
     .filter(k => lines.some(l => stat(id, l.c, k)) || miles.some(m => m.d.startsWith(k))).reverse();
   const html = keys.map(k => {
@@ -727,7 +893,7 @@ function mileRow(m) {
     <span class="mmeta">${files}<span class="muted">${esc(m.by)}</span></span></div>`;
 }
 function gradeMile(g) {
-  const prev = GRADES.filter(x => x.sid === g.sid && x.sub === g.sub && x.d < g.d).sort((a, b) => b.d.localeCompare(a.d))[0];
+  const prev = (GRADES_BY_STU.get(g.sid) || EMPTY).filter(x => x.sub === g.sub && x.d < g.d).sort((a, b) => b.d.localeCompare(a.d))[0];
   const tg = targetOf(g.sid, g.sub), gap = tg && gapOf({...tg, cur:g.score});
   return {d:g.d, c:g.sub, title:`${g.exam} ${g.score}`, text:[prev && `上次${prev.exam} ${prev.score}`, gap && gap.t !== '—' && `目标 ${tg.target}，${gap.t}`].filter(Boolean).join('，'), by:g.by, files:g.file ? [g.file] : [], grade:true};
 }
@@ -797,10 +963,10 @@ async function saveNew(sid, btn, sendForm) {
     if (isNew) {
       const name = $('#nName').value.trim(); if (!name) { btn.disabled = false; return $('#nName').focus(); }
       const r = await send('/wb/students', 'POST', {name, school:$('#nSchool').value.trim(), grade:$('#nGrade').value.trim(), system:$('#nSys').value, parent:$('#nParent').value.trim(), channel:$('#nSrc').value.trim(), stage:$('#nStage').value, goals});
-      sid = r.id; S[sid] = r.student; ORDER.unshift(sid);
+      sid = r.id; S[sid] = r.student; ORDER.unshift(sid); dirtyData();
     } else {
       await send(`/wb/students/${encodeURIComponent(sid)}`, 'PUT', {goals});
-      S[sid].goals = goals;
+      S[sid].goals = goals; dirtyData();
     }
   } catch (e) { btn.disabled = false; return fail(e); }
   closeSheet(); go({page:'profile', sid, tab:'overview'});
@@ -857,7 +1023,7 @@ function openMile(k) {
 }
 function grades() {
   const id = st.sid;
-  const list = GRADES.filter(g => g.sid === id).sort((a, b) => b.d.localeCompare(a.d));
+  const list = [...(GRADES_BY_STU.get(id) || EMPTY)].sort((a, b) => b.d.localeCompare(a.d));
   return `
   <div class="toolbar">
     <span class="grow"></span><button class="btn sm" data-addgrade>${ic('plus',14)}添加成绩</button>
@@ -883,7 +1049,7 @@ function openGrade(step = 'pick', rows = [], note = '') {
     <div class="sheet-foot"><button class="btn ghost sm" data-close>取消</button><button class="btn outline sm" data-gstep="manual">手动填写</button></div></div>`);
   if (step === 'busy') return showSheet(`${head}<div class="sheet-b"><p class="muted">${esc(note)}</p></div>`);
   const list = step === 'manual' ? [{date:TODAY, exam:'', subject:'', score:''}] : rows;
-  const dup = r => GRADES.some(g => g.sid === id && g.d === r.date && g.sub === r.subject && g.exam === r.exam);
+  const dup = r => (GRADES_BY_STU.get(id) || EMPTY).some(g => g.d === r.date && g.sub === r.subject && g.exam === r.exam);
   const subIn = (i, v) => `<input class="input" id="gS${i}" list="gsubs" value="${esc(v)}" ${step === 'manual' ? 'placeholder="IG物理"' : ''} aria-label="科目">`;
   const body = step === 'manual' ? `<div class="form"><input type="checkbox" id="gOn0" checked hidden>
       <div class="grid2"><label>科目${subIn(0, list[0].subject)}</label><label>成绩<input class="input" id="gV0" placeholder="A 或 85/100"></label>
@@ -978,6 +1144,7 @@ function openProfileEditor(s, notes) {
       const saved = await send(`/wb/students/${encodeURIComponent(s.id)}`, 'PUT', notes ? {notes:changes} : {roster:changes});
       if (notes) S[s.id].persona = saved.persona;
       else Object.assign(S[s.id], saved.student);
+      dirtyData();
       if (form === $('#profileEditor')) closeSheet();
       render(); toast(`${title}已保存`);
     } catch (err) { button.disabled = false; fail(err); }
@@ -1143,7 +1310,7 @@ document.addEventListener('click', async e => {
     if (st.bulk === 'note') setVals(st.lm, [...st.sel].map(key => ({key, field:textField().id, value:v})));
     else {
       const due = $('#bulkDue').value || addDays(TODAY, 2), ids = [...new Set([...st.sel].map(x => splitKey(x)[0]))];
-      try { const r = await send('/wb/todos', 'POST', {items:ids.map(id => ({student:id, text:v, owner:S[id].owner || ME.name, due}))}); TODOS.push(...r.rows.map(todoOf)); toast(`给 ${ids.length} 个学生建了跟进`); } catch (err) { return fail(err); }
+      try { const r = await send('/wb/todos', 'POST', {items:ids.map(id => ({student:id, text:v, owner:S[id].owner || ME.name, due}))}); TODOS.push(...r.rows.map(todoOf)); indexTodos(); toast(`给 ${ids.length} 个学生建了跟进`); } catch (err) { return fail(err); }
     }
     st.bulk = ''; return render();
   }
@@ -1195,13 +1362,14 @@ document.addEventListener('click', async e => {
       const file = gradeFile || (pendingFiles[0] ? await uploadFile(st.sid, pendingFiles[0]) : null);
       const r = await send('/wb/grades', 'POST', {student:st.sid, items, file});
       GRADES.push(...r.rows.map(x => ({id:x._id, sid:x.student, d:x.date, exam:x.exam, sub:x.subject, score:x.score, by:x.by, file:x.file})));
+      indexGrades();
       toast(r.rows.length ? `保存了 ${r.rows.length} 条，目标与达成和月度记录已更新${r.skipped ? `，${r.skipped} 条已经录过` : ''}` : '这几场考试都已经录过了');
     } catch (err) { t.disabled = false; return fail(err); }
     closeSheet(); return render();
   }
   if (d.handover) {
     const [id, c, teacher] = d.handover.split('|');
-    try { const r = await send(`/wb/students/${encodeURIComponent(id)}/handover`, 'POST', {course:c, teacher}); S[id].handover = r.handover; } catch (err) { return fail(err); }
+    try { const r = await send(`/wb/students/${encodeURIComponent(id)}/handover`, 'POST', {course:c, teacher}); S[id].handover = r.handover; dirtyData(); } catch (err) { return fail(err); }
     t.closest('.blk')?.remove(); toast('交接卡已确认'); return render();
   }
   if (d.sendform !== undefined) return copyParentForm(d.sendform);
@@ -1218,16 +1386,16 @@ document.addEventListener('click', async e => {
   if ('roster' in d) return openProfileEditor(S[st.sid], false);
   if ('goalrow' in d) return $('#nGoals').insertAdjacentHTML('beforeend', goalRow());
   if ('savenew' in d) return saveNew(d.savenew, t, 'send' in d);
-  if (d.todo) { const x = TODOS.find(y => y.id === d.todo); if (x.done) { x.done = false; x.result = ''; send(`/wb/todos/${x.id}`, 'PATCH', {done:false}).catch(fail); } else x.asking = true; return render(); }
+  if (d.todo) { const x = TODOS.find(y => y.id === d.todo); if (x.done) { x.done = false; x.result = ''; dirtyData(); send(`/wb/todos/${x.id}`, 'PATCH', {done:false}).catch(fail); } else x.asking = true; return render(); }
   if (d.res) {
     const x = TODOS.find(y => y.id === d.res), result = $('#res' + x.id).value.trim() || '已完成';
     try { await send(`/wb/todos/${x.id}`, 'PATCH', {done:true, result}); } catch (err) { return fail(err); }
-    Object.assign(x, {done:true, asking:false, result}); return render();
+    Object.assign(x, {done:true, asking:false, result}); dirtyData(); return render();
   }
   if ('addtodo' in d) {
     const v = $('#newTodo').value.trim(); if (!v) return $('#newTodo').focus();
     const s = d.addtodo || $('#newStu').value, due = $('#newDue').value || addDays(TODAY, 2);
-    try { const r = await send('/wb/todos', 'POST', {items:[{student:s, text:v, owner:$('#newOwner').value, due}]}); TODOS.push(...r.rows.map(todoOf)); } catch (err) { return fail(err); }
+    try { const r = await send('/wb/todos', 'POST', {items:[{student:s, text:v, owner:$('#newOwner').value, due}]}); TODOS.push(...r.rows.map(todoOf)); indexTodos(); } catch (err) { return fail(err); }
     st.adding = false; return render();
   }
   if ('addstaff' in d) {
@@ -1246,7 +1414,7 @@ document.addEventListener('change', async e => {
   if (e.target.id === 'stageSet' || d.stageof) {
     const v = e.target.value, sid = d.stageof || st.sid;
     try { await send(`/wb/students/${encodeURIComponent(sid)}`, 'PUT', {stage:v}); } catch (err) { fail(err); return render(); }
-    S[sid].stage = v; toast(`${nm(sid)}的阶段改成${v}`); return render();
+    S[sid].stage = v; dirtyData(); toast(`${nm(sid)}的阶段改成${v}`); return render();
   }
   if (e.target.id === 'gScan' && e.target.files[0]) return scanGrade(e.target.files[0]);
   if (e.target.id === 'mFiles' || e.target.id === 'gFile') {
@@ -1257,8 +1425,8 @@ document.addEventListener('change', async e => {
 });
 document.addEventListener('input', e => {
   if (e.target.id !== 'q') return;
-  st.q = e.target.value; render();
-  const q = $('#q'); q.focus(); q.setSelectionRange(q.value.length, q.value.length);
+  st.q = e.target.value;
+  updateStudentsTable();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 
@@ -1268,7 +1436,8 @@ function forget() {
   FRESH.clear(); ASKED.clear();
 }
 function logout(message = '') {
-  token = ''; store.del(TOKEN_KEY); store.del(VIEW_KEY);
+  if ((store.get(TOKEN_KEY) || '') === token) { store.del(TOKEN_KEY); store.del(VIEW_KEY); } // 别的标签页可能已经换人登录，不动他的
+  token = '';
   bootSeq++; forget(); snapshot.clear();
   ME = {name:'', role:'out', scheduleName:'', viewing:null}; st.error = message; st.loading = false;
   closeSheet(); render();
@@ -1276,8 +1445,8 @@ function logout(message = '') {
 
 let BOOT = null, bootKey = '', bootSeq = 0, drawn = '';
 let booting = Promise.resolve(); // 画的是本机旧内容时：等云端的换上
-function useBoot(B, key) {
-  drawn = JSON.stringify({...B, now:0, stale:false});
+function useBoot(B, key, recordDiff = false) {
+  drawn = recordDiff ? JSON.stringify({...B, now:0, stale:false}) : '';
   if (!BOOT) st.page = (B.me.role === 'staff' || B.me.role === 'admin') && !B.me.viewing ? 'students' : 'schedule';
   BOOT = B; bootKey = key;
   for (const k of Object.keys(OLD)) delete OLD[k];
@@ -1302,21 +1471,29 @@ function keepSoon() {
 async function reboot(first) {
   const seq = ++bootSeq, key = `${view()} /wb/boot`;
   if (first) forget();
-  const asking = askFresh('/wb/boot');
-  asking.catch(() => { /* 下面会等它 */ });
-  let old = null;
+  let old = null, etag = '';
   if (first) {
-    old = await snapshot.read(key);
+    const entry = await snapshot.readEntry(key);
     if (seq !== bootSeq) return null;
-    if (old && shIso(old.now).slice(0, 7) !== shIso(Date.now()).slice(0, 7)) old = null; // 换月了，列的月份都变了
-    try { if (old) { useBoot({...old, now:Date.now()}, key); render(); } } catch (e) { console.error(e); old = null; } // 旧版页面存的，画不出来就等云端
+    old = entry?.data ?? null; etag = entry?.etag || '';
+    if (old && shIso(old.now).slice(0, 7) !== shIso(Date.now()).slice(0, 7)) { old = null; etag = ''; } // 换月了，列的月份都变了
+    if (old && !(old.me.expiresAt > Date.now())) { old = null; etag = ''; } // 登录已经过期，等云端核对
+    try { if (old) { useBoot({...old, now:Date.now()}, key, !etag); render(); } } catch (e) { console.error(e); old = null; etag = ''; } // 旧版页面存的，画不出来就等云端
     if (!old) { st.loading = true; render(); }
   }
+  const asking = askFreshRaw('/wb/boot', old ? etag : '');
+  asking.catch(() => { /* 下面会等它 */ });
   const work = (async () => {
-    const B = await (first && !old ? asking : snapshot.whileUpdating(asking));
+    const res = await (first && !old ? asking : snapshot.whileUpdating(asking));
     if (seq !== bootSeq) return null;
-    snapshot.write(key, B);
-    if (old && drawn === JSON.stringify({...B, now:0, stale:false})) return B; // 没变，不动画面
+    snapshot.stale(false);
+    if (res.unchanged && old && BOOT) {
+      if (res.body.now) { NOWMS = res.body.now; BOOT.now = res.body.now; }
+      return BOOT;
+    }
+    const B = res.body;
+    snapshot.write(key, B, res.etag);
+    if (old && (drawn || JSON.stringify({...old, now:0, stale:false})) === JSON.stringify({...B, now:0, stale:false})) return B; // 没变，不动画面
     const sid = st.page === 'profile' && st.sid;
     if (!first) { forget(); if (sid) await loadStudent(sid).catch(fail); }
     if (seq !== bootSeq) return null;
@@ -1334,7 +1511,7 @@ async function reboot(first) {
   try { return await work; } catch (e) {
     if (!token || seq !== bootSeq) throw e;
     booting = null; // 要整份改的时候再问一次
-    toast(`没连上云端，显示的是上次的内容。${e.message}`);
+    snapshot.stale(true);
     return null;
   }
 }
@@ -1353,6 +1530,7 @@ async function start() {
       await loadStudent(sid);
       return void ($('#main').innerHTML = monthPage(sid, c, k));
     }
+    snapshot.use(token, () => typing($('#main')) || typing($('#sheet')));
     keepPages();
     const B = await reboot(true);
     // 课表快照过期了：先用旧的，后台同步完有变化再刷新一次
@@ -1361,4 +1539,4 @@ async function start() {
     if (ME.role !== 'out' || token) { st.error = err.message; render(); }
   }
 }
-start();
+if (/\/(index\.html)?$/.test(location.pathname)) start(); // 少了末尾斜杠的正在跳转（workbench/index.html），别白问一次

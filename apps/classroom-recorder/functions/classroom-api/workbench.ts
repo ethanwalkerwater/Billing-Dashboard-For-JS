@@ -6,18 +6,16 @@
  */
 import { randomBytes } from "node:crypto";
 
-import { CommonClient } from "tencentcloud-sdk-nodejs-common";
-
 import type { ClassReport, LessonDoc } from "../../src/server/logic";
 import * as W from "../../src/server/workbench";
 import type { LessonRow, RosterStudent } from "../../src/server/workbench";
 import {
-  ADMIN_SESSIONS, adminIds, chat, eq, fail, feishu, getObject, getRow, header, inList, json, jsonBody, pg, putObject, requireEnv, schedule, sha256, signedUrl,
+  ADMIN_SESSIONS, chat, eq, fail, feishu, getObject, getRow, header, inList, isAdmin, json, jsonBody, jsonEtag, pg, putObject, requireEnv, schedule, sha256, signedUrl,
 } from "./index";
 
 type HttpEvent = Parameters<typeof jsonBody>[0];
 type Role = "teacher" | "staff" | "admin";
-export interface WbUser { openId: string; name: string; role: Role; scheduleName: string; viewing?: Role }
+export interface WbUser { openId: string; name: string; role: Role; scheduleName: string; expiresAt: number; viewing?: Role }
 
 const CACHE = "wb_cache";
 const LESSONS = "classroom_lessons";
@@ -38,19 +36,15 @@ const folderOf = (id: string) => (/^rec\w+$/.test(id) ? id : `n-${sha256(id).sli
 
 export async function authenticateWb(event: HttpEvent): Promise<WbUser | "RELOGIN" | undefined> {
   const token = header(event, "authorization").replace(/^Bearer\s+/i, "").trim();
-  if (!token) return undefined;
-  // 管理员和教务名单都只有几行，和会话同时查，不用等会话回来再查一趟
-  const [session, admins, staff] = await Promise.all([
-    getRow<{ openId: string; name: string; expiresAt: number; scheduleName?: string | null }>(ADMIN_SESSIONS, sha256(token)),
-    adminIds(), pg<{ openId: string }>("GET", "wb_roles", "select=openId"),
-  ]);
+  const session = token ? await getRow<{ openId: string; name: string; expiresAt: number; scheduleName?: string | null }>(ADMIN_SESSIONS, sha256(token)) : undefined;
   if (!session || session.expiresAt <= Date.now()) return undefined;
-  const role: Role = admins.has(session.openId) ? "admin" : staff.some((s) => s.openId === session.openId) ? "staff" : "teacher";
+  const [admin, staff] = await Promise.all([isAdmin(session.openId), pg("GET", "wb_roles", `openId=${eq(session.openId)}&select=openId`)]);
+  const role: Role = admin ? "admin" : staff.length ? "staff" : "teacher";
   // 工作台上线前登录的后台会话没有课表名：老师要重新登录一次
   if (role === "teacher" && !session.scheduleName) return "RELOGIN";
   const viewAs = decodeURIComponent(header(event, "x-view-as-teacher")).trim();
-  if (role !== "teacher" && viewAs && viewAs.length <= 40) return { openId: session.openId, name: session.name, role: "teacher", scheduleName: viewAs, viewing: role };
-  return { openId: session.openId, name: session.name, role, scheduleName: session.scheduleName ?? "" };
+  if (role !== "teacher" && viewAs && viewAs.length <= 40) return { openId: session.openId, name: session.name, role: "teacher", scheduleName: viewAs, expiresAt: session.expiresAt, viewing: role };
+  return { openId: session.openId, name: session.name, role, scheduleName: session.scheduleName ?? "", expiresAt: session.expiresAt };
 }
 
 // ---------- 飞书快照 ----------
@@ -121,11 +115,9 @@ function normalize(row: LessonRow): LessonRow {
   return row[3].length || !row[4] ? row : [row[0], row[1], row[2], [`n:${row[4]}`], ...row.slice(4)] as LessonRow;
 }
 
-const readSnapshot = (months: string[]) => readCache<unknown>([...months.map((m) => `m:${m}`), ROSTER_KEY]);
-
-async function context(user: WbUser, months: string[], reading = readSnapshot(months)): Promise<Ctx> {
+async function context(user: WbUser, months: string[]): Promise<Ctx> {
   const now = Date.now();
-  const cache = await reading;
+  const cache = await readCache<unknown>([...months.map((m) => `m:${m}`), ROSTER_KEY]);
   const rows = months.flatMap((m) => ((cache.get(`m:${m}`)?.data.rows ?? []) as LessonRow[]).map(normalize));
   const roster = new Map(((cache.get(ROSTER_KEY)?.data.rows ?? []) as RosterStudent[]).map((s) => [s.id, s]));
   const synced = months.map((m) => cache.get(`m:${m}`)?.syncedAt ?? 0);
@@ -171,13 +163,25 @@ function studentOut(ctx: Ctx, id: string, saved?: { stage?: string | null; perso
   return { ...base, stage: W.stageOf(r, saved?.stage, recent), persona: saved?.persona ?? {}, goals: saved?.goals ?? { aim: "", rows: [] }, handover: saved?.handover ?? {} };
 }
 
-async function boot(user: WbUser, months: string[], reading: ReturnType<typeof readSnapshot>) {
-  const ctx = await context(user, months, reading);
+async function boot(user: WbUser, event: HttpEvent) {
+  const now0 = Date.now();
+  const months = W.windowMonths(now0);
+  const teacher = user.role === "teacher";
+  const send0 = W.sendMonths(now0);
+  // 与课表快照无关的表同时起查，少等一趟串行数据库往返；查询总次数不变
+  const configP = pg<{ key: string; value: unknown }>("GET", "wb_config", "key=eq.fields&select=key,value");
+  const staffTables = teacher ? null : {
+    saved: pg<{ _id: string; stage: string | null; persona: unknown; goals: unknown; handover: unknown }>("GET", "wb_students", "select=_id,stage,persona,goals,handover&limit=5000"),
+    marks: pg<{ month: string; student: string; course: string; field: string; value: string }>("GET", "wb_marks", `month=${inList(send0)}&select=month,student,course,field,value&limit=20000`),
+    todos: pg("GET", "wb_todos", `or=(done.eq.false,doneAt.gt.${now0 - 30 * W.DAY_MS})&select=*&order=createdAt.desc&limit=2000`),
+    grades: pg("GET", "wb_grades", "select=_id,student,date,exam,subject,score,file,by,createdAt&order=date.desc&limit=5000"),
+    staff: pg<{ name: string }>("GET", "wb_roles", "select=name"),
+  };
+  const ctx = await context(user, months);
   const send = new Set(W.sendMonths(ctx.now));
   const visible = visibleRows(ctx);
   // 只发上个月到下个月；名单里这几个月没课的学生，带上他最近的一节，列表里才有课程那一行。
   // 老师只看自己的课：这几个月没有自己的课，就带上自己给他上的最近一节（别的老师的课不算）
-  const teacher = user.role === "teacher";
   const own = (r: LessonRow) => !teacher || (W.teachersOf(r).includes(user.scheduleName) && W.isTeaching(r));
   const rows = visible.filter((r) => send.has(W.monthOf(r[1])));
   const covered = new Set(rows.filter(own).flatMap((r) => r[3]));
@@ -192,20 +196,19 @@ async function boot(user: WbUser, months: string[], reading: ReturnType<typeof r
   const studentFilter = teacher ? `&student=${inList([...ctx.mine])}` : "";
   const [states, saved, config, marks, todos, grades, staff] = await Promise.all([
     lessonStates(rows),
-    pg<{ _id: string; stage: string | null; persona: unknown; goals: unknown; handover: unknown }>("GET", "wb_students", "select=_id,stage,persona,goals,handover&limit=5000"),
-    pg<{ key: string; value: unknown }>("GET", "wb_config", `key=eq.fields&select=key,value`),
-    teacher ? [] : pg<{ month: string; student: string; course: string; field: string; value: string }>("GET", "wb_marks", // 标记和备注只给教务看
-      `month=${inList([...send])}&select=month,student,course,field,value&limit=20000${studentFilter}`),
-    teacher ? [] : pg("GET", "wb_todos", `or=(done.eq.false,doneAt.gt.${ctx.now - 30 * W.DAY_MS})&select=*&order=createdAt.desc&limit=2000`),
-    teacher && !ctx.mine.size ? [] : pg("GET", "wb_grades", `select=_id,student,date,exam,subject,score,file,by,createdAt&order=date.desc&limit=5000${studentFilter}`),
-    teacher ? [] : pg<{ name: string }>("GET", "wb_roles", "select=name"),
+    staffTables ? staffTables.saved : (all.size ? pg<{ _id: string; stage: string | null; persona: unknown; goals: unknown; handover: unknown }>("GET", "wb_students", `_id=${inList([...all])}&select=_id,stage,persona,goals,handover&limit=5000`) : Promise.resolve([])),
+    configP,
+    staffTables ? staffTables.marks : Promise.resolve([] as Array<{ month: string; student: string; course: string; field: string; value: string }>),
+    staffTables ? staffTables.todos : Promise.resolve([]),
+    staffTables ? staffTables.grades : (!ctx.mine.size ? Promise.resolve([]) : pg("GET", "wb_grades", `select=_id,student,date,exam,subject,score,file,by,createdAt&order=date.desc&limit=5000${studentFilter}`)),
+    staffTables ? staffTables.staff : Promise.resolve([] as Array<{ name: string }>),
   ]);
   const savedMap = new Map(saved.map((s) => [s._id, s]));
   if (!teacher) for (const s of saved) { ids.push(s._id); all.add(s._id); }
   const vals: Record<string, Record<string, Record<string, string>>> = {};
   for (const m of marks) ((vals[m.month] ??= {})[`${m.student}~${m.course}`] ??= {})[m.field] = m.value;
-  return json(200, {
-    me: { name: user.name, role: user.role, scheduleName: user.scheduleName, viewing: user.viewing ?? null },
+  const out = {
+    me: { name: user.name, role: user.role, scheduleName: user.scheduleName, viewing: user.viewing ?? null, expiresAt: user.expiresAt },
     now: ctx.now, months: [...send], syncedAt: ctx.syncedAt, stale: ctx.stale,
     fields: config[0]?.value ?? W.DEFAULT_FIELDS,
     lessons: W.encodeLessons(rows.sort((a, b) => a[1] - b[1]), states),
@@ -213,55 +216,65 @@ async function boot(user: WbUser, months: string[], reading: ReturnType<typeof r
     list: [...new Set(ids)].filter((id) => all.has(id)),
     vals, todos, grades, staff: staff.map((s) => s.name),
     teachers: user.role === "teacher" && !user.viewing ? [] : [...new Set(ctx.rows.filter((r) => r[3].length).flatMap(W.teachersOf))].sort(),
-  });
+  };
+  return jsonEtag(event, out, { key: { ...out, now: 0 }, extra: { now: ctx.now } });
 }
 
 /** 月历翻到窗口外的月份：没同步过就先同步 */
-async function monthLessons(user: WbUser, month: string) {
+async function monthLessons(user: WbUser, month: string, event: HttpEvent) {
   const now = Date.now();
   await syncOne(`m:${month}`, W.staleAfter(month, now), now).catch((error) => console.error("[wb] 同步课表失败", error));
   const ctx = await context(user, [...new Set([...W.windowMonths(now), month])]);
   const rows = visibleRows(ctx).filter((r) => W.monthOf(r[1]) === month);
   const states = await lessonStates(rows);
-  return json(200, {
+  return jsonEtag(event, {
     lessons: W.encodeLessons(rows, states),
     students: Object.fromEntries([...new Set(rows.flatMap((r) => r[3]))].map((id) => [id, studentOut(ctx, id)])),
   });
 }
 
-/** 一个学生在窗口里的全部课（含合并反馈）的学情报告 */
-async function studentReports(ctx: Ctx, id: string) {
+/** 一个学生在窗口里的全部课（含合并反馈）的学情报告；withStates=true 时一并算出每节状态，不再全表扫 lessonStates */
+async function studentReports(ctx: Ctx, id: string, withStates = false) {
   const rows = ctx.rows.filter((r) => r[3].includes(id));
   const ids = rows.map((r) => r[0]);
-  if (!ids.length) return { rows, docs: new Map<string, { report: ClassReport; text: string; url: string | null }>() };
+  const idSet = new Set(ids);
+  const states = new Map<string, string>();
+  if (!ids.length) return { rows, docs: new Map<string, { report: ClassReport; text: string; url: string | null }>(), states };
   const from = Math.min(...rows.map((r) => r[1]));
-  const select = "_id,kind,sources,report,summary,editedSummary,reportToken";
+  const select = withStates ? "_id,kind,stage,attempts,sources,report,summary,editedSummary,reportToken" : "_id,kind,sources,report,summary,editedSummary,reportToken";
+  const stageFilter = withStates ? "stage=neq.empty" : "stage=eq.done";
   const [own, merged] = await Promise.all([
-    pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&stage=eq.done&select=${select}`),
-    pg<LessonDoc>("GET", LESSONS, `kind=eq.merged&stage=eq.done&startAt=gte.${from}&select=${select}`),
+    pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&${stageFilter}&select=${select}`),
+    pg<LessonDoc>("GET", LESSONS, `kind=eq.merged&${stageFilter}&startAt=gte.${from - 14 * W.DAY_MS}&select=${select}`),
   ]);
   const base = requireEnv("REPORT_BASE_URL");
   const docs = new Map<string, { report: ClassReport; text: string; url: string | null }>();
-  for (const doc of [...merged.filter((d) => d.sources?.some((s) => ids.includes(s))), ...own]) {
-    if (!doc.report || !("mastery" in doc.report)) continue;
+  for (const doc of [...merged.filter((d) => d.sources?.some((s) => idSet.has(s))), ...own]) {
+    const targets = doc.kind === "merged" ? (doc.sources ?? []).filter((s) => idSet.has(s)) : (idSet.has(doc._id) ? [doc._id] : []);
+    if (withStates) {
+      const state = doc.stage === "done"
+        ? W.masteryKey({ mastery: doc.report && "mastery" in doc.report ? (doc.report as ClassReport).mastery : [] })
+        : doc.stage === "failed" && doc.attempts >= 3 ? "" : "p";
+      if (state) for (const lessonId of targets) states.set(lessonId, state);
+    }
+    if ((withStates && doc.stage !== "done") || !doc.report || !("mastery" in doc.report)) continue;
     const value = { report: doc.report as ClassReport, text: doc.editedSummary || doc.summary || "", url: doc.reportToken ? `${base}?t=${doc.reportToken}` : null };
-    for (const lessonId of doc.kind === "merged" ? doc.sources ?? [] : [doc._id]) if (ids.includes(lessonId)) docs.set(lessonId, value);
+    for (const lessonId of targets) docs.set(lessonId, value);
   }
-  return { rows, docs };
+  return { rows, docs, states };
 }
 
-async function profile(user: WbUser, id: string) {
+async function profile(user: WbUser, id: string, event: HttpEvent) {
   const ctx = await context(user, W.windowMonths(Date.now()));
   if (!canSeeStudent(ctx, id)) return fail(404, "NOT_FOUND", "没有找到这个学生，或者他不是你的学员");
-  const [{ rows, docs }, monthly, miles, marks] = await Promise.all([
-    studentReports(ctx, id),
+  const [{ rows, docs, states }, monthly, miles, marks] = await Promise.all([
+    studentReports(ctx, id, true),
     pg("GET", "wb_monthly", `student=${eq(id)}&select=course,month,rep,basis,editedBy,updatedAt`),
     pg("GET", "wb_milestones", `student=${eq(id)}&select=*&order=date.desc`),
     ctx.user.role === "teacher" ? [] : pg<{ month: string; course: string; field: string; value: string }>("GET", "wb_marks", `student=${eq(id)}&select=month,course,field,value`),
   ]);
-  const states = await lessonStates(rows);
   const reps = Object.fromEntries([...docs].map(([lessonId, d]) => [lessonId, { ...W.repOf(d.report), sum: d.text, url: d.url }]));
-  return json(200, {
+  return jsonEtag(event, {
     reps, monthly, miles, sugg: [], marks,
     lessons: W.encodeLessons(rows, states),
     students: Object.fromEntries([...new Set(rows.flatMap((r) => r[3]))].map((s) => [s, studentOut(ctx, s)])),
@@ -504,10 +517,15 @@ async function setTodo(user: WbUser, id: string, event: HttpEvent) {
 
 // ---------- 成绩单识别 ----------
 
-let ocrClient: CommonClient | undefined;
-const ocr = () => (ocrClient ??= new CommonClient("ocr.tencentcloudapi.com", "2018-11-19", {
-  credential: { secretId: requireEnv("TENCENT_SECRET_ID"), secretKey: requireEnv("TENCENT_SECRET_KEY") }, region: "ap-shanghai",
-}));
+type OcrClient = InstanceType<(typeof import("tencentcloud-sdk-nodejs-common"))["CommonClient"]>;
+let ocrClient: OcrClient | undefined;
+const ocr = async (): Promise<OcrClient> => {
+  if (ocrClient) return ocrClient;
+  const { CommonClient } = await import("tencentcloud-sdk-nodejs-common");
+  return (ocrClient = new CommonClient("ocr.tencentcloudapi.com", "2018-11-19", {
+    credential: { secretId: requireEnv("TENCENT_SECRET_ID"), secretKey: requireEnv("TENCENT_SECRET_KEY") }, region: "ap-shanghai",
+  }));
+};
 
 /** 已上传的成绩单（图片或 PDF 第一页）→ 腾讯云通用文字识别 → 大模型整理成行；只返回给网页确认，不直接存 */
 async function scanGrades(user: WbUser, event: HttpEvent) {
@@ -517,7 +535,7 @@ async function scanGrades(user: WbUser, event: HttpEvent) {
   const bytes = await getObject(key);
   let text = "";
   try {
-    const res = await ocr().request("GeneralBasicOCR", { ImageBase64: bytes.toString("base64"), ...(/\.pdf$/i.test(key) ? { IsPdf: true, PdfPageNumber: 1 } : {}) }) as { TextDetections?: Array<{ DetectedText?: string }> };
+    const res = await (await ocr()).request("GeneralBasicOCR", { ImageBase64: bytes.toString("base64"), ...(/\.pdf$/i.test(key) ? { IsPdf: true, PdfPageNumber: 1 } : {}) }) as { TextDetections?: Array<{ DetectedText?: string }> };
     text = (res.TextDetections ?? []).map((t) => t.DetectedText ?? "").filter(Boolean).join("\n");
   } catch (error) {
     const code = (error as { code?: string }).code ?? "";
@@ -651,16 +669,12 @@ export async function workbenchRoute(method: string, path: string, event: HttpEv
 }
 
 async function route(method: string, path: string, event: HttpEvent, query: Record<string, string>) {
-  // 打开工作台：课表快照和登录同时查；登录没过就不用它
-  const months = W.windowMonths(Date.now());
-  const reading = method === "GET" && path === "/wb/boot" && header(event, "authorization") ? readSnapshot(months) : undefined;
-  reading?.catch(() => { /* 登录没过时没人等它；登录过了在 boot 里照常报错 */ });
   const user = await authenticateWb(event);
   if (user === "RELOGIN") return fail(401, "RELOGIN", "请重新用飞书登录一次");
   if (!user) return fail(401, "UNAUTHORIZED", "登录已失效，请重新用飞书登录");
-  if (method === "GET" && path === "/wb/boot") return boot(user, months, reading ?? readSnapshot(months));
+  if (method === "GET" && path === "/wb/boot") return boot(user, event);
   if (method === "POST" && path === "/wb/sync") return sync(event);
-  if (method === "GET" && path === "/wb/lessons" && W.isMonth(query.month)) return monthLessons(user, query.month);
+  if (method === "GET" && path === "/wb/lessons" && W.isMonth(query.month)) return monthLessons(user, query.month, event);
   if (method === "POST" && path === "/wb/monthly") return generateMonthly(user, event);
   if (method === "PUT" && path === "/wb/monthly") return editMonthly(user, event);
   if (method === "POST" && path === "/wb/miles") return addMile(user, event);
@@ -672,7 +686,7 @@ async function route(method: string, path: string, event: HttpEvent, query: Reco
   if (m && method === "PATCH") return decide(user, m[1], event);
   m = path.match(/^\/wb\/students\/([^/]{1,200})$/);
   const sid = m ? safeDecode(m[1]) : "";
-  if (/^(rec\w{4,30}|n:[^/]{1,40})$/.test(sid) && method === "GET") return profile(user, sid);
+  if (/^(rec\w{4,30}|n:[^/]{1,40})$/.test(sid) && method === "GET") return profile(user, sid, event);
   if (/^(rec\w{4,30}|n:[^/]{1,40})$/.test(sid) && method === "PUT") return saveStudent(user, sid, event);
   m = path.match(/^\/wb\/students\/([^/]{1,200})\/(form|handover)$/);
   const sub = m ? safeDecode(m[1]) : "";

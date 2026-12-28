@@ -87,7 +87,6 @@ function fake(t: any, opts: Partial<World> = {}): World {
     const url = String(input), method = init.method ?? "GET";
     w.calls.push(`${method} ${url}`);
     if (url.includes("/classroom_admin_sessions")) return Response.json([{ _id: sha256("tok"), openId: "ou_boss", name: "管理员", expiresAt: Date.now() + 60_000 }]);
-    if (url.includes("/classroom_admins")) return Response.json([{ openId: "ou_boss" }]);
     if (url.includes("/classroom_sessions")) return Response.json([{ _id: sha256("tok"), openId: "ou_me", name: "牛老师", scheduleName: "牛" }]);
     if (url.includes("/rdb/rest/classroom_lessons")) {
       const query = url.split("?")[1] ?? "";
