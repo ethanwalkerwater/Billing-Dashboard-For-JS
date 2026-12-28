@@ -5,6 +5,7 @@
  * callFunction：
  *   { action: "login" }                     飞书登录后换登录凭证（教务名单 SCHEDULE_STAFF_OPEN_IDS，其他人在「老师信息」里且在职才能进）
  *   { action: "feishu-change", key, rids }  feedback-api 验过签名后转来的课表变更，只带 record_id，内容回读飞书
+ *   { action: "feed", key, from, to }      还在读飞书的下游改从这里读，返回和飞书查询接口一样的行；单独一把只读的钥匙
  * 没有定时器。
  */
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -69,7 +70,7 @@ async function login() {
 }
 
 interface HttpEvent { path?: string; httpMethod?: string; headers?: Record<string, string>; queryStringParameters?: Record<string, string>; body?: string; isBase64Encoded?: boolean }
-interface CallEvent { action?: string; key?: string; rids?: unknown }
+interface CallEvent { action?: string; key?: string; rids?: unknown; from?: unknown; to?: unknown }
 const same = (a: string, b: string) => { const x = Buffer.from(hash(a)), y = Buffer.from(hash(b)); return x.length === y.length && timingSafeEqual(x, y); };
 
 export async function main(event: HttpEvent & CallEvent) {
@@ -91,6 +92,10 @@ export async function main(event: HttpEvent & CallEvent) {
       if (!event.key || !same(event.key, env("SCHEDULE_INTERNAL_KEY"))) return { ok: false, error: "FORBIDDEN" };
       const rids = (Array.isArray(event.rids) ? event.rids : []).filter((x): x is string => typeof x === "string" && /^rec\w+$/.test(x));
       return { ok: true, changed: await wire().api.onFeishuChange(rids) };
+    }
+    if (event.action === "feed") {
+      if (!event.key || !same(event.key, env("SCHEDULE_FEED_KEY"))) return { ok: false, error: "FORBIDDEN" };
+      return { ok: true, records: await wire().api.feed(Number(event.from), Number(event.to)) };
     }
     return { ok: false, error: "UNKNOWN_ACTION" };
   } catch (e) {

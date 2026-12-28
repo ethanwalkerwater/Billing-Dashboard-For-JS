@@ -3,7 +3,7 @@ import { feeHint } from "../src/domain/agenda";
 import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, meetSlots, missingIn, nightOf, priced, sessionOf, settledBy, sheetText, shortTitle, tallyOf, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
+import { assemble, classify, feedRows, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
 import { clashSpots, conflictMap, findConflicts } from "../src/domain/conflict";
 import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, spreadPlan, stillAsked } from "../src/domain/plan";
@@ -448,4 +448,11 @@ test("AI 主动列事：撞课给能挪的方案；每周都上这周漏了的�
   assert.deepEqual(lost.map((x) => [x.key, x.proposal!.groups.map((g) => [g.title, g.hold])]), [["lost", [["林知夏，IG数学", true]]]]);
   const hit = w([...past, e("a9", "2026-12-23", "15:00", "17:00", "s1"), e("b9", "2026-12-23", "16:00", "18:00", "s2")]);
   assert.equal(hit[0].key, "clash"); assert.ok(hit[0].proposal!.groups[0].options.length); assert.ok(hit[0].proposal!.groups[0].options.every((o) => !o.warnings.some((c) => c.level === "stop")));
+});
+
+test("给下游的行：读回来还是原来那一行，形状和飞书一样，空列不出现，不给总价", () => {
+  const e = { id: "e1", kind: "one", title: "IG数学", startsAt: at("2026-12-28", "15:30"), endsAt: at("2026-12-28", "17:00"), place: "文定", seats: [{ rid: "recA", teachers: ["甲", "乙"], students: ["s1"], types: ["IG数学"], method: "1v1", price: "500", cancel: "学生病假-0%", promo: "", info: "", tz: null, calendar: "" }], rev: 1 } as Entry;
+  const [r] = feedRows([e], () => "林知夏"), { startsAt, endsAt, place, ...seat } = readRow(r)!;
+  assert.deepEqual([startsAt, endsAt, place, seat], [e.startsAt, e.endsAt, e.place, e.seats[0]]);
+  assert.deepEqual([r.fields["课程时长"], r.fields["老师课程ID"], "价格优惠" in r.fields, "课程总价格" in r.fields], [1.5, "15:30-17:00｜林知夏｜IG数学｜1v1", false, false]);
 });

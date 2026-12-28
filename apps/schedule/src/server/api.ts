@@ -4,6 +4,7 @@ import { DAY, HOUR, addMonths, dayLabel, dayStart, isMonth, monthKey, monthRange
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { checkPlan, draftItems, patternsOf, planEntries, publishChanges } from "../domain/plan";
 import { itemGap, moveSlots, settledBy, slotText } from "../domain/staff";
+import { feedRows } from "../domain/feishu";
 import { CANCEL_TIERS, KINDS, familyOf, isCancelled, planState, studentsOf, teachersOf } from "../domain/types";
 import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, Seat } from "../domain/types";
 import { assist } from "./assistant";
@@ -522,6 +523,12 @@ export function createApi(deps: Deps) {
     },
     /** 飞书课表事件：feedback-api 验签后转来，只带 record_id，内容回读 */
     onFeishuChange: (rids: string[]) => absorb(deps, [...new Set(rids)].slice(0, 200)),
+    /** 下游读课表：[from, to) 里开始的课，形状和飞书一样。读快照，不查库 */
+    async feed(from: number, to: number) {
+      if (!(to > from) || to - from > 200 * DAY) fail(400, "一次最多读 200 天");
+      const people = new Map((await core()).people.map((p) => [p.id, p.name]));
+      return feedRows((await range(from, to)).filter((e) => e.startsAt >= from && e.startsAt < to), (id) => people.get(id) ?? "");
+    },
     async handle(req: Req): Promise<Res> {
       try { return await route(req); } catch (e) {
         if (e instanceof Fail) return { status: e.status, body: { error: e.message, ...e.extra } };

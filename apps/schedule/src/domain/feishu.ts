@@ -47,6 +47,25 @@ export function writeRow(e: Pick<Entry, "startsAt" | "endsAt" | "place">, s: Sea
   };
 }
 
+/**
+ * 课表 → 飞书查询接口的行，给还在读飞书的 9 个下游用：列名、形状和飞书 search 返回的一样，它们的解析代码不用改。
+ * 两列是照公式算的：「课程时长」和「老师课程ID」（15:30-16:30｜张浩然｜IG数学｜1v1）。
+ * 「课程总价格」不给：算钱只认 packages/billing-core。
+ */
+export function feedRows(entries: Entry[], name: (student: string) => string): FeishuRow[] {
+  const rich = (t: string) => [{ text: t, type: "text" }], hm = (ms: number) => new Date(ms + 8 * 3600e3).toISOString().slice(11, 16);
+  return entries.flatMap((e) => e.seats.map((s, i): FeishuRow => {
+    const all: Record<string, unknown> = {
+      "课程类型": s.types.length ? s.types : null, "老师": s.teachers.length ? s.teachers : null, "老师-日历": s.calendar ? [{ id: s.calendar }] : null, "学生": { link_record_ids: s.students },
+      "上课时间": e.startsAt, "下课时间": e.endsAt, "上课地点": e.place || null, "课程单价": s.price ? rich(s.price) : null, "授课类型": s.method || null,
+      "临时取消": s.cancel || null, "价格优惠": s.promo || null, "会议信息": s.info ? rich(s.info) : null, "时差": s.tz, "课程时长": (e.endsAt - e.startsAt) / 3600e3,
+      "老师课程ID": [`${hm(e.startsAt)}-${hm(e.endsAt)}`, s.students.map(name).join("、"), s.types.join("、"), s.method].filter((x, k) => x || k === 1).join("｜"),
+    };
+    // 飞书空着的列不返回
+    return { record_id: s.rid ?? `${e.id}_${i}`, fields: Object.fromEntries(Object.entries(all).filter(([, v]) => v !== null)) };
+  }));
+}
+
 const METHOD_KIND: Record<string, Kind> = {
   晚托班: "evening", 班课: "group", "1v2班课": "group", "1v3班课": "group", JCCO化学竞赛班: "group",
   刷题班: "drill", 作业: "drill", 自习: "drill", 助教: "drill", 模考: "exam", 学生模测: "exam", 入职测试: "exam", 学生规划: "consult",
