@@ -1,6 +1,6 @@
 import { matches } from "../src/domain/pinyin";
 import { feeHint } from "../src/domain/agenda";
-import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, sheetText, shortTitle, tallyOf, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, meetSlots, missingIn, nightOf, priced, sessionOf, settledBy, sheetText, shortTitle, tallyOf, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -427,4 +427,12 @@ test("复制给家长的课表不写别的学生和单价；取消的不算进�
   const text = sheetText({ id: "s1", role: "student", name: "小安 Ann", active: true }, all, (x) => ({ s1: "小安 Ann", s2: "小宁" })[x] ?? x);
   assert.match(text, /共 1 节课/); assert.match(text, /12月25日 周五\n17:00–19:00 AP微积分，甲，文定校区/); assert.doesNotMatch(text, /小宁|700|12月26日/);
   assert.deepEqual(tallyOf(all), { lessons: 1, hours: 2, meets: 0, by: [["AP微积分", 1]] });
+});
+
+test("约会议：先给大家都空的；凑不齐就给来的人最多的，说清缺谁", () => {
+  const seat = (t: string) => ({ rid: null, teachers: [t], students: [], types: [], method: "", price: "", cancel: "", promo: "", info: "", tz: null, calendar: "" });
+  const e = (id: string, day: string, a: string, b: string, ...t: string[]): Entry => ({ id, kind: "team", title: "会", startsAt: at(day, a), endsAt: at(day, b), place: "文定", seats: t.map(seat), rev: 1 });
+  const want = { kind: "team" as Kind, title: "碰头", startsAt: at("2026-12-28", "14:00"), endsAt: at("2026-12-28", "15:00"), place: "文定", seats: ["甲", "乙", "丙"].map(seat) };
+  const all = [e("a", "2026-12-28", "09:00", "21:00", "甲"), e("b", "2026-12-29", "13:30", "15:30", "乙")], r = meetSlots(want, all, at("2026-12-28", "08:00"), 2);
+  assert.deepEqual(r.map((x) => [dateKey(x.startsAt), clock(x.startsAt), x.missing]), [["2026-12-29", "12:30", []], ["2026-12-28", "14:00", ["甲"]]]);
 });

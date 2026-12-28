@@ -162,13 +162,13 @@ function Card({ r, others, onDone, onBack }: { onBack: (id: string) => void; r: 
 
 const OPEN = 8 * HOUR, LONG = 14 * HOUR;
 /** 那天师生各有什么：旧的画虚线，要改去的画实心，一眼看出挤不挤 */
-function Strip({ e, to, all, cancel, onPick }: { /** 点「都空」的地方就改到那里 */ onPick?: (t: number) => void; e: Entry; to: { startsAt: number; endsAt: number } | null; all: Entry[]; cancel: boolean }) {
+export function Strip({ e, to, all, cancel, onPick, max = 2 }: { /** 老师、学生各最多画几行；没画出来的人照样算进「都空」 */ max?: number; /** 点「都空」的地方就改到那里 */ onPick?: (t: number) => void; e: Entry; to: { startsAt: number; endsAt: number } | null; all: Entry[]; cancel: boolean }) {
   const { name } = useStaff();
-  const day = dayStart(to?.startsAt ?? e.startsAt), rows = [...teachersOf(e).slice(0, 2), ...studentsOf(e).slice(0, 2)];
+  const day = dayStart(to?.startsAt ?? e.startsAt), who = [...teachersOf(e), ...studentsOf(e)], taken = (id: string) => all.some((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && (teachersOf(x).includes(id) || studentsOf(x).includes(id))), rows = [...[...teachersOf(e)].sort((x, y) => (teachersOf(e).length > max ? Number(taken(y)) - Number(taken(x)) : 0)).slice(0, max), ...studentsOf(e).slice(0, max)];
   const pos = (s: number, x: number) => { const l = Math.max(0, (s - day - OPEN) / LONG), r = Math.min(1, (x - day - OPEN) / LONG); return { left: `${l * 100}%`, width: `${Math.max(0, r - l) * 100}%` }; };
   const same = dayStart(e.startsAt) === day;
   // 这几个人都空着的时段铺一层浅蓝
-  const busy = all.filter((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && [...teachersOf(x), ...studentsOf(x)].some((id) => rows.includes(id))).sort((a, b) => a.startsAt - b.startsAt), open: [number, number][] = [];
+  const busy = all.filter((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && [...teachersOf(x), ...studentsOf(x)].some((id) => who.includes(id))).sort((a, b) => a.startsAt - b.startsAt), open: [number, number][] = [];
   let t = day + OPEN;
   for (const x of busy) { if (x.startsAt > t) open.push([t, x.startsAt]); t = Math.max(t, x.endsAt); }
   if (t < day + OPEN + LONG) open.push([t, day + OPEN + LONG]);
@@ -178,10 +178,10 @@ function Strip({ e, to, all, cancel, onPick }: { /** 点「都空」的地方就
     <div className="strip" aria-label={`${dayLabel(day)}的安排`}>
       <b>{dayLabel(day)}</b><div className="hours" aria-hidden>{[8, 12, 16, 20].map((h) => <span key={h} style={{ left: `${((h - 8) / 14) * 100}%` }}>{h}:00</span>)}</div>
       {rows.map((id, i) => <div className="strip-row" key={id}><span title={name(id)}>{short(name(id))}</span><div>
-        {open.map((x) => <u key={x[0]} className={onPick && x[1] - x[0] >= e.endsAt - e.startsAt ? "can" : undefined} style={pos(x[0], x[1])} onClick={(ev) => { const len = e.endsAt - e.startsAt; if (!onPick || x[1] - x[0] < len) return; const b = ev.currentTarget.parentElement!.getBoundingClientRect(), at = day + OPEN + Math.floor(((ev.clientX - b.left) / b.width) * LONG / (HOUR / 2)) * (HOUR / 2); onPick(Math.min(Math.max(at, x[0]), x[1] - len)); }}>{i === 0 && x === wide && rows.length > 1 && "都空"}</u>)}
-        {all.filter((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && (teachersOf(x).includes(id) || studentsOf(x).includes(id))).map((x) => <i key={x.id} style={pos(x.startsAt, x.endsAt)} title={`${clock(x.startsAt)}–${clock(x.endsAt)} ${x.title}`}>{x.endsAt - x.startsAt >= HOUR && shortTitle(x.title)}</i>)}
-        {same && <i className={to || cancel ? "was" : "to"} style={pos(e.startsAt, e.endsAt)}>{to || cancel ? "" : clock(e.startsAt)}</i>}
-        {to && <i className="to" key={to.startsAt} style={pos(to.startsAt, to.endsAt)}>{clock(to.startsAt)}</i>}</div></div>)}
+        {open.map((x) => <u key={x[0]} className={onPick && x[1] - x[0] >= e.endsAt - e.startsAt ? "can" : undefined} style={pos(x[0], x[1])} onClick={(ev) => { const len = e.endsAt - e.startsAt; if (!onPick || x[1] - x[0] < len) return; const b = ev.currentTarget.parentElement!.getBoundingClientRect(), at = day + OPEN + Math.floor(((ev.clientX - b.left) / b.width) * LONG / (HOUR / 2)) * (HOUR / 2); onPick(Math.min(Math.max(at, x[0]), x[1] - len)); }}>{i === 0 && x === wide && who.length > 1 && "都空"}</u>)}
+        {all.filter((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && (teachersOf(x).includes(id) || studentsOf(x).includes(id))).map((x) => <i key={x.id} style={pos(x.startsAt, x.endsAt)} title={`${clock(x.startsAt)}–${clock(x.endsAt)} ${x.title}`}>{x.endsAt - x.startsAt >= 1.5 * HOUR && shortTitle(x.title)}</i>)}
+        {same && <i className={to || cancel ? "was" : "to"} style={pos(e.startsAt, e.endsAt)}>{to || cancel || e.endsAt - e.startsAt < 1.5 * HOUR ? "" : clock(e.startsAt)}</i>}
+        {to && <i className="to" key={to.startsAt} style={pos(to.startsAt, to.endsAt)}>{to.endsAt - to.startsAt < 1.5 * HOUR ? "" : clock(to.startsAt)}</i>}</div></div>)}
     </div>
   );
 }

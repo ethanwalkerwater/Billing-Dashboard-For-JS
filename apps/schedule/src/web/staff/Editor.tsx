@@ -6,7 +6,7 @@ import type { Conflict } from "@/domain/conflict";
 import { itemsOf, planEntries } from "@/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel } from "@/domain/repeat";
 import type { Every, Repeat } from "@/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, redoChanges, seriesOf, draftsLike, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, meetSlots, missingIn, moveOwn, onDay, priced, sessionOf, switchKind, redoChanges, seriesOf, draftsLike, timeOf, twinsOf, uncovered, unusual } from "@/domain/staff";
 import type { EntryForm } from "@/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, weekday } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "@/domain/types";
@@ -15,6 +15,7 @@ import { call, invalidate, requestId, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { Combo, DatePick, Glyph, MonthCal, PeoplePicker, Segmented, Select, Sheet, Stepper, Switch, TimePick, arrow, useToast } from "../ui";
 import { useEntries } from "./Board";
+import { Strip } from "./Requests";
 import { conflictText, useStaff } from "./model";
 
 type Draft = Partial<EntryInput> & { teachers?: string[]; students?: string[] };
@@ -50,7 +51,10 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const rule = RULES[f.kind], family = familyOf(f.kind), day = dayStart(f.startsAt), a = minuteOfDay(f.startsAt), b = Math.round((f.endsAt - day) / MINUTE), whole = isAllDay(f);
   const dates = useMemo(() => (entry && !redo ? [day] : keptDates(rep, day)), [rep, day, entry, redo]);
   const last = dates[dates.length - 1] ?? day;
-  const near = useEntries(day - DAY, last + 2 * DAY), past = useEntries(day - 35 * DAY, day), ahead = useEntries(start, start + 90 * DAY);
+  const party = family === "meeting" && !whole && f.teachers.length + f.students.length > 1;
+  // 从哪天几点找空档：自己改日期时间才跟着变，点空档不变，不然一点就重排
+  const [seek, setSeek] = useState(start), hunt = dayStart(seek);
+  const near = useEntries((party ? Math.min(day, hunt) : day) - DAY, Math.max(last + 2 * DAY, party ? hunt + 8 * DAY : 0)), past = useEntries(day - 35 * DAY, day), ahead = useEntries(start, start + 90 * DAY);
   // 以后月份还有没发布的草稿：也算有课，不然会排重
   const nextOf = (n: number) => { const m = addMonths(monthKey(now), n); return dates.some((d) => monthKey(d) === m) && (!entry || redo) || (n === 1 && entry && draftable(f.kind)) ? `/plans?month=${m}` : null; };
   const p1 = useGet<{ plans: PlanRow[] }>(nextOf(1)).data, p2 = useGet<{ plans: PlanRow[] }>(nextOf(2)).data, p3 = useGet<{ plans: PlanRow[] }>(nextOf(3)).data;
@@ -88,7 +92,11 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const say = (l: Conflict[]) => [...new Set(l.map((c) => conflictText(c, name)))], hard = say(clash.filter((c) => c.level === "stop"));
   const soft = say(clash.filter((c) => c.level !== "stop")).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && base[0] && base[0].op !== "remove" ? f.teachers.map((t) => unusual((base[0] as { entry: EntryInput }).entry, t, people)).filter(Boolean) : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
   // 只排一次又撞了：当天还有哪几个时间不撞，直接给出来
-  const other = useMemo(() => { const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, near.entries ?? [], now, mine) : []; }, [stop, dates.length, changes, near.entries, now, mine, was]);
+  const other = useMemo(() => { if (party) return []; const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, near.entries ?? [], now, mine) : []; }, [stop, dates.length, changes, near.entries, now, mine, was]);
+  // 约会议：大家哪天几点都空；凑不齐就给来的人最多的，说清缺谁
+  const plan1 = party && dates.length === 1 && base.length === 1 && base[0].op !== "remove" ? base[0].entry : null;
+  const meets = useMemo(() => (plan1 && near.entries ? meetSlots({ ...plan1, startsAt: seek, endsAt: seek + plan1.endsAt - plan1.startsAt }, near.entries.filter((e) => !mine.has(e.id)), now) : []), [plan1, near.entries, now, mine, seek]);
+  const away = f.kind === "team" && dates.length === 1 ? [...new Set(clash.filter((c) => c.level === "stop" && c.reason === "teacher").map((c) => c.who))] : [];
   const month = monthKey(now), added = entry ? fresh : dates, toDraft = draft && draftable(f.kind) ? added.filter((d) => monthKey(d) > month) : [], months = [...new Set(added.filter((d) => monthKey(d) > month).map(monthKey))];
   // 新建时只换了类型、什么都没填，关掉不用问
   const dirty = JSON.stringify(f) !== JSON.stringify(entry ? first : switchKind(first, f.kind)) || (entry ? redo && changes.length > 0 : rep.every !== "none");
@@ -115,8 +123,8 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     if (ok) onClose();
   };
   const remove = async () => { setBusy(true); const list = [...was, ...along]; const ok = await apply({ changes: list.map((e) => ({ op: "remove", id: e.id, rev: e.rev })), done: list.length > 1 ? `已删除 ${list.length} 个` : "已删除" }); setBusy(false); if (ok) onClose(); };
-  const shift = (m: number) => set({ startsAt: day + m * MINUTE, endsAt: day + Math.min(m + b - a, 24 * 60 - 15) * MINUTE });
-  const move = (d: number) => { set({ startsAt: d + a * MINUTE, endsAt: d + b * MINUTE }); setRep((r) => (r.every === "none" ? r : { ...repeatFrom(d, r.every), gap: r.gap, by: r.by, end: r.end, count: r.count, days: r.days.length > 1 ? r.days : [weekday(d)] })); };
+  const shift = (m: number) => { setSeek(day + m * MINUTE); set({ startsAt: day + m * MINUTE, endsAt: day + Math.min(m + b - a, 24 * 60 - 15) * MINUTE }); };
+  const move = (d: number) => { setSeek(d + a * MINUTE); set({ startsAt: d + a * MINUTE, endsAt: d + b * MINUTE }); setRep((r) => (r.every === "none" ? r : { ...repeatFrom(d, r.every), gap: r.gap, by: r.by, end: r.end, count: r.count, days: r.days.length > 1 ? r.days : [weekday(d)] })); };
   const own = (id: string, k: 0 | 1, v: number) => { const t = moveOwn(timeOf(f, id), k, v), times = { ...f.times }; if (t[0] === a && t[1] === b) delete times[id]; else times[id] = t; set({ times }); };
   const setTeachers = (teachers: string[]) => { const add = teachers.find((t) => !f.teachers.includes(t)), times = { ...f.times }; if (f.kind === "evening" && add) { const g = gapFor(f); if (g[0] !== a || g[1] !== b) times[add] = g; } set({ teachers, times }); };
   const drop = (id: string) => set({ teachers: f.teachers.filter((x) => x !== id), students: f.students.filter((x) => x !== id) });
@@ -138,7 +146,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   return (
     <Sheet title={entry ? "修改日程" : "新建日程"} onClose={onClose} dirty={dirty} onSubmit={() => { if (can) void save(); }} footer={<>
       {hard.length > 0 && <div className="clashes stop" role="alert"><TriangleAlert size={15} strokeWidth={2.4} /><div><b>{changes.length ? "撞课，不能保存" : "这节课现在撞着"}</b><ul>{hard.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && hard.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {hard.length - many} 处撞课</button>}
-        {other.length > 0 && <div className="chips"><span>当天不撞的时间</span>{other.map((t) => <button type="button" key={t} onClick={() => shift(minuteOfDay(t))}>{clock(t)}</button>)}</div>}{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
+        {other.length > 0 && <div className="chips"><span>当天不撞的时间</span>{other.map((t) => <button type="button" key={t} onClick={() => shift(minuteOfDay(t))}>{clock(t)}</button>)}</div>}{away.length > 0 && f.teachers.length - away.length > 1 && <button type="button" className="btn sm" onClick={() => set({ teachers: f.teachers.filter((t) => !away.includes(t)) })}>不叫{away.length > 2 ? `这 ${away.length} 位` : away.join("、")}</button>}{badDays.length > 0 && dates.length > badDays.length && <button type="button" className="btn sm" onClick={() => setRep({ ...rep, skip: [...rep.skip, ...badDays] })}>去掉撞课的 {badDays.length} 天</button>}</div></div>}
       {soft.length > 0 && <div className="clashes note" role="status"><Info size={15} strokeWidth={2.4} /><div><ul>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</div></div>}
       {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{along.length ? `删除这 ${along.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
@@ -153,6 +161,8 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
         <Row label={f.kind === "evening" || f.kind === "drill" ? "默认时间" : "时间"}><div className="when"><DatePick now={now} value={day} onChange={move} />{!whole && <span className="tt"><TimePick label="开始" value={a} onChange={shift} />–<TimePick label="结束" from={a} value={b} onChange={(m) => set({ endsAt: day + m * MINUTE })} /></span>}{b > a && !whole && !rule.allDay && <span className="quiet len">{lengthOf(b - a)}</span>}{rule.allDay && <label className="whole">整天<Switch label="整天" on={whole} onChange={(v) => set(v ? { startsAt: day, endsAt: day + 23.5 * HOUR } : { startsAt: day + 9 * HOUR, endsAt: day + 11 * HOUR })} /></label>}</div></Row>
         {entry && !redo && f.kind !== "evening" && entry.startsAt > now && <Row label="重复"><button type="button" className="popup" onClick={() => { setRep(series!.rule); setFollow(false); setBoth(false); setRedo(true); }}>{[series?.list.length ? `${repeatText(series.rule, dayStart(entry.startsAt))}，后面还有 ${series.list.length} 次` : inDraft ? "" : "不重复", inDraft].filter(Boolean).join("，")}<Pencil size={13} /></button></Row>}
         {(!entry || redo) && <RepeatRows rep={rep} setRep={setRep} day={day} now={now} bad={bad} />}
+        {plan1 && meets.length > 0 && <Row label="空档" top><div className="meets" role="radiogroup" aria-label="大家都空的时间">{meets.map((s) => <button type="button" key={s.startsAt} role="radio" aria-checked={s.startsAt === f.startsAt} onClick={() => set({ startsAt: s.startsAt, endsAt: s.startsAt + f.endsAt - f.startsAt })}><b>{dayStart(s.startsAt) === dayStart(now) ? "今天" : WEEKDAYS[weekday(s.startsAt)]} {clock(s.startsAt)}</b><span>{s.missing.length ? `缺 ${s.missing.length > 2 ? `${s.missing.length} 位` : s.missing.map(name).map((x) => x.split(" ")[0]).join("、")}` : dayLabel(s.startsAt)}</span></button>)}</div>
+          <Strip e={{ ...plan1, id: entry?.id ?? "", rev: 0 }} to={null} all={near.entries ?? []} cancel={false} max={5} onPick={(t) => set({ startsAt: t, endsAt: t + f.endsAt - f.startsAt })} />{f.teachers.length > 5 && <p className="quiet more-who">还有 {f.teachers.length - 5} 位没画出来，「都空」已经算上</p>}</Row>}
         {rule.place && <Row label="地点"><div className="tiles" role="radiogroup" aria-label="地点" onKeyDown={(e) => arrow(e, PLACES, f.place, (place) => set({ place }))}>{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === f.place} tabIndex={p === f.place ? 0 : -1} onClick={() => set({ place: p })}>{p}</button>)}</div></Row>}
 
         {rule.students !== "none" && <Row label="学生"><PeoplePicker people={kids} picked={rule.students === "one" ? undefined : f.students} value={rule.students === "one" ? f.students : []} onChange={(v) => set({ students: rule.students === "one" ? v : [...new Set([...f.students, ...v])] })} label="学生" keep={rule.students !== "one"} placeholder={f.students.length && rule.students !== "one" ? "再加一位" : "名字或学号尾号"} /></Row>}

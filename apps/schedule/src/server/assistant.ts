@@ -5,7 +5,7 @@ import { REFUSE, mask, promptFor, readCommand, readModel, shiftIn, strip, tidy }
 import type { Intent } from "../domain/ai";
 import { cancellationTier } from "../../../course-feedback-tracker/src/cancellation/rules";
 import { patternsOf } from "../domain/plan";
-import { RULES, blankForm, buildEntry, changesOf, formOf, gapFor, lastPrice, leaveWays, sessionOf, timeOf, unusual, withCalendar } from "../domain/staff";
+import { meetSlots, RULES, blankForm, buildEntry, changesOf, formOf, gapFor, lastPrice, leaveWays, sessionOf, timeOf, unusual, withCalendar } from "../domain/staff";
 import { freeTeachers, propose } from "../domain/solver";
 import type { Ask } from "../domain/solver";
 import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
@@ -433,6 +433,12 @@ async function meet(i: Intent, ctx: Ctx, name: (id: string) => string, all: bool
   }
   let ask = "";
   if (!options.length && i.toStart !== null) { ask = "那个时间有人有课，当天最近的空："; for (let step = 30; step <= 480 && options.length < 3; step += 30) for (const m of [i.toStart - step, i.toStart + step]) if (m >= 540 && m + minutes <= 1290 && options.length < 3) { const o = at(dayStart(from) + m * MINUTE); if (o) options.push(o); } }
+  // 一个大家都空的时间都没有：给来的人最多的，写明缺谁
+  if (!options.length && !ask) for (const s of meetSlots(buildEntry({ ...blankForm(kind, dayStart(from) + a * MINUTE), teachers, students: i.students, endsAt: dayStart(from) + (a + minutes) * MINUTE }, undefined, ctx.people), entries, ctx.now, Math.max(1, Math.round((to - dayStart(from)) / DAY)), 3)) {
+    const left = teachers.filter((t) => !s.missing.includes(t)); if (left.length < 2 || s.missing.some((x) => i.students.includes(x))) continue;
+    const entry = buildEntry({ ...blankForm(kind, s.startsAt), teachers: left, students: i.students, endsAt: s.startsAt + minutes * MINUTE }, undefined, ctx.people);
+    options.push({ title: `${dayLabel(s.startsAt)}${WEEKDAYS[weekday(s.startsAt)]} ${span(s.startsAt, entry.endsAt)}`, detail: `缺 ${s.missing.length > 3 ? `${s.missing.length} 位` : s.missing.map(name).join("、")}`, changes: [{ op: "create", entry }], warnings: [] }); ask = "没有大家都空的时间，下面是来的人最多的：";
+  }
   const heard = `约${gap(who)}开${what}，${minutes % 60 ? `${minutes} 分钟` : `${minutes / 60} 小时`}`;
   return options.length ? { heard, ...(ask ? { ask } : {}), groups: [{ title: "", options }] } : { heard, groups: [], ask: `${daysOf(i, from, to)}没有大家都空的时间。` };
 }

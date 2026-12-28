@@ -239,6 +239,22 @@ export function freeStarts(e: EntryInput, all: Entry[], now: number, skip: Reado
   for (let m = 9 * 60; m * MINUTE + len <= 21.5 * HOUR; m += 30) { const startsAt = day + m * MINUTE; if (startsAt > now && !findConflicts({ ...e, startsAt, endsAt: startsAt + len }, all, skip).length) out.push(startsAt); }
   return out.sort((a, b) => Math.abs(a - e.startsAt) - Math.abs(b - e.startsAt)).slice(0, max).sort((a, b) => a - b);
 }
+export interface MeetSlot { startsAt: number; /** 这个时间来不了的人 */ missing: string[] }
+/** 约会议：往后几天每天挑一个来的人最多的时间，差不多时挑离想要的钟点近的；都能来的排前面 */
+export function meetSlots(e: EntryInput, all: Entry[], now: number, days = 7, max = 6): MeetSlot[] {
+  const len = e.endsAt - e.startsAt, first = Math.max(dayStart(e.startsAt), dayStart(now)), want = e.startsAt - dayStart(e.startsAt), near = all.filter((x) => x.startsAt < first + (days + 1) * DAY && x.endsAt > first), out: MeetSlot[] = [];
+  for (let d = first; d < first + days * DAY; d += DAY) {
+    let best: MeetSlot | null = null;
+    const on = near.filter((x) => x.startsAt < d + DAY && x.endsAt > d), far = (t: number) => Math.abs(t - d - want) + (t - d + len > 19 * HOUR ? 6 * HOUR : 0); // 晚上开会是没办法时才选
+    for (let m = 9.5 * HOUR; m + len <= 21 * HOUR; m += HOUR / 2) {
+      const startsAt = d + m; if (startsAt <= now) continue;
+      const missing = [...new Set(findConflicts({ ...e, startsAt, endsAt: startsAt + len }, on).filter((c) => c.reason !== "travel").map((c) => c.who))];
+      if (!best || missing.length < best.missing.length || (missing.length === best.missing.length && far(startsAt) < far(best.startsAt))) best = { startsAt, missing };
+    }
+    if (best) out.push(best);
+  }
+  return out.sort((a, b) => a.missing.length - b.missing.length || a.startsAt - b.startsAt).slice(0, max);
+}
 /** 改一个人的到离时间：只动开始时结束不跟着跑，除非开始已经晚过结束 */
 export function moveOwn([a, b]: [number, number], k: 0 | 1, v: number): [number, number] {
   return k === 1 ? [a, v] : [v, v < b ? b : Math.min(v + 60, 24 * 60 - 15)];
