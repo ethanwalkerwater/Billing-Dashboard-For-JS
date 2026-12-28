@@ -34,7 +34,7 @@ function dice(seed: number) {
 }
 type Fields = Record<string, unknown>;
 
-export function buildDemo() {
+export function buildDemo(more: Partial<Deps> = {}) {
   const rnd = dice(20261223);
   const pick = <T>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)];
   const store = new MemoryStore(), feishu = new FakeFeishu(), snap = new MemorySnap();
@@ -162,7 +162,7 @@ export function buildDemo() {
   const secrets = new Map<string, Session>();
   const deps: Deps = {
     store, feishu, snap, now, newId,
-    token: { sign: (s) => { const t = `demo-${s.a}`; secrets.set(t, s); return t; }, verify: (t) => secrets.get(t) ?? null, hash: (s) => `h:${s}` },
+    token: { sign: (s) => { const t = `demo-${s.a}`; secrets.set(t, s); return t; }, verify: (t) => secrets.get(t) ?? null, hash: (s) => `h:${s}` }, ...more,
   };
   const api = createApi(deps);
   const accounts: Account[] = (["staff", "teacher", "family"] as const).map((role) => ({ id: role, role, name: { staff: "周教务", teacher: "Emma Zhou", family: "林听澜妈妈" }[role], people: { staff: [], teacher: ["Emma Zhou"], family: ["stu0", "stu14"] }[role], ver: 1, active: true, inviteHash: null, inviteUntil: 0, wx: role === "family" ? ["w1", "w2"] : [], feishuUid: null }));

@@ -136,9 +136,9 @@ test("发给大模型的话里没有真名；模型编的代号和离谱日期�
   for (const p of people.slice(0, 2)) assert.ok(!prompt.includes(p.name.split(" ")[0]));
   assert.ok(!prompt.includes("Chris"));
   const token = [...names].find(([, p]) => p.id === "s1")![0];
-  const i = readModel(`好的：{"type":"arrange","students":["${token}","S99"],"perWeek":99,"minutes":90,"fromDate":"1999-01-01","subject":"炼金术"}`, names, ["IG数学"], now);
+  const { intent: i } = readModel(`好的：{"type":"arrange","students":["${token}","S99"],"perWeek":99,"minutes":90,"fromDate":"1999-01-01","subject":"炼金术"}`, names, ["IG数学"], now);
   assert.deepEqual([i.type, i.students, i.perWeek, i.minutes, i.from, i.subject], ["arrange", ["s1"], null, 90, null, ""]);
-  assert.equal(readModel("不会", names, [], now).type, "unknown");
+  assert.equal(readModel("不会", names, [], now).intent.type, "unknown");
   assert.equal(DAY, 24 * HOUR);
 });
 

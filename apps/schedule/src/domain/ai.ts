@@ -1,4 +1,4 @@
-import { DAY, MINUTE, addMonths, dateKey, dayStart, monthKey, monthRange, parseDate, weekday, weekStart } from "./time";
+import { DAY, MINUTE, addMonths, dateKey, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, parseDate, weekday, weekStart } from "./time";
 import type { Kind, Person } from "./types";
 import { PLACES } from "./types";
 
@@ -173,6 +173,9 @@ function readRange(s: string, now: number, weekly = false): [number | null, numb
       if (to !== null && to > base) return [from, to];
     }
   }
+  // 「元旦前」「12月30号之前」：从今天到前一天，不是那一天
+  const till = /([^，,。；;]*(?:[号日]|[周期拜][一二三四五六日天]))\s*(?:之前|以前|前(?!天|面))/.exec(s), stop = till && readDay(till[1], now);
+  if (stop && stop > dayStart(now) && !/到|至|从/.test(till![1])) return [dayStart(now), stop];
   const month = /下个?月/.test(s) ? addMonths(monthKey(now), 1) : /(这|本)个?月/.test(s) ? monthKey(now) : null;
   if (month) return monthRange(month);
   const m = new RegExp(`${N}月(?!${N}[号日])`).exec(s);
@@ -268,7 +271,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
   }
   out.subject = [...subjects].sort((a, b) => b.length - a.length).find((x) => x && s.toLowerCase().includes(x.toLowerCase())) ?? "";
   if (!out.subject) Object.assign(out, halfSaid(s, subjects));
-  const sub = / (T\d+) (?:老师)?(?:来|去)?(?:顶上|顶班|顶|代课|代班|代|替|接着)/.exec(masked) ?? /(?:让|请|由|换成?) (T\d+) /.exec(masked);
+  const sub = / (T\d+) (?:老师)?(?:来|去)?(?:顶上|顶班|顶|代课|代班|代|替|接着)/.exec(masked) ?? /(?:让|请|由|换成?|移到|移给|转给|交给|挪给) (T\d+) /.exec(masked);
   if (sub && out.teachers.length > 1) { out.cover = names.get(sub[1])!.id; out.teachers = out.teachers.filter((t) => t !== out.cover); }
   // 「林听澜的课换成沈知远上」
   const swapTo = out.students.length && out.teachers.length === 1 && !out.cover ? /的.{0,8}(?:让|由|换成?|改成|换给) (T\d+) (?:老师)?(?:来|去)?(?:上|教|代|带|顶|\s*$)/.exec(masked) : null;
@@ -278,7 +281,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
   const total = !per && !/每/.test(s) && new RegExp(`(?:^|[^第\\d一二两三四五六七八九十])${N}(?:节|次)`).exec(s);
   if (total) out.times = digit(total[1]); else if (!per && /[加补排]节/.test(s)) out.times = 1;
   // 「从下周一开始每周二、四」：每周的才是要排的那几天
-  const days = /(每)(?:个)?(?:周|星期)([一二三四五六日天](?:[、,和\s]?(?:周|星期)?[一二三四五六日天](?![点节个次十对]))*)/.exec(s) ?? /(每)?(?:个)?(?:周|星期)([一二三四五六日天](?:[、,和\s]?(?:周|星期)?[一二三四五六日天](?![点节个次十对]))*)/.exec(s);
+  const days = /(每)(?:个)?(?:周|星期)([一二三四五六日天](?!次)(?:[、,和\s]?(?:周|星期)?[一二三四五六日天](?![点节个次十对]))*)/.exec(s) ?? /(每)?(?:个)?(?:周|星期)([一二三四五六日天](?!次)(?:[、,和\s]?(?:周|星期)?[一二三四五六日天](?![点节个次十对]))*)/.exec(s);
   if (days && (/每|、|和/.test(days[0]) || days[2].length > 1)) out.weekdays = [...new Set([...days[2].matchAll(/[一二三四五六日天]/g)].map((x) => CN[x[0]] - 1))];
   if (/周末/.test(s)) out.weekdays = [5, 6];
   if (/工作日|平时/.test(s)) out.weekdays = [0, 1, 2, 3, 4];
@@ -326,7 +329,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
   out.kinds = ([["one", /一对一(?!会)|1\s*[vV对]\s*1/], ["group", /班课/], ["evening", /晚托/], ["drill", /自习|刷题/], ["exam", /模考|考试/]] as [Kind, RegExp][]).filter(([, r]) => r.test(s)).map(([k]) => k);
   out.nth = /最后(?:一|那)节|最晚(?:的|那|一)/.test(s) ? "last" : /第一节|最早(?:的|那|一)|头一节/.test(s) ? "first" : "";
   out.meets = /例会|会议|家长会|开会|面谈|的会|会都|会全/.test(s);
-  out.extra = /(?:跟|和|同|照|像)[^，,。；;]{0,8}(?:一样|相同)|老时间|收(?:一半|全[款价部]|[\d一二三四五六七八九十]+\s*%)|如果[^，,。；;]*/.exec(s)?.[0] ?? extraOf(s, subjects);
+  out.extra = /(?:跟|和|同|照|像)[^，,。；;]{0,8}(?:一样|相同)|老时间|收(?:一半|全[款价部]|[\d一二三四五六七八九十]+\s*%)|如果[^，,。；;]*|晚到|早走|加到/.exec(s)?.[0] ?? extraOf(s, subjects);
   /** 说的是哪一节：有几点就是那一节，只说下午就是那个下午 */
   const which = (t: string): [number, number][] => { const c = readClock(t), p = part(t); if (c !== null && /[点半刻\d]\s*(?:之后|后面|往后)/.test(t)) return [[c, 1440]]; if (c !== null && /[点半刻\d]\s*(?:之前|以前|前面)/.test(t)) return [[0, c]]; return c !== null ? [[c, c + 1]] : p ? [p] : []; };
 
@@ -347,7 +350,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
   }
   // 「某某明天有空吗」问的是学生：把他那几天的课列出来
   else if (out.students.length && !out.teachers.length && /有空|没空|空不空/.test(s) && !/排|加|补|取消|改|挪/.test(s)) out.type = "list";
-  else if ((names.size || (range && range[1] - (range[0] ?? now) <= DAY)) && !/排|加|取消|改|挪|教室/.test(s) && (/谁值班|几节|哪些课|课有哪些|什么课|有课吗|有没有课|什么安排/.test(s) || /看.*课表/.test(s) || /[哪几]节?.{0,3}(?:没上|上了)/.test(s))) out.type = "list";
+  else if ((names.size || (range && range[1] - (range[0] ?? now) <= DAY)) && !/排|加|取消|改|挪|教室/.test(s) && (/谁值班|几节|多少节|哪些课|课有哪些|什么课|有课吗|有没有课|什么安排/.test(s) || /看.*课表/.test(s) || /[哪几]节?.{0,3}(?:没上|上了)/.test(s))) out.type = "list";
   else if (out.students.length && (out.cover && !out.teachers.length || /换(?:个|一个|一位|位|下|别的)?老师/.test(s))) { out.type = "sub"; out.only = which(s); }
   else if (names.size && /晚托/.test(s) && /加|排|安排|值/.test(s) && !/取消|请假|每/.test(s)) {
     out.type = "join";
@@ -401,41 +404,89 @@ export function readCommand(text: string, people: Person[], now: number, subject
 }
 
 /** 给大模型的说明。代号由 mask 生成，回来后再换回真人 */
-export function promptFor(masked: string, now: number, subjects: string[]): string {
-  return `你把教务老师的一句话读成 JSON，只输出 JSON，不解释。今天是 ${dateKey(now)}，周${"一二三四五六日"[weekday(now)]}，北京时间。
-字段：type（arrange 给学生排课 / leave 老师请假找代课 / cancel 取消某人的课或学生请假 / who 查某个时间哪些老师有空 / move 改一节课的时间 / plan 按本月规律起草下月课表 / free 查老师空闲 / unknown）、students（S 开头的代号数组）、teachers（T 开头的代号数组）、subject（只能取：${subjects.slice(0, 80).join("、")}；没提就空串）、perWeek（每周几次，没说为 null）、minutes（一次多少分钟，没说为 null）、weekdays（0=周一…6=周日，没限定为空数组）、windowStart 和 windowEnd（当天可排时间 "HH:MM"，没说为 null）、fromDate 和 toDate（涉及日期 "YYYY-MM-DD"，含首尾，没说为 null）、moveToDate、moveToTime（改到哪天几点，没有为 null）。
-S1、T1 这类代号代表人，原样填回，不要编造没出现的代号。
-这句话：${masked}`;
+export function promptFor(masked: string, now: number, subjects: string[], before: string[] = []): string {
+  const cal = Array.from({ length: 48 }, (_, i) => dayStart(now) + (i - 2) * DAY).map((d) => `${dateKey(d)}周${"一二三四五六日"[weekday(d)]}`).join(" ");
+  return `你帮培训学校的教务把一句中文读成 JSON。只输出 JSON，不解释。
+现在是 ${dateKey(now)} 周${"一二三四五六日"[weekday(now)]} ${fromMinutes(minuteOfDay(now))}（北京时间）。日历：${cal}。「这周」「下周」按周一开始算；只说「周六」就是还没过去的最近一个周六。
+S1、T1 这类代号代表学生、老师，原样填回，不许编造。
+
+type 只能取一个：
+arrange 给学生排新课、加课、补课 | meet 约会议、家长会、和家长聊 | join 把人加进晚托或安排晚托值班 | leave 老师来不了、某位老师的课要换人上（不管有没有说清怎么处理） | sub 学生的课换老师 | cancel 取消课、学生请假 | closed 某天的课全部取消、停课（没点名某个人）| move 把已有的课改到别的时间 | place 把已有的课改网课或换校区 | who 问哪些老师有空（问「谁请假」不算，用 unknown） | free 问某位老师什么时候有空 | list 问某人有哪些课 | plan 按平时的规律起草下个月课表 | unknown 都不是
+
+字段（没说的一律 null 或空数组，不要猜）：
+students、teachers：代号数组。leave 时 teachers 是来不了的那位；arrange、meet 时是要来的老师；不要的老师放 avoid
+cover：点名来代课或接手的老师代号
+avoid：明确不要的老师代号数组
+allTeachers：说的是不是全体老师
+subject：只能取：${subjects.slice(0, 80).join("、")}。只说了大概（如「数学」「雅思」）就填 null，原话放 subjectSaid
+subjectSaid：原话里的科目
+times：一共几节；perWeek：每周几次；minutes：一次多少分钟
+dates：明确点到的日子数组 "YYYY-MM-DD"（「周二和周四」这种一次性的也展开成日期）
+from、to：日期范围，含首尾 "YYYY-MM-DD"，照日历写对年份。说了「这周、下周、这个月、下个月、一月份、某日之前」都要填：「这周」从今天到周日，「下周」从下周一到下周日，「30号之前」从今天到前一天。每周重复但没说到哪天，to 填 null
+weekdays：每周重复的周几，0=周一…6=周日；「周末」=[5,6]，「工作日」=[0,1,2,3,4]
+skipDates：说了要避开、保留不动的日子数组
+start：要排的时间，或说的是哪一节课的开始时间 "HH:MM"。「下午三点」=15:00，「晚上七点半」=19:30；没说上下午时，1–8 点按下午算
+partFrom、partTo：只说了「上午、下午、晚上」或一个可选范围时填 "HH:MM"（上午 09:00–12:00，下午 12:00–18:00，晚上 18:00–21:30）
+toDate、toTime、toPartFrom、toPartTo：move 时要改到的日期、时间、时段
+shift：move 时整体往后挪多少分钟（往前为负，一天=1440）
+every：是不是「以后每次都改」
+place：文定、滨江、杨浦、松江、徐滨、网课 之一
+kinds：只针对某类课时填，取 one 一对一、group 班课、drill 刷题自习、evening 晚托、exam 考试模考
+nth：「第一节」填 first，「最后一节」填 last
+sick：是不是因为生病
+rest：句子里还要做的第二件事，原话照抄；没有就空串
+missed：你没法用上面字段表达、但会影响结果的要求，原话照抄；时间、人、原因已经填进字段的不算，「帮忙处理一下」「看看」这类客气话不算；没有就空串
+unsure：只有缺了关键信息、完全没法往下做时，才用一句中文问教务；能按常理理解就按常理做，留空串（没说科目、老师、几点都不用问，系统会自己找）
+${before.length ? `前面已经说过（这句是在接着说，没重复的条件沿用前面的，合并成完整意图）：${before.map((x) => `「${x}」`).join("")}\n` : ""}这句话：${masked}`;
 }
 
+export interface ModelRead { /** 说的是全体老师 */ all: boolean; intent: Intent; rest: string; missed: string; unsure: string; sick: boolean }
 /** 大模型的输出不可信：代号必须是我们给的，日期和数字都要合理，不合格的字段丢掉 */
-export function readModel(raw: string, names: Map<string, Person>, subjects: string[], now: number): Intent {
-  const out = blankIntent();
+export function readModel(raw: string, names: Map<string, Person>, subjects: string[], now: number): ModelRead {
+  const out = blankIntent(), bad: ModelRead = { all: false, intent: out, rest: "", missed: "", unsure: "", sick: false };
   let j: Record<string, unknown>;
-  try { j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) as Record<string, unknown>; } catch { return out; }
-  const pick = (v: unknown, role: Person["role"]) => (Array.isArray(v) ? v : []).map((x) => names.get(String(x))).filter((p): p is Person => p?.role === role).map((p) => p.id);
+  try { j = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1)) as Record<string, unknown>; } catch { return bad; }
+  const list = (v: unknown) => (Array.isArray(v) ? v : typeof v === "string" && v ? [v] : []), str = (v: unknown) => (typeof v === "string" && v !== "null" ? v.slice(0, 120) : "");
+  const pick = (v: unknown, role: Person["role"]) => [...new Set(list(v).map((x) => names.get(String(x).trim())).filter((p): p is Person => p?.role === role).map((p) => p.id))];
   const day = (v: unknown) => {
     const t = typeof v === "string" && /^20\d{2}-\d{2}-\d{2}$/.test(v) ? parseDate(v) : NaN;
     return t > now - 60 * DAY && t < now + 400 * DAY ? t : null;
   };
+  const days = (v: unknown) => [...new Set(list(v).map(day).filter((x): x is number => x !== null))].sort((a, b) => a - b);
   const hm = (v: unknown) => (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? Number(v.slice(0, 2)) * 60 + Number(v.slice(3)) : null);
   const int = (v: unknown, lo: number, hi: number) => (Number.isInteger(v) && (v as number) >= lo && (v as number) <= hi ? (v as number) : null);
-  out.students = pick(j.students, "student");
-  out.teachers = pick(j.teachers, "teacher");
-  out.subject = subjects.includes(String(j.subject)) ? String(j.subject) : "";
-  out.perWeek = int(j.perWeek, 1, 7);
-  out.minutes = int(j.minutes, 30, 360);
-  out.weekdays = (Array.isArray(j.weekdays) ? j.weekdays : []).filter((x): x is number => int(x, 0, 6) !== null);
-  const a = hm(j.windowStart), b = hm(j.windowEnd);
-  if (a !== null && b !== null && b > a) out.window = [a, b];
-  out.from = day(j.fromDate);
-  const to = day(j.toDate);
-  out.to = to !== null && out.from !== null && to >= out.from ? to + DAY : out.from === null ? null : out.from + DAY;
-  out.toDay = day(j.moveToDate);
-  out.toStart = hm(j.moveToTime);
-  const people = out.students.length + out.teachers.length;
-  const ok: Record<string, boolean> = { arrange: out.students.length > 0, leave: out.teachers.length > 0, cancel: people > 0, who: true, free: out.teachers.length > 0, plan: true, move: people > 0 && (out.toDay !== null || out.toStart !== null) };
-  if (ok[String(j.type)]) out.type = j.type as Intent["type"];
-  return out;
+  const pair = (x: unknown, y: unknown): [number, number] | null => { const a = hm(x), b = hm(y); return a !== null && b !== null && b > a ? [a, b] : null; };
+  out.students = pick(j.students, "student"); out.teachers = pick(j.teachers, "teacher"); out.skip = pick(j.avoid, "teacher"); out.cover = pick(j.cover, "teacher")[0] ?? null;
+  out.teachers = out.teachers.filter((t) => !out.skip.includes(t) && t !== out.cover);
+  out.subject = subjects.includes(str(j.subject)) ? str(j.subject) : "";
+  if (!out.subject && str(j.subjectSaid)) { const w = str(j.subjectSaid).toLowerCase(); out.said = str(j.subjectSaid); out.maybe = subjects.filter((x) => x.toLowerCase().includes(w)); if (out.maybe.length === 1) { out.subject = out.maybe[0]; out.said = ""; out.maybe = []; } }
+  out.times = int(j.times, 1, 60); out.perWeek = int(j.perWeek, 1, 7); out.minutes = int(j.minutes, 15, 720);
+  out.weekdays = [...new Set(list(j.weekdays).filter((x): x is number => int(x, 0, 6) !== null))].sort();
+  const dates = days(j.dates), start = hm(j.start), part = pair(j.partFrom, j.partTo), to = day(j.to);
+  out.from = day(j.from); out.to = to !== null && (out.from === null || to >= out.from) ? to + DAY : null;
+  if (dates.length === 1) { out.from = dates[0]; out.to = dates[0] + DAY; } else if (dates.length > 1) { out.days = dates; out.from = dates[0]; out.to = dates.at(-1)! + DAY; }
+  if (dates.length) { out.weekdays = []; out.perWeek = null; }
+  out.off = days(j.skipDates).map((d): [number, number] => [d, d + DAY]);
+  out.kinds = list(j.kinds).filter((k): k is Kind => ["one", "group", "drill", "evening", "exam"].includes(String(k)));
+  out.nth = j.nth === "first" || j.nth === "last" ? j.nth : "";
+  out.place = PLACES.includes(str(j.place)) ? str(j.place) : ""; out.every = j.every === true;
+  const type = String(j.type), n = out.students.length + out.teachers.length;
+  if (["arrange", "meet", "join", "who", "free"].includes(type)) {
+    out.toStart = start; out.window = start === null ? part : null;
+    // 几点到几点有空、几点到几点上课：时长跟着时段走
+    if (type === "who" && start === null && part) { out.toStart = part[0]; out.minutes = part[1] - part[0]; out.window = null; }
+    if (out.weekdays.length && !out.perWeek && out.weekdays.length < 5 && !(out.weekdays.join() === "5,6" && out.times === 1)) out.perWeek = out.weekdays.length;
+    if (dates.length > 1 && !out.times) out.times = dates.length;
+    if (type === "who" && start !== null && !out.minutes) { const b = hm(j.partTo); if (b !== null && b > start) out.minutes = b - start; }
+  } else out.only = start !== null ? [[start, start + 1]] : part ? [part] : [];
+  // 只说了「元旦前」：从今天算起
+  if (out.from === null && out.to !== null && out.to > now) out.from = dayStart(now);
+  if (type === "move") {
+    out.toDay = day(j.toDate); out.toStart = hm(j.toTime); out.window = pair(j.toPartFrom, j.toPartTo); out.shift = int(j.shift, -20160, 20160);
+    if (out.every) { out.weekdays = dates.length === 1 ? [weekday(dates[0])] : out.weekdays; out.from = out.to = null; }
+  }
+  const ok: Record<string, boolean> = { arrange: out.students.length > 0, meet: out.teachers.length > 0 || j.allTeachers === true, join: n > 0, leave: out.teachers.length > 0, sub: out.students.length > 0, cancel: n > 0, closed: n === 0 && out.from !== null, who: true, free: out.teachers.length > 0, list: n > 0, plan: true, place: n > 0 && !!out.place, move: n > 0 && (out.toDay !== null || out.toStart !== null || out.window !== null || !!out.shift) };
+  if (ok[type]) out.type = type as Intent["type"];
+  return { all: j.allTeachers === true, intent: out, rest: str(j.rest), missed: str(j.missed), unsure: str(j.unsure), sick: j.sick === true };
 }
 export const minutesOf = (ms: number) => ms / MINUTE;

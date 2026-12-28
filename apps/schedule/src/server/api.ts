@@ -453,7 +453,7 @@ export function createApi(deps: Deps) {
       if (proposal.plan && (await plansOf(proposal.plan.month)).some((p) => proposal.plan!.students.includes(p.studentId) && p.status === "published")) delete proposal.plan;
       // 自动执行只放行最稳的：一组、一个方案、没有任何提醒
       const only = proposal.groups.length === 1 && proposal.groups[0].options.length === 1 ? proposal.groups[0].options[0] : null;
-      if (me.core.settings.aiAuto && me.core.settings.phase >= 3 && !proposal.plan && only && !proposal.groups[0].hold && !only.warnings.length && !proposal.ask && !proposal.next && !proposal.inPlan && !proposal.careful && only.changes.every((c) => c.op !== "remove")) {
+      if (me.core.settings.aiAuto && proposal.by === "rules" && me.core.settings.phase >= 3 && !proposal.plan && only && !proposal.groups[0].hold && !only.warnings.length && !proposal.ask && !proposal.next && !proposal.inPlan && !proposal.careful && only.changes.every((c) => c.op !== "remove")) {
         const done = await settle(only.changes, true, () => apply(deps, me.account.name, only.changes, { requestId: `ai-direct-${newId()}`, via: "ai" }));
         return ok({ proposal, applied: true, logs: done.logs, closed: done.closed });
       }

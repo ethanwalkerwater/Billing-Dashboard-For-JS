@@ -583,3 +583,15 @@ test("AI：「别、除了、不动」不能听反；按时段取消只取消那
   assert.ok((await ask("给林知夏找周末两小时补IG数学")).groups[0].options.every((o) => o.changes.length === 1), "没说几节就是一节");
   assert.match((await ask("把林知夏12月29日的课换成陈老师以外的老师上")).heard, /换老师/);
 });
+
+test("规则读不懂才问大模型：发出去的没有真名；没用上的要求写明且不替人选；它不回应就照规则说", async () => {
+  type P = { proposal: { by: string; heard: string; ask?: string; next?: string; groups: { hold?: boolean }[] } };
+  const sent: string[] = [], reply = (o: object) => async (p: string) => { sent.push(p); const k = /这句话：.*?(S\d+)/s.exec(p)![1]; return JSON.stringify({ students: [k], ...o }); };
+  const a = await setup(3, { llm: reply({ type: "arrange", subject: "IG数学", times: 1, dates: ["2026-12-29"], missed: "想坐窗边" }) });
+  const r = (await a.call("教务", "POST", "/ai", { text: "林知夏 IG数学 29号 想坐窗边" })).body as P;
+  assert.equal(sent.length, 1); assert.ok(!sent[0].includes("林知夏"));
+  assert.equal(r.proposal.by, "model"); assert.match(r.proposal.heard, /想坐窗边/); assert.ok(r.proposal.groups.length && r.proposal.groups.every((g) => g.hold));
+  await a.call("教务", "POST", "/ai", { text: "给林知夏下个月每周二、四晚上排两小时IG数学" }); assert.equal(sent.length, 1);
+  const b = await setup(3, { llm: async () => { throw new Error("超时"); } }), x = await b.call("教务", "POST", "/ai", { text: "林知夏 IG数学 29号 想坐窗边" });
+  assert.equal(x.status, 200); assert.match((x.body as P).proposal.ask ?? "", /没听懂/);
+});
