@@ -30,6 +30,7 @@ async function refresh(url) {
   const old = await (await cache.match(url))?.text();
   const response = await fetch(url, { cache: 'no-cache' });
   if (response.status === 404) await cache.delete(url);
+  if (response.redirected) return Response.redirect(response.url); // 跳转过的不能直接交给页面，也不存
   if (!response.ok) return response;
   const html = await response.clone().text();
   if (html === old) return response;

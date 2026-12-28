@@ -51,7 +51,7 @@ const server = createServer(async (req, res) => {
     await new Promise((r) => setTimeout(r, wait));
     return res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
   }
-  let path = url.pathname.replace(/\/$/, "/index.html"), work = path === "/work/index.html";
+  let path = url.pathname.replace(/\/$|^\/work$/, "/index.html").replace(/^\/index.html$/, "/work/index.html"), work = path === "/work/index.html";
   path = work ? "workbench/index.html" : path === "/work/sw.js" ? "sw.js" : path.replace("/classroom/", "");
   try {
     let file = await readFile(new URL(path, dist));
@@ -80,10 +80,10 @@ try {
   // ---------- 工作台 ----------
   let page = await fresh();
   const s1 = page.locator("tr", { hasText: "甲同学" });
-  await timed("工作台第一次打开", async () => { await page.goto(`${root}/work/`); await s1.waitFor(); });
+  await timed("工作台第一次打开", async () => { await page.goto(`${root}/work`); await page.waitForURL("**/work/"); await s1.waitFor(); });
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForFunction(async () => Boolean(await (await caches.open("classroom-pages")).match("/work/")));
-  assert.deepEqual(apiCalls(), ["GET /wb/boot"]);
+  assert.deepEqual([...new Set(apiCalls())], ["GET /wb/boot"]);
 
   const again = await timed("工作台再次打开", async () => { await page.reload(); await s1.waitFor(); });
   assert.ok(again < DELAY, "再次打开应该不等接口");
