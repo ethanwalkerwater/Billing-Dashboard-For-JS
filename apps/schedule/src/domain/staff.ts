@@ -6,7 +6,7 @@ import { MAX_TIMES, datesOf, repeatFrom } from "./repeat";
 import type { Repeat } from "./repeat";
 import { coverFor, propose } from "./solver";
 import { DAY, HOUR, MINUTE, WEEKDAYS, clock, dayLabel, dayStart, monthKey, span, weekday } from "./time";
-import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "./types";
+import { KINDS, ONLINE, familyOf, isCancelled, studentsOf, teachersOf } from "./types";
 import type { Change, ChangeRequest, Entry, EntryInput, Kind, Person, PlanItem, Seat } from "./types";
 
 /** 家长孩子的英文名留着太长，块里只写中文名 */
@@ -322,4 +322,20 @@ export function nightOf(kids: Entry[], duty: Entry[]): { counts: { from: number;
   for (const c of counts) { let at = c.from; for (const t of [...duty].sort((a, b) => a.startsAt - b.startsAt)) { if (t.endsAt <= at || t.startsAt >= c.to) continue; if (t.startsAt > at) gaps.push([at, t.startsAt]); at = Math.max(at, t.endsAt); } if (at < c.to) gaps.push([at, c.to]); }
   // 相邻的接成一段
   return { counts, total: here.reduce((n, e) => n + size(e), 0), gaps: gaps.reduce<[number, number][]>((l, g) => { const p = l.at(-1); if (p && p[1] === g[0]) p[1] = g[1]; else l.push([...g]); return l; }, []) };
+}
+
+/** 一个人这段时间上多少：取消的、占用的不算；值班算小时不算节 */
+export function tallyOf(list: Entry[]): { lessons: number; hours: number; meets: number; by: [string, number][] } {
+  const live = list.filter((e) => !isCancelled(e) && familyOf(e.kind) !== "block"), taught = live.filter((e) => familyOf(e.kind) === "lesson"), by = new Map<string, number>();
+  for (const e of taught.filter(isClass)) by.set(e.title, (by.get(e.title) ?? 0) + 1);
+  return { lessons: taught.filter(isClass).length, hours: Math.round(taught.reduce((n, e) => n + (e.endsAt - e.startsAt) / HOUR, 0) * 10) / 10, meets: live.length - taught.length, by: [...by].sort((a, b) => b[1] - a[1]) };
+}
+
+/** 复制给本人看的课表。给家长的不写别的学生，也不写钱 */
+export function sheetText(p: Person, list: Entry[], name: (id: string) => string): string {
+  const mine = (e: Entry) => e.seats.filter((s) => (p.role === "teacher" ? s.teachers : s.students).includes(p.id)), family = p.role === "student";
+  const rows = list.filter((e) => familyOf(e.kind) !== "block" && !(family && familyOf(e.kind) === "meeting" && e.kind !== "parent") && mine(e).some((s) => !s.cancel)).sort((a, b) => a.startsAt - b.startsAt);
+  if (!rows.length) return `${short(p.name)}这段时间没有课`;
+  const days = [...new Set(rows.map((e) => dayStart(e.startsAt)))], n = rows.filter((e) => familyOf(e.kind) === "lesson").length;
+  return [`${short(p.name)}的课表，${dayLabel(rows[0].startsAt)}${days.length > 1 ? `到${dayLabel(rows[rows.length - 1].startsAt)}` : ""}，共 ${n} 节课`, ...days.flatMap((d) => ["", `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`, ...rows.filter((e) => dayStart(e.startsAt) === d).map((e) => [`${span(e.startsAt, e.endsAt)} ${e.title}`, family ? teachersOf(e).join("、") : studentsOf(e).map((id) => short(name(id))).join("、"), e.place && (e.place === ONLINE ? "网课" : `${e.place}校区`)].filter(Boolean).join("，"))])].join("\n");
 }

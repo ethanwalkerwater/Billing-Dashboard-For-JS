@@ -1,6 +1,6 @@
 import { matches } from "../src/domain/pinyin";
 import { feeHint } from "../src/domain/agenda";
-import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, shortTitle, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
+import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, missingIn, nightOf, priced, sessionOf, settledBy, sheetText, shortTitle, tallyOf, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { assemble, classify, readRow, reconcile, makeSeats, reseat, rowsOf, writeRow } from "../src/domain/feishu";
@@ -418,4 +418,13 @@ test("再点开重复课：认得出每天、每周几天、隔周；存完就�
   for (const c of r.changes) if (c.op === "remove") left.delete(c.id); else left.set(c.op === "update" ? c.id : `new${n++}`, dateKey(c.entry.startsAt));
   assert.deepEqual([...left.values()].sort(), want);
   assert.equal(draftsLike(all[0], [on("2027-01-06"), on("2027-01-13")]), "1 月草稿里 2 次");
+});
+
+test("复制给家长的课表不写别的学生和单价；取消的不算进课时", () => {
+  const seat = (student: string, o = {}) => ({ rid: null, teachers: ["甲"], students: [student], types: [], method: "班课", price: "700", cancel: "", promo: "", info: "", tz: null, calendar: "", ...o });
+  const e = (id: string, day: string, seats: ReturnType<typeof seat>[], kind: Kind = "group"): Entry => ({ id, kind, title: "AP微积分", startsAt: at(day, "17:00"), endsAt: at(day, "19:00"), place: "文定", seats, rev: 1 });
+  const all = [e("a", "2026-12-25", [seat("s1"), seat("s2")]), e("b", "2026-12-26", [seat("s1", { cancel: "提前取消-0%" })], "one")];
+  const text = sheetText({ id: "s1", role: "student", name: "小安 Ann", active: true }, all, (x) => ({ s1: "小安 Ann", s2: "小宁" })[x] ?? x);
+  assert.match(text, /共 1 节课/); assert.match(text, /12月25日 周五\n17:00–19:00 AP微积分，甲，文定校区/); assert.doesNotMatch(text, /小宁|700|12月26日/);
+  assert.deepEqual(tallyOf(all), { lessons: 1, hours: 2, meets: 0, by: [["AP微积分", 1]] });
 });

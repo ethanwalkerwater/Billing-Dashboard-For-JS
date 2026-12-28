@@ -15,21 +15,24 @@ import { Ctx } from "./model";
 import type { Block, StaffCtx } from "./model";
 import { Peek } from "./Peek";
 import { People } from "./People";
+import { Pins, readPins, savePins } from "./Person";
 import { Plans } from "./Plans";
 import { Requests, useRequests } from "./Requests";
 import { Sync } from "./Sync";
 
 const PAGES = [["board", "课表", CalendarDays], ["plans", "下月排课", CalendarPlus], ["requests", "待处理", Inbox], ["people", "人员", UsersRound], ["sync", "飞书同步", RefreshCw]] as const;
 type Page = (typeof PAGES)[number][0];
-const here = (): Page => PAGES.find(([p]) => p === location.hash.slice(1))?.[0] ?? "board";
+const here = (): Page => PAGES.find(([p]) => p === location.hash.slice(1).split("/")[0])?.[0] ?? "board";
+/** #board/某人：一个人的课表有自己的地址，能收藏、能发给同事 */
+const whoHere = () => { const id = location.hash.startsWith("#board/") ? decodeURIComponent(location.hash.slice(7)) : ""; return id ? [id] : []; };
 
 export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: () => void }) {
   const toast = useToast();
   const [page, setPage] = useState<Page>(here);
   // 走地址里的 #，浏览器的后退、前进和收藏都管用
-  useEffect(() => { const on = () => setPage(here()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
+  useEffect(() => { const on = () => { setPage(here()); if (here() === "board") setState((s) => (s.who[0] === whoHere()[0] ? s : { ...s, who: whoHere() })); }; addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
   const go = (p: Page) => { location.hash = p; };
-  const [state, setState] = useState<BoardState>({ view: innerWidth < 900 ? "day" : "week", day: dayStart(me.now), who: [], hide: [], drafts: false, dense: (() => { try { return !!localStorage.getItem("week-dense"); } catch { return false; } })() });
+  const [state, setState] = useState<BoardState>({ view: innerWidth < 900 ? "day" : "week", day: dayStart(me.now), who: whoHere(), hide: [], drafts: false, dense: (() => { try { return !!localStorage.getItem("week-dense"); } catch { return false; } })() });
   const [ai, setAi] = useState(false);
   const [planWho, setPlanWho] = useState("");
   const [planMonth, setPlanMonth] = useState(addMonths(monthKey(me.now), 1));
@@ -79,21 +82,25 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
   useEffect(() => setCalMonth(monthKey(state.day)), [state.day]);
   const [wFrom, wTo] = state.view === "day" ? [state.day, state.day] : state.view === "week" ? [weekStart(state.day), weekStart(state.day) + 6 * DAY] : [0, 0];
   const patch = useCallback((p: Partial<BoardState>) => setState((s) => ({ ...s, ...p })), []);
+  const [pins, setPins] = useState(readPins), pin = (ids: string[]) => { setPins(ids); savePins(ids); };
+  // 换了人，地址跟着换；不留一串后退
+  useEffect(() => { if (page === "board" && whoHere()[0] !== state.who[0]) history.replaceState(null, "", state.who[0] ? `#board/${encodeURIComponent(state.who[0])}` : "#board"); }, [state.who, page]);
+  const goPlans = (m: string, who?: string) => { setAi(false); setPlanMonth(m); setPlanWho(who ?? ""); go("plans"); };
   return (
     <Ctx.Provider value={ctx}><AccountCtx.Provider value={{ name: me.name, logout }}>
       <div className={`shell${ai && page === "board" ? " with-ai" : ""}`}>
         <nav className="side" aria-label="主导航">
           <div className="brand"><img src={logo} alt="" width={24} height={23} /><b>菁仕课表</b></div>
           <div className="nav">{PAGES.map(([p, t, I]) => <button key={p} title={t} aria-current={p === page ? "page" : undefined} onClick={() => go(p)}><I size={17} strokeWidth={2} /><span>{t}</span>{p === "requests" && todo > 0 && <em className="count">{todo}</em>}</button>)}</div>
-          {page === "board" && <div className="side-cal"><MonthCal month={calMonth} setMonth={setCalMonth} now={me.now} value={state.view === "day" ? state.day : null} marks={(d) => (state.view === "week" && d >= wFrom && d <= wTo ? { label: "这一周" } : undefined)} onPick={day0} /><Layers state={state} set={patch} /></div>}
+          {page === "board" && <div className="side-cal"><MonthCal month={calMonth} setMonth={setCalMonth} now={me.now} value={state.view === "day" ? state.day : null} marks={(d) => (state.view === "week" && d >= wFrom && d <= wTo ? { label: "这一周" } : undefined)} onPick={day0} /><Layers state={state} set={patch} /><Pins pins={pins} who={state.who[0]} show={(id) => patch({ who: id ? [id] : [] })} /></div>}
           <div className="account"><Account full /></div>
         </nav>
         <main aria-label={label}>
           <div className="page" key={page}>
-            {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} ai={!ai && <button className="btn sm quietly ai-btn" title="AI 排课（⌘K）" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
+            {page === "board" ? <Board state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} {...{ pins, pin, goPlans }} ai={!ai && <button className="btn sm quietly ai-btn" title="AI 排课（⌘K）" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week" }); go("board"); }} /> : <Sync />}
           </div>
         </main>
-        {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onDrafts={() => patch({ drafts: true })} onClose={() => setAi(false)} goPlans={(m, who) => { setAi(false); setPlanMonth(m); setPlanWho(who ?? ""); go("plans"); }} />}
+        {ai && page === "board" && <Assistant demo={demo} onGhosts={showGhosts} onDrafts={() => patch({ drafts: true })} onClose={() => setAi(false)} goPlans={goPlans} />}
         {peek && <Peek key={peek.e.id + peek.e.rev} {...peek} onClose={() => setPeek(null)} />}
         {edit && <Editor {...edit} onClose={() => setEdit(null)} />}
       </div>
