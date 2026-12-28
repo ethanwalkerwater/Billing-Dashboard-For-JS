@@ -3,7 +3,7 @@ import type { Conflict } from "../../../src/domain/conflict";
 import { itemsOf, planEntries } from "../../../src/domain/plan";
 import { MAX_TIMES, datesOf, keptDates, repeatFrom, repeatText, untilLabel, untilOf } from "../../../src/domain/repeat";
 import type { Every, Repeat } from "../../../src/domain/repeat";
-import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, missingIn, moveOwn, onDay, priced, switchKind, timeOf, redoChanges, seriesOf, draftsLike, twinsOf, uncovered } from "../../../src/domain/staff";
+import { NAMES, RULES, blankForm, changesOf, classesOf, conflictText, draftable, followChange, followersOf, formOf, freeStarts, gapFor, isAllDay, meetSlots, missingIn, moveOwn, onDay, priced, switchKind, timeOf, redoChanges, seriesOf, draftsLike, twinsOf, uncovered } from "../../../src/domain/staff";
 import type { EntryForm } from "../../../src/domain/staff";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, parseDate, span, toMinutes, weekday } from "../../../src/domain/time";
 import { CANCEL_TIERS, FAMILIES, KINDS, PLACES, TIER_TEXT, familyOf, studentsOf, teachersOf } from "../../../src/domain/types";
@@ -43,7 +43,9 @@ Page({
     await Promise.all(need.map(async (m) => { this.soft[m] = (await call<{ plans: Plan[] }>("GET", `/plans?month=${m}`)).plans.flatMap(planEntries).map((e) => ({ ...e, title: `${e.title}（草稿）` })); }));
   },
   say(text: string, bad = false) { this.selectComponent("#snack").show({ text, bad }); },
-  set(p: Partial<EntryForm>) { this.f = { ...this.f, ...p }; this.setData({ sure: false }); this.draw(); },
+  set(p: Partial<EntryForm>, keep = false) { this.f = { ...this.f, ...p }; if (!keep) this.seek = this.f.startsAt; this.setData({ sure: false }); this.draw(); },
+  /** 约会议：点一个大家都空的时间；这排时间不跟着重排 */
+  meet(e: any) { const s = e.currentTarget.dataset.s, f = this.f as EntryForm; tap(); this.set({ startsAt: s, endsAt: s + f.endsAt - f.startsAt }, true); void this.near(); },
 
   draw() {
     const f = this.f as EntryForm, all = this.people as Person[], pool = [...held<Entry>(), ...(Object.values(this.soft ?? {}).flat() as Entry[])], name = (id: string) => all.find((p) => p.id === id)?.name ?? id, rule = RULES[f.kind], fam = familyOf(f.kind), t = now();
@@ -63,6 +65,7 @@ Page({
     const say = (stop: boolean) => [...new Set([...hits.values()].flat().filter((c) => (c.level === "stop") === stop).map((c) => conflictText(c, name)))], hard = say(true), soft = say(false).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
     const notes = (this.notes = [...hard, ...soft]);
     const one = this.changes.length === 1 && this.changes[0].op !== "remove" ? this.changes[0].entry : null, other = hard.length && dates.length === 1 && one ? freeStarts(one, pool, t, skip) : [];
+    const seek = this.seek ?? f.startsAt, all2 = fam === "meeting" && !whole && one && f.teachers.length + f.students.length > 1 ? meetSlots({ ...one, startsAt: seek, endsAt: seek + one.endsAt - one.startsAt }, pool.filter((e) => !skip.has(e.id)), t) : [];
     const month = monthKey(t), ahead = (this.entry ? fresh : dates).filter((d) => monthKey(d) > month);
     this.drafts = this.data.draft && draftable(f.kind) ? ahead : [];
     const tooMany = this.changes.length > MAX_TIMES, many = this.data.allNotes ? 99 : dates.length > 1 ? 1 : 2, shown = hard.length ? hard.slice(0, many) : soft.slice(0, many), softShown = hard.length && this.data.allNotes ? soft : [];
@@ -74,7 +77,7 @@ Page({
       kids: (rule.price || rule.students !== "one") ? f.students.map((s) => row(s, false)) : [], staff: f.kind === "evening" ? f.teachers.map((x) => row(x, true)) : [], gaps: gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，"),
       classes: f.kind === "group" && !this.entry && !f.students.length ? classesOf(pool, f.teachers, t).slice(0, 4).map((c) => ({ id: c.id, t: c.title, s: `${teachersOf(c).join("、")}，${studentsOf(c).length} 人` })) : [],
       day: dateKey(day), dayText: `${dayLabel(day)} ${WEEKDAYS[weekday(day)]}`, a: fromMinutes(a), b: fromMinutes(b), len: b > a && !whole ? lengthOf(b - a) : "", whole,
-      badHead: !hard.length ? "请留意" : this.badDays.length && dates.length > 1 ? `${this.badDays.slice(0, 3).map(dayLabel).join("、")}${this.badDays.length > 3 ? `等 ${this.badDays.length} 天` : ""}撞课` : "撞课，不能保存", bad: hard.length && dates.length > 1 && !this.data.allNotes ? [] : shown, notes: notes.length, soft: softShown, moreBad: notes.length - shown.length - softShown.length, other: other.map((x) => ({ m: minuteOfDay(x), t: clock(x) })), noDuty: f.kind === "evening" && !hard.length && notes.some((x: string) => x.includes("没有老师值班")), stop: this.badDays.length > 0, clear: this.badDays.length && this.badDays.length < dates.length ? this.badDays.length : 0,
+      badHead: !hard.length ? "请留意" : this.badDays.length && dates.length > 1 ? `${this.badDays.slice(0, 3).map(dayLabel).join("、")}${this.badDays.length > 3 ? `等 ${this.badDays.length} 天` : ""}撞课` : "撞课，不能保存", bad: hard.length && dates.length > 1 && !this.data.allNotes ? [] : shown, notes: notes.length, soft: softShown, moreBad: notes.length - shown.length - softShown.length, other: other.map((x) => ({ m: minuteOfDay(x), t: clock(x) })), noDuty: f.kind === "evening" && !hard.length && notes.some((x: string) => x.includes("没有老师值班")), stop: this.badDays.length > 0, meets: all2.map((s) => ({ s: s.startsAt, on: s.startsAt === f.startsAt, t: `${dayStart(s.startsAt) === dayStart(t) ? "今天" : WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}`, d: s.missing.length ? `缺 ${s.missing.length > 1 ? `${s.missing.length} 位` : name(s.missing[0]).split(" ")[0]}` : dayLabel(s.startsAt) })), clear: this.badDays.length && this.badDays.length < dates.length ? this.badDays.length : 0,
       missing: missing || (tooMany ? `一次最多 ${MAX_TIMES} 处，请分两次排` : ""), save: !this.entry && dates.length > 1 ? `新建 ${dates.length} 次` : "保存", times: dates.length,
       draftText: ahead.length && draftable(f.kind) && app().me.phase < 4 ? `${[...new Set(ahead.map((d) => Number(monthKey(d).slice(5))))].join("、")} 月的先放草稿` : "",
       canRedo: !!this.entry && f.kind !== "evening" && this.entry.startsAt > t && !this.data.locked, twins: twins.length, twinText: `${[...new Set(twins.map((x) => weekday(x.startsAt)))].sort().map((d) => WEEKDAYS[d]).join("、")}的 ${twins.length} 次也一起改`, delText: f.kind === "evening" ? "删除整晚" : !redo && along.length ? `删除这 ${along.length + 1} 次` : "删除这个日程",

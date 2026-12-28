@@ -16,3 +16,4 @@
 .bads .soft { color: var(--warn); } .lk { color: var(--brand); font-weight: 550; } .ot { align-items: center; margin-top: 4px; } .ot .chip { background: #fff; }
 
 .bads .hd { width: 100%; } .hd .lk { font-size: 14px; }
+.meets { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding: 4px 0 14px; } .mt { padding: 8px 10px; border-radius: 13px; background: var(--fill); font-size: 14px; line-height: 1.4; white-space: nowrap; transition: background .18s, color .18s, transform .18s var(--ease); } .mt .quiet { font-size: 12.5px; } .mt.on { background: var(--brand); color: #fff; } .mt.on .quiet { color: #fff; }
