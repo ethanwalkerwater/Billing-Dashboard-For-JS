@@ -411,6 +411,20 @@ export function createApi(deps: Deps) {
       const sent = await saveMany(fine.map((p) => sentPlan(p)));
       return ok({ sent: sent.map((p) => ({ id: p.id, rev: p.rev })), left: (Array.isArray(body.list) ? body.list.length : 0) - sent.length });
     }
+    // 放假：几天里的草稿课一起拿掉。只少不多，家长看过、同意过的状态不变；back 是撤回，把拿掉的放回去
+    if (path === "/plans/holiday" && method === "POST") {
+      const m = isMonth(body.month) ? body.month : fail(400, "请选择月份"), a = Number(body.from), b = Number(body.to), back = new Map((Array.isArray(body.list) ? body.list : []).slice(0, 1500).map((x) => [str(x?.id), Array.isArray(x?.items) ? x.items.slice(0, 80).map((i: unknown) => readItem(i, newId)) : null]));
+      if (!(b > a) || b - a > 31 * DAY) fail(400, "请选好从哪天到哪天");
+      const off = (i: PlanItem) => i.startsAt >= a && i.startsAt < b;
+      const todo = (await picked(m, body.list)).flatMap((p): Plan[] => {
+        const add = back.get(p.id); if (p.status === "published" || (!add && !p.items.some(off))) return [];
+        const items = add ? [...p.items, ...add.filter((x: PlanItem) => off(x) && !p.items.some((i) => i.id === x.id))].sort((x, y) => x.startsAt - y.startsAt) : p.items.filter((i) => !off(i));
+        return [{ ...p, items, ...(p.before && !add ? { before: { ...p.before, items: p.before.items.filter((i) => !off(i)) } } : {}), rev: p.rev + 1 }];
+      });
+      const was = new Map((await store.plans(m)).map((p) => [p.id, p.items]));
+      const done = await saveMany(todo);
+      return ok({ plans: done.map((p) => ({ id: p.id, rev: p.rev, items: (was.get(p.id) ?? []).filter(off) })), left: todo.length - done.length });
+    }
     if (path === "/plans/recall-all" && method === "POST") {
       const m = isMonth(body.month) ? body.month : fail(400, "请选择月份"), back = await saveMany((await picked(m, body.list)).filter((p) => p.status === "sent" && p.before).map(recalled));
       return ok({ back: back.length, left: (Array.isArray(body.list) ? body.list.length : 0) - back.length });

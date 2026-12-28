@@ -595,3 +595,19 @@ test("规则读不懂才问大模型：发出去的没有真名；没用上的�
   const b = await setup(3, { llm: async () => { throw new Error("超时"); } }), x = await b.call("教务", "POST", "/ai", { text: "林知夏 IG数学 29号 想坐窗边" });
   assert.equal(x.status, 200); assert.match((x.body as P).proposal.ask ?? "", /没听懂/);
 });
+
+test("放假：那几天的草稿课一起拿掉，家长同意过的状态不变，能原样放回；已发布的不动", async () => {
+  const { call } = await setup();
+  type P = { id: string; rev: number; status: string; items: { id: string; startsAt: number }[] };
+  const plan = async () => ((await call("教务", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans[0];
+  await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] }); let p = await plan();
+  await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev });
+  const [seen] = ((await call("家长", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans;
+  await call("家长", "POST", "/plans/reply", { id: seen.id, rev: seen.rev }); p = await plan(); assert.equal(p.status, "confirmed");
+  const day = p.items[0].startsAt, range = { month: "2027-01", from: day - 3600e3, to: day + 3600e3 };
+  const off = (await call("教务", "POST", "/plans/holiday", { ...range, list: [{ id: p.id, rev: p.rev }] })).body as { plans: { id: string; rev: number; items: unknown[] }[] };
+  const now = await plan(); assert.deepEqual([now.status, now.items.length, off.plans[0].items.length], ["confirmed", p.items.length - 1, 1]);
+  await call("教务", "POST", "/plans/holiday", { ...range, list: off.plans });
+  assert.deepEqual((await plan()).items.map((i) => i.id), p.items.map((i) => i.id));
+  assert.equal((await call("家长", "POST", "/plans/holiday", { ...range, list: [] })).status, 403);
+});

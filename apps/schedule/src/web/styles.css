@@ -321,3 +321,6 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
 
 /* AI 自己看出来的事 */
 .ideas h3, .idea-now { font-size: 14px; font-weight: 600; } .idea-now { font-size: 17px; } .ideas ul { margin-top: 8px; border-radius: 16px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--hair); overflow: hidden; } .ideas li + li { box-shadow: inset 0 1px 0 var(--hair); } .ideas button { width: 100%; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; padding: 13px 14px; text-align: left; transition: background .15s; } .ideas button:hover { background: var(--tint); } .ideas b { font-weight: 550; line-height: 1.45; } .ideas svg { color: var(--brand); transition: transform .25s var(--ease); } .ideas button:hover svg { transform: translateX(3px); } [data-motion=on] .ideas li { animation: rise .42s var(--ease) both; animation-delay: calc(var(--i) * 45ms); } .ideas-none { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+
+/* 下月排课：放假、提醒家长 */
+.rest-days { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; } .nudge { width: 100%; justify-content: center; margin-bottom: 8px; } .nudges li { align-items: center; } .nudges span { margin-left: auto; font-size: 13px; } .new-one { margin-top: 6px; }
