@@ -419,13 +419,14 @@ export function createApi(deps: Deps) {
       if (!(b > a) || b - a > 31 * DAY) fail(400, "请选好从哪天到哪天");
       const off = (i: PlanItem) => i.startsAt >= a && i.startsAt < b;
       // 记住这几天，之后起草自动避开；撤回和「不放假了」就忘掉
-      const set = await store.settings(), rest = set.rests.filter(([x, y]) => x !== a || y !== b), undo = [...back.values()].some(Boolean) || body.clear === true;
+      const clear = body.clear === true, set = await store.settings(), rest = set.rests.filter(([x, y]) => x !== a || y !== b), undo = [...back.values()].some(Boolean) || clear;
       await store.saveSettings({ ...set, rests: undo ? rest : [...rest, [a, b]].sort((x, y) => x[0] - y[0]) as [number, number][] }); await drop("core");
-      const todo = (await picked(m, body.list)).flatMap((p): Plan[] => {
-        const add = back.get(p.id); if (p.status === "published" || (!add && !p.items.some(off))) return [];
+      const todo = (clear && !back.size ? await plansOf(m) : await picked(m, body.list)).flatMap((p): Plan[] => {
+        const add = back.get(p.id) ?? (clear ? (p.rested ?? []).filter((i) => off(i) && i.startsAt > now()) : null); if (clear && !add?.length) return []; if (p.status === "published" || (!add && !p.items.some(off))) return [];
         const items = add ? [...p.items, ...add.filter((x: PlanItem) => off(x) && !p.items.some((i) => i.id === x.id))].sort((x, y) => x.startsAt - y.startsAt) : p.items.filter((i) => !off(i));
         const cut = p.status === "confirmed" ? (p.cut ?? 0) + p.items.length - items.length : 0;
-        return [{ ...p, items, cut: cut > 0 ? cut : undefined, ...(p.before && !add ? { before: { ...p.before, items: p.before.items.filter((i) => !off(i)) } } : {}), rev: p.rev + 1 }];
+        const rested = [...(p.rested ?? []).filter((i) => !off(i)), ...(add ? [] : p.items.filter(off))];
+        return [{ ...p, items, cut: cut > 0 ? cut : undefined, rested: rested.length ? rested : undefined, ...(p.before && !add ? { before: { ...p.before, items: p.before.items.filter((i) => !off(i)) } } : {}), rev: p.rev + 1 }];
       });
       const was = new Map((await store.plans(m)).map((p) => [p.id, p.items]));
       const done = await saveMany(todo);

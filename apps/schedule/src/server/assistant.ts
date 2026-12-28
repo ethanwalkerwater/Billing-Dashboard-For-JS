@@ -88,6 +88,10 @@ function follow(was: Intent, text: string, people: Person[], now: number, subjec
 /** 一句话 → 可核对的改动清单。只提议，从不直接改课表。before 是前面说过的几句 */
 export async function assist(text: string, ctx: Ctx, before: string[] = [], done = false): Promise<Proposal> {
   const { now, people } = ctx;
+  if (/放假/.test(text)) {
+    text = text.replace(/[，,\s]*(?:也|都|就|学校)*(?:别|不要|不用|不)再?(?:安?排|上)课?/g, "");
+    if (/^[\s，,。！!]*(?:学校|我们|要|想|安排)*放假[了吧啊。！!\s]*$/.test(text)) return { groups: [], by: "rules", heard: "", ask: "哪几天放假？比如「1月1号到3号放假」。" };
+  }
   // 「不要取消」「算了」：照动词做就全反了
   const but = strip(mask(tidy(text), people).masked);
   const only = tidy(text);
@@ -117,15 +121,20 @@ export async function assist(text: string, ctx: Ctx, before: string[] = [], done
   let intent = readCommand(text, people, now, subjects);
   const alone = intent, stranger = strangerIn(text, people);
   // 「约几位老师开教研会」「1 号放假」「谁最忙」本身就是完整的一件事，不接着上一句说
-  if (before.length) {
-    const was = readCommand(before.at(-1)!, people, now, subjects), him = was.students.length === 1 && !alone.students.length ? people.find((p) => p.id === was.students[0])!.name : "";
-    if (/放假/.test(text) || BUSY.test(text)) return assist(text, ctx);
+  const anew = (t: string, last: string): string | null => {
+    if (/放假/.test(t) || BUSY.test(t)) return t;
+    const was = readCommand(last, people, now, subjects), him = was.students.length === 1 && !readCommand(t, people, now, subjects).students.length ? people.find((p) => p.id === was.students[0])!.name : "";
     // 「约家长聊聊」说的是上一句那位学生的家长
-    if (was.type !== "meet" && !/取消|不开/.test(text) && /约.*(?:会|聊|谈)|开.{0,6}会/.test(text)) return assist(him ? text.replace(/约(?=(?:一?下)?(?:他|她|ta)?的?家长)/, `约${gap(him)}`) : text, ctx);
+    return was.type !== "meet" && !/取消|不开/.test(t) && /约.*(?:会|聊|谈)|开.{0,6}会/.test(t) ? (him ? t.replace(/约(?=(?:一?下)?(?:他|她|ta)?的?家长)/, `约${gap(him)}`) : t) : null;
+  };
+  if (before.length) {
+    const mine = anew(text, before.at(-1)!); if (mine !== null) return assist(mine, ctx);
+    // 前面说过的几句里也可能换过事：只接着最后那件说
+    for (let i = before.length - 1; i > 0; i--) { const x = anew(before[i], before[i - 1]); if (x !== null) return assist(text, ctx, [x, ...before.slice(i + 1)], done); }
   }
   if (BUSY.test(text)) return busiest(alone, ctx, /闲|少/.test(text));
   if (/放假/.test(text) && !alone.students.length && !alone.teachers.length && alone.from !== null) intent = { ...alone, type: "closed", unclear: "", extra: "", to: Math.max(alone.to!, alone.from + (/放假?([一两二三四五六七])天/.exec(text) ? "一二三四五六七".indexOf(/放假?([一两二三四五六七])天/.exec(text)![1].replace("两", "二")) + 1 : 1) * DAY) };
-  if (alone.teachers.length === 1 && !alone.students.length && alone.from === null && /(?:给|交给|分给|换给)(?:别的|其他|另外的?|别)(?:老师|人)/.test(text)) { const who = people.find((p) => p.id === alone.teachers[0])!.name; return { groups: [], by: "rules", heard: "", ask: `${who} 哪几天的课要给别的老师？选了就列出每一节能代的人，要给哪几节再点。`, choices: ["明天", "这周", "下周"].map((d) => ({ label: d, say: `${gap(who)}${d}的课找人代` })) }; }
+  if (alone.teachers.length === 1 && !alone.students.length && alone.from === null && /(?:给|交给|分给|换给|转给)(?:别人|(?:别的|其他|另外的?)(?:老师|人))/.test(text)) { const who = people.find((p) => p.id === alone.teachers[0])!.name; return { groups: [], by: "rules", heard: "", ask: `${who} 哪几天的课要给别的老师？选了就列出每一节能代的人，要给哪几节再点。`, choices: ["明天", "这周", "下周"].map((d) => ({ label: d, say: `${gap(who)}${d}的课找人代` })) }; }
   if (before.length && !stranger) intent = follow(before.slice(1).reduce((was, x) => follow(was, x, people, now, subjects), readCommand(before[0], people, now, subjects)), text, people, now, subjects);
   // 姓沈的老师有两位：问一句，不能随便挑
   const sur = /(?:^|[，、和给把让请由约])([\u4e00-\u9fa5])老师/.exec(mask(text, people).masked)?.[1], same = sur && !/[位个些新换哪全各名]/.test(sur) ? people.filter((p) => p.active && p.role === "teacher" && p.name.startsWith(sur)) : null;

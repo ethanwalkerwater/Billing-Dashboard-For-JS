@@ -330,3 +330,4 @@ table { width: 100%; border-collapse: collapse; } th { height: 34px; padding: 0 
 
 /* 发布前要留意的几条；已放假的日子 */
 .why.heed { display: grid; gap: 4px; flex-basis: 100%; } .why.heed p { display: flex; align-items: center; gap: 6px; } .rested { margin-bottom: 14px; }
+.rest-live { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 4px; padding: 12px 14px; border-radius: 14px; background: var(--fill); } .rest-live span:first-child { display: grid; } .rest-live small { color: var(--muted); font-size: 13px; }

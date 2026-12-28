@@ -4,11 +4,11 @@ import type { ReactNode } from "react";
 import { matches } from "@/domain/pinyin";
 import { changedFrom, checkPlan, inTable, itemSlot, patternsOf, planEntries, skippedText, spreadPlan, stillAsked } from "@/domain/plan";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
-import { PLACES, byPlan, planLabel, planState } from "@/domain/types";
-import type { PlanItem } from "@/domain/types";
+import { PLACES, byPlan, familyOf, isCancelled, planLabel, planState } from "@/domain/types";
+import type { PlanItem, Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
 import type { PlanRow } from "../client";
-import { Combo, ConflictMark, DatePick, Failed, Glyph, PeoplePicker, Pop, Select, Sheet, Skeleton, SureButton, TimePick, useToast } from "../ui";
+import { Combo, ConflictMark, DatePick, Failed, Glyph, PeoplePicker, Pop, Select, Sheet, Skeleton, SureButton, TimePick, useToast, Switch } from "../ui";
 import { RULES, freeStarts, itemGap, shortTitle } from "@/domain/staff";
 import { useFlip } from "../motion";
 import { Bar } from "./Bar";
@@ -109,9 +109,12 @@ export function Plans({ month, setMonth, who }: { /** 从 AI 过来：直接打�
         {sendable.length > 1 && <button className="btn sm tinted" disabled={!!busy} onClick={() => setAsking("send")}>发给 {sendable.length} 位家长</button>}
         {ready.length > 0 && <button className="btn sm tinted" disabled={!!busy || me.phase < 2} onClick={() => setAsking("publish")}>{`发布已确认的 ${ready.length} 份`}</button>}
       </Bar>
-      {resting && <Holiday month={month} plans={plans} rests={data?.rests ?? []} onClear={(from, to) => run("rest", async () => { await call("POST", "/plans/holiday", { month, from, to, list: [], clear: true }); return "这几天不放假了，之前拿掉的课要自己加回"; })} busy={!!busy} onClose={() => setResting(false)} onGo={(from, to, list) => run("rest", async () => {
-        const r = await call<{ plans: { id: string; rev: number; items: PlanItem[] }[]; left: number }>("POST", "/plans/holiday", { month, from, to, list }); setResting(false);
-        return { text: `${r.plans.length ? `拿掉了 ${r.plans.reduce((n, p) => n + p.items.length, 0)} 节，${r.plans.length} 位学生` : "记下了"}${r.left ? `，${r.left} 份刚被改过，没动` : ""}，之后起草会避开`, bad: r.left > 0, action: { label: "撤回", run: () => void run("undo", async () => { const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, list: r.plans, clear: true }); return b.plans.length ? `放回了 ${b.plans.length} 份` : "已撤回"; }) } };
+      {resting && <Holiday month={month} plans={plans} rests={data?.rests ?? []} onClear={(from, to) => run("rest", async () => { const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, clear: true }); return b.plans.length ? `不放假了，${b.plans.length} 份草稿的课放回来了。课表里取消过的不会自动恢复` : "这几天不放假了。课表里取消过的不会自动恢复"; })} busy={!!busy} onClose={() => setResting(false)} onGo={(from, to, list, live) => run("rest", async () => {
+        // 先动正式课表：没成功就停在这里，不留一半
+        const logs = live.length ? (await call<{ logs: string[] }>("POST", "/changes", { requestId: requestId(), allowWarn: true, changes: live.map((e) => ({ op: "update", id: e.id, rev: e.rev, entry: { ...e, seats: e.seats.map((s) => (s.cancel ? s : { ...s, cancel: "提前取消-0%" })) } })) })).logs : [];
+        if (live.length) invalidate("/entries");
+        const r = await call<{ plans: { id: string; rev: number; items: PlanItem[] }[]; left: number }>("POST", "/plans/holiday", { month, from, to, list }).catch(async (e) => { if (logs.length) await call("POST", "/undo", { ids: logs }); throw e; }); setResting(false);
+        return { text: `${live.length ? `课表里取消了 ${live.length} 节，` : ""}${r.plans.length ? `草稿拿掉了 ${r.plans.reduce((n, p) => n + p.items.length, 0)} 节，${r.plans.length} 位学生` : live.length ? "记为放假" : "记下了"}${r.left ? `，${r.left} 份刚被改过，没动` : ""}，之后起草会避开`, bad: r.left > 0, action: { label: "撤回", run: () => void run("undo", async () => { if (logs.length) { await call("POST", "/undo", { ids: logs }); invalidate("/entries"); } const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, list: r.plans, clear: true }); return b.plans.length ? `放回了 ${b.plans.length} 份` : "已撤回"; }) } };
       })} />}
       {nudging && <Nudge plans={plans.filter((p) => p.status === "sent")} m={m} onClose={() => setNudging(false)} />}
       {asking === "send" && <Sheet title={`发给 ${sendable.length} 位家长`} onClose={() => setAsking("")} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !sendable.length} onClick={sendAll}><Send size={15} />{busy === "send" ? "正在发" : `发给这 ${sendable.length} 位`}</button></>}><ul className="to-publish">{toSend.filter(why).map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>{why(p)}</span></li>)}{sendable.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}</ul></Sheet>}
@@ -133,12 +136,15 @@ const SendBtn = ({ left, disabled, onSend, children }: { left: string; disabled:
 interface Published { plan: string; ids: string[] }
 
 /** 放假：选好哪几天，先看清会拿掉几位学生的几节，再一起拿掉 */
-function Holiday({ month, plans, rests, busy, onClose, onGo, onClear }: { rests: [number, number][]; onClear: (from: number, to: number) => void; month: string; plans: PlanRow[]; busy: boolean; onClose: () => void; onGo: (from: number, to: number, list: { id: string; rev: number }[]) => void }) {
-  const { now } = useStaff(), [first, end] = monthRange(month), [from, setFrom] = useState(first), [to, setTo] = useState(first);
+function Holiday({ month, plans, rests, busy, onClose, onGo, onClear }: { rests: [number, number][]; onClear: (from: number, to: number) => void; month: string; plans: PlanRow[]; busy: boolean; onClose: () => void; onGo: (from: number, to: number, list: { id: string; rev: number }[], live: Entry[]) => void }) {
+  const { now, me } = useStaff(), [first, end] = monthRange(month), [from, setFrom] = useState(first), [to, setTo] = useState(first);
   const hit = plans.filter((p) => p.status !== "published").map((p) => ({ p, items: p.items.filter((i) => i.startsAt >= from && i.startsAt < to + DAY) })).filter((x) => x.items.length), all = hit.flatMap((x) => x.items), days = [...new Set(all.map((i) => dayStart(i.startsAt)))].sort((a, b) => a - b);
-  return <Sheet title="放假" onClose={onClose} footer={<><div className="grow" /><button className="btn primary" disabled={busy} onClick={() => onGo(from, to + DAY, hit.map(({ p }) => ({ id: p.id, rev: p.rev })))}>{all.length ? `拿掉 ${all.length} 节，${hit.length} 位学生` : "记为放假"}</button></>}>
+  // 已经在正式课表里的也要交代：能改课表就顺手取消，不能就说清楚
+  const live = (useEntries(from, to + DAY).entries ?? []).filter((e) => e.startsAt >= Math.max(from, now) && e.startsAt < to + DAY && familyOf(e.kind) === "lesson" && !isCancelled(e)), [too, setToo] = useState(false);
+  return <Sheet title="放假" onClose={onClose} footer={<><div className="grow" /><button className="btn primary" disabled={busy} onClick={() => onGo(from, to + DAY, hit.map(({ p }) => ({ id: p.id, rev: p.rev })), too ? live : [])}>{[too && live.length ? `取消 ${live.length} 节` : "", all.length ? `拿掉草稿 ${all.length} 节，${hit.length} 位学生` : ""].filter(Boolean).join("，") || "记为放假"}</button></>}>
     {rests.length > 0 && <ul className="to-publish rested">{rests.map(([a, b]) => <li key={a}><b>{dayLabel(a)}{b - a > DAY && `到${dayLabel(b - DAY)}`}</b><span>已放假</span><button className="btn sm" disabled={busy} onClick={() => onClear(a, b)}>取消</button></li>)}</ul>}
     <div className="rest-days"><DatePick now={now} label="从" value={from} min={first} max={end - DAY} onChange={(d) => { setFrom(d); if (d > to) setTo(d); }} /><span>到</span><DatePick now={now} label="到" value={to} min={from} max={end - DAY} onChange={setTo} /></div>
+    {live.length > 0 && (me.phase >= 3 ? <label className="rest-live"><span><b>课表里的 {live.length} 节也取消</b><small>按提前取消，不收费</small></span><Switch label={`课表里的 ${live.length} 节也取消`} on={too} onChange={setToo} /></label> : <p className="why"><TriangleAlert size={14} strokeWidth={2.4} />课表里还有 {live.length} 节，要在飞书里取消</p>)}
     <ul className="to-publish">{days.map((d) => { const l = all.filter((i) => dayStart(i.startsAt) === d); return <li key={d}><b>{dayLabel(d)} {WEEKDAYS[weekday(d)]}</b><span>{l.length} 节</span></li>; })}</ul>
   </Sheet>;
 }
@@ -253,7 +259,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew, onSe
   return (
     <div className="plan">
       <button className="btn sm ghost all" onClick={back}><ArrowLeft size={15} />所有学生</button>
-      <header><h2>{name(plan.studentId)}</h2><PlanBadge plan={plan} />{plan.cut && <span className="quiet">确认后放假少了 {plan.cut} 节</span>}{placed.length > 0 && <span className="quiet">另有 {placed.length} 节已在课表里</span>}<div className="grow" />
+      <header><h2>{name(plan.studentId)}</h2><PlanBadge plan={plan} />{plan.cut && <button className="btn sm ghost" onClick={() => void navigator.clipboard.writeText(`您好，因为放假，${name(plan.studentId)} ${Number(plan.month.slice(5))} 月少了 ${plan.cut} 节课：${(plan.rested ?? []).map((i) => `${dayLabel(i.startsAt)} ${clock(i.startsAt)} ${i.title}`).join("，")}。其余 ${plan.items.length} 节不变。`).then(() => toast({ text: "复制好了，去微信告诉家长" }), () => toast({ text: "没能复制", bad: true }))}>放假少了 {plan.cut} 节，复制告诉家长</button>}{placed.length > 0 && <span className="quiet">另有 {placed.length} 节已在课表里</span>}<div className="grow" />
         {dirty ? <><button className="btn sm" onClick={() => { setItems(plan.items); setEdit(null); }}>放弃修改</button><button className="btn sm" disabled={!!busy || unfinished} onClick={save}>先保存</button><SendBtn left={days} disabled={!!busy || unfinished || stop || !items.length} onSend={send}>保存并发给家长</SendBtn></> : !locked && <>
           {(plan.status === "sent" || plan.status === "changes") && <SureButton sure="家长还没同意，仍然发布" disabled={!!busy || stop || me.phase < 2} onSure={publish}>发布到课表</SureButton>}
           {(plan.status === "draft" || plan.status === "sent") && <SureButton className="btn sm ghost" label="删除草稿" sure={plan.status === "sent" ? "家长已经看到了，仍然删除" : "确定删除"} disabled={!!busy} onSure={drop}><Trash2 size={15} /></SureButton>}

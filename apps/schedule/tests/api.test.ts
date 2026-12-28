@@ -636,3 +636,21 @@ test("AI：说了另一件完整的事就不接上一句；「谁最忙」列得
   assert.match((await ask("谁这周最忙")).heard, /小时/);
   const off = await ask("1月1号到3号放假"); assert.equal(off.inPlan?.month, "2027-01"); assert.match(off.ask ?? "", /下月排课/);
 });
+
+test("不放假了：拿掉的课原样放回来，确认后少几节也清掉", async () => {
+  const { call } = await setup();
+  type P = { id: string; rev: number; cut?: number; rested?: unknown[]; items: { id: string; startsAt: number }[] };
+  const get = async (who: string) => ((await call(who, "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans[0];
+  await call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] }); let p = await get("教务"); const ids = p.items.map((i) => i.id), day = p.items[0].startsAt, range = { month: "2027-01", from: day - 3600e3, to: day + 3600e3 };
+  await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev }); const seen = await get("家长"); await call("家长", "POST", "/plans/reply", { id: seen.id, rev: seen.rev }); p = await get("教务");
+  await call("教务", "POST", "/plans/holiday", { ...range, list: [{ id: p.id, rev: p.rev }] }); assert.equal((await get("教务")).rested!.length, 1); assert.equal((await get("家长")).rested, undefined);
+  await call("教务", "POST", "/plans/holiday", { ...range, clear: true }); p = await get("教务");
+  assert.deepEqual(p.items.map((i) => i.id), ids); assert.equal(p.cut, undefined); assert.equal(p.rested, undefined);
+});
+
+test("AI：中间换过事，后面的话只接着最后那件", async () => {
+  const { call } = await setup();
+  const ask = async (text: string, before: string[] = []) => ((await call("教务", "POST", "/ai", { text, before })).body as { proposal: { heard: string; ask?: string; groups: { options: { changes: { entry?: { kind: string } }[] }[] }[] } }).proposal;
+  const p = await ask("改成周五下午", ["给林知夏每周五加IG数学", "约沈知远开教研会"]);
+  assert.doesNotMatch(p.heard, /林知夏/); assert.match((await ask("元旦放假不排课")).ask ?? "", /放假/);
+});

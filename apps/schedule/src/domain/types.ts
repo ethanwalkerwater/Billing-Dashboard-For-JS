@@ -129,6 +129,8 @@ export interface Plan {
   added?: { ids: string[]; status: PlanStatus | null };
   /** 家长确认之后，因放假又拿掉了几节 */
   cut?: number;
+  /** 放假拿掉的那几节，不放假了放回来 */
+  rested?: PlanItem[];
   before?: Pick<Plan, "status" | "items" | "message" | "note" | "sentAt" | "repliedAt">;
   rev: number;
 }

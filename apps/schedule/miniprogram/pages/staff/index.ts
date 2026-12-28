@@ -198,13 +198,13 @@ Page({
     wx.setClipboardData({ data: `您好，${x.name} ${m} 月的课表排好了，一共 ${x.n} 节。请打开「菁仕课表」看一下，都合适就点确认，哪节不方便直接在那一节上写。`, success: () => { wx.setStorageSync("plan-nudged", { ...(wx.getStorageSync("plan-nudged") || {}), [x.id]: dateKey(now()) }); this.setData({ [`nudge[${i}].ok`]: true }); } });
   },
   /** 放假：先看清会拿掉几位学生的几节，再一起拿掉 */
-  restOn() { tap(); const [a, b] = monthRange(this.monthAt(this.data.month)); this.setData({ rest0: { a: dateKey(a), b: dateKey(a), min: dateKey(a), max: dateKey(b - DAY) } }); this.drawRest(); },
+  restOn() { tap(); const [a, b] = monthRange(this.monthAt(this.data.month)); this.setData({ rest0: { a: dateKey(a), b: dateKey(a), min: dateKey(a), max: dateKey(b - DAY) } }); this.drawRest(); void months<Entry>(a, b, false).then(() => this.data.rest0 && this.drawRest(), () => undefined); },
   restOff() { this.setData({ rest0: null }); },
   restAt(e: any) { const r = { ...this.data.rest0, [e.currentTarget.dataset.k]: e.detail.value }; if (r.b < r.a) r.b = r.a; this.setData({ rest0: r }); this.drawRest(); },
   drawRest() {
     const r = this.data.rest0, from = parseDate(r.a), to = parseDate(r.b) + DAY, hit = (this.planRows as PlanRow[]).filter((p) => p.status !== "published").map((p) => ({ p, n: p.items.filter((i) => i.startsAt >= from && i.startsAt < to).length })).filter((x) => x.n);
     this.hit = { from, to, list: hit.map(({ p }) => ({ id: p.id, rev: p.rev })) };
-    this.setData({ "rest0.n": hit.reduce((n, x) => n + x.n, 0), "rest0.who": hit.length, "rest0.at": dayLabel(from), "rest0.bt": dayLabel(to - DAY) });
+    this.setData({ "rest0.n": hit.reduce((n, x) => n + x.n, 0), "rest0.who": hit.length, "rest0.live": held<Entry>().filter((e) => e.startsAt >= Math.max(from, now()) && e.startsAt < to && familyOf(e.kind) === "lesson" && !isCancelled(e)).length, "rest0.at": dayLabel(from), "rest0.bt": dayLabel(to - DAY) });
   },
   async rest() {
     const { from, to, list } = this.hit, month = this.monthAt(this.data.month); this.setData({ busy: true });

@@ -163,7 +163,7 @@ export function Board({ state, set, ghosts, moving, fresh, ai, pins, pin, goPlan
         {ai}
         <button className="btn primary new" aria-label="新建" title="N" onClick={fresh1}><Plus size={16} strokeWidth={2.4} /><span>新建</span></button>
       </Bar>
-      {person && <PersonBar key={person.id} {...{ drafts, person, day, from, to, pins, pin, goPlans }} show={(id) => set({ who: [id] })} />}
+      {person && <PersonBar key={person.id} withDrafts={() => set({ drafts: true })} {...{ drafts, person, day, from, to, pins, pin, goPlans }} show={(id) => set({ who: [id] })} />}
       {free && view === "day" && !person && <div className="free-at"><span>想排在</span><TimePick label="从" value={toMinutes(free[0])} onChange={(m) => setFree([fromMinutes(m), fromMinutes(Math.min(m + toMinutes(free[1]) - toMinutes(free[0]), 23 * 60 + 45))])} />–<TimePick label="到" from={toMinutes(free[0])} value={toMinutes(free[1])} onChange={(m) => setFree([free[0], fromMinutes(m)])} />{idle && <b>{idle.length} 位老师有空</b>}</div>}
       {blank && <div className="unread" role="status"><b>{Number(blank.slice(5))} 月的课还没从飞书读进来</b><button className="btn sm" disabled={reading} onClick={() => void read()}>{reading ? "正在读飞书" : "读进来"}</button></div>}
       <MovingCtx.Provider value={moving}><div className={`canvas ${dir}`} key={shownKey} ref={root}>{body}</div></MovingCtx.Provider>
