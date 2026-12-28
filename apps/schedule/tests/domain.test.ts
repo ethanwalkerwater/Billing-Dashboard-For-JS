@@ -1,5 +1,5 @@
 import { matches } from "../src/domain/pinyin";
-import { feeHint } from "../src/domain/agenda";
+import { feeHint, monthSum } from "../src/domain/agenda";
 import { draftsLike, redoChanges, seriesOf, alongWith, blankForm, buildEntry, changesOf, followChange, followersOf, foldNights, formOf, freeStarts, itemGap, moveOwn, gapFor, lastPrice, leaveWays, meetSlots, missingIn, nightOf, priced, sessionOf, settledBy, sheetText, shortTitle, tallyOf, uncovered } from "../src/domain/staff"; import { datesOf, keptDates, repeatFrom, repeatText } from "../src/domain/repeat"; import { icsOf } from "../src/domain/agenda";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -455,4 +455,11 @@ test("给下游的行：读回来还是原来那一行，形状和飞书一样�
   const [r] = feedRows([e], () => "林知夏"), { startsAt, endsAt, place, ...seat } = readRow(r)!;
   assert.deepEqual([startsAt, endsAt, place, seat], [e.startsAt, e.endsAt, e.place, e.seats[0]]);
   assert.deepEqual([r.fields["课程时长"], r.fields["老师课程ID"], "价格优惠" in r.fields, "课程总价格" in r.fields], [1.5, "15:30-17:00｜林知夏｜IG数学｜1v1", false, false]);
+});
+
+test("手机月视图：每门课几节几小时，取消的不算；几节课能进同一个日历文件", () => {
+  const l = (id: string, title: string, a: string, b: string, cancelled = false) => ({ id, title, startsAt: at("2026-12-28", a), endsAt: at("2026-12-28", b), cancelled, place: "文定", teachers: ["甲"] });
+  const list = [l("1", "IG数学", "09:00", "10:30"), l("2", "雅思写作", "11:00", "13:00"), l("3", "雅思写作", "14:00", "16:00"), l("4", "IG数学", "17:00", "19:00", true)];
+  assert.deepEqual(monthSum(list), [{ title: "雅思写作", n: 2, hours: 4 }, { title: "IG数学", n: 1, hours: 1.5 }]);
+  const ics = icsOf(...list.slice(0, 2)); assert.equal(ics.match(/BEGIN:VEVENT/g)!.length, 2); assert.equal(ics.match(/BEGIN:VCALENDAR/g)!.length, 1);
 });

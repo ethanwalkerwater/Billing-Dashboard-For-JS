@@ -1,6 +1,6 @@
 import { ArrowLeft, CalendarPlus, Check, ChevronLeft, ChevronRight, CircleDashed, MapPin, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
-import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, untilText } from "@/domain/agenda";
+import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, monthSum, untilText } from "@/domain/agenda";
 import type { Lesson, PlanLesson } from "@/domain/agenda";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { KINDS, familyOf } from "@/domain/types";
@@ -51,6 +51,10 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
   const stateOf = (x: PlanLesson) => (plan?.status === "sent" ? "等你确认" : x.reply && !x.reply.ok ? "等教务改" : "已确认");
   const soft = useMemo(() => { const m = new Map<number, number>(); for (const l of waiting?.items ?? []) m.set(dayStart(l.startsAt), (m.get(dayStart(l.startsAt)) ?? 0) + 1); return m; }, [waiting]);
   const inMonth = view === "month" ? mine.filter((l) => monthKey(l.startsAt) === month && !l.cancelled) : [];
+  // 这个月每门课几节；点一门，日历上只亮那门课的日子
+  const sums = useMemo(() => monthSum(inMonth), [mine, month, view]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [pick, setPick] = useState(""), only = sums.some((x) => x.title === pick) ? pick : "", ahead = inMonth.filter((l) => l.endsAt > now);
+  const lit = useMemo(() => (only ? new Set(inMonth.filter((l) => l.title === only).map((l) => dayStart(l.startsAt))) : null), [only, inMonth]);
   const days = byDay<Lesson & { ask?: string }>([...mine, ...(waiting?.items ?? []).map((x) => ({ ...x, kind: "one", cancelled: false, ask: stateOf(x) }))].filter((l) => l.startsAt >= from && l.startsAt < to));
   const gone = cut ? mine.filter((l) => !l.cancelled && l.startsAt >= week && l.startsAt < dayStart(now)).length : 0;
   const next = mine.filter((l) => !l.cancelled && l.endsAt > now).sort((x, y) => x.startsAt - y.startsAt)[0];
@@ -87,7 +91,7 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
         {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setLeaf(leaf + 1); setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}
         <button className="icon" aria-label={view === "month" ? "上个月" : "上一周"} onClick={() => flip(-1)}><ChevronLeft size={20} /></button><button className="icon" aria-label={view === "month" ? "下个月" : "下一周"} onClick={() => flip(1)}><ChevronRight size={20} /></button></div>
       <div className={`me-cal ${turn}`} key={view === "month" ? month : week} ref={cal} {...swipe}>
-        {view === "month" ? <MonthCal big plain month={month} now={now} value={day} marks={(d) => ({ dots: monthKey(d) === month ? perDay.get(d) ?? soft.get(d) ?? 0 : 0, soft: !perDay.get(d), label: perDay.get(d) ? `${perDay.get(d)} 个日程` : soft.get(d) ? "还没进课表的课" : "没有课" })} onPick={(d) => { if (monthKey(d) !== month) { if (far(monthKey(d))) return; setTurn(d > day ? "next" : "prev"); setMonth(monthKey(d)); } setDay(d); }} />
+        {view === "month" ? <MonthCal big plain month={month} now={now} value={day} marks={(d) => ({ dots: monthKey(d) === month && (!lit || lit.has(d)) ? (lit ? 1 : perDay.get(d) ?? soft.get(d) ?? 0) : 0, soft: !perDay.get(d), label: perDay.get(d) ? `${perDay.get(d)} 个日程` : soft.get(d) ? "还没进课表的课" : "没有课" })} onPick={(d) => { if (monthKey(d) !== month) { if (far(monthKey(d))) return; setTurn(d > day ? "next" : "prev"); setMonth(monthKey(d)); } setDay(d); }} />
           : <div className="mc big week">{WEEKDAYS.map((w, i) => { const d = week + i * DAY, n = perDay.get(d) ?? soft.get(d) ?? 0, ask = !perDay.get(d) && !!n; return <button key={w} disabled={!n} className={`${d === dayStart(now) ? "today " : ""}${d === sel ? "sel" : ""}`} aria-current={d === sel ? "date" : undefined} onClick={() => jump(d)} aria-label={`${dayLabel(d)} ${n} 个${ask ? "还没进课表的课" : "日程"}`}><span>{w.slice(1)}</span><b>{Number(dateKey(d).slice(8))}</b><i className={ask ? "soft" : ""}>{Array.from({ length: Math.min(3, n) }, (_, k) => <u key={k} />)}</i></button>; })}</div>}
       </div>
       <div className="agenda" {...swipe} key={`${leaf}|${child}`} ref={list}>
@@ -103,6 +107,8 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
                 {isNext && l.startsAt <= now && <i className="bar-on" style={{ width: `${((now - l.startsAt) / (l.endsAt - l.startsAt)) * 100}%` }} />}
               </button>); })}
           </section>))}
+        {view === "month" && a.data && sums.length > 0 && <section className="sums"><h2>{Number(month.slice(5))} 月</h2><ul>{sums.map((x) => <li key={x.title}><button aria-pressed={only === x.title} onClick={() => setPick(only === x.title ? "" : x.title)}><b>{x.title}</b><span>{x.n} 节</span><span>{x.hours} 小时</span></button></li>)}</ul>
+          {ahead.length > 1 && <a className="btn big" href={`data:text/calendar;charset=utf-8,${encodeURIComponent(icsOf(...ahead))}`} download={`${Number(month.slice(5))}月课表.ics`}><CalendarPlus size={18} />把剩下的 {ahead.length} 节加到手机日历</a>}</section>}
       </div>
       <SureButton className="me-out" sure="确定退出" onSure={logout}>退出登录</SureButton>
       {open && <LessonSheet l={open} me={me} asked={reqs.data?.requests.find((r) => r.entryId === open.id && r.status !== "withdrawn" && (!open.child || r.personId === open.child))} onClose={() => setOpen(null)} />}
@@ -132,7 +138,7 @@ function LessonSheet({ l, me, asked, onClose }: { l: Lesson; me: Me; asked?: Cha
   const send = async () => { setBusy(true); setErr(""); try { await call("POST", "/requests", { entryId: l.id, child: l.child, kind, reason, note, ...(kind === "move" ? { want } : {}) }); invalidate("/requests"); toast({ text: "已告诉教务，处理好会显示在这里" }); onClose(); } catch (e) { setErr(`没交上：${(e as Error).message}`); } setBusy(false); };
   return (
     <Sheet title={l.title} onClose={onClose} dirty={!!note.trim() || want.length > 0} footer={kind ? <>{err && <p className="why" role="alert">{err}</p>}<button className="btn primary big" disabled={busy || (kind === "move" && !note.trim() && !want.length)} onClick={send}>{busy ? "正在提交" : "交给教务"}</button></> : !l.cancelled && l.endsAt > me.now ? <a className="btn big" href={`data:text/calendar;charset=utf-8,${encodeURIComponent(icsOf(l))}`} download={`${l.title}.ics`}><CalendarPlus size={18} />加到手机日历</a> : undefined}>
-      <dl className="facts" ref={body}><dt>时间</dt><dd>{dayLabel(l.startsAt)} {WEEKDAYS[weekday(l.startsAt)]} {span(l.startsAt, l.endsAt)}{localTime(l) && <span className="quiet">{localTime(l)}</span>}</dd>{l.teachers.length > 0 && <><dt>老师</dt><dd>{l.teachers.join("、")}</dd></>}{l.students && l.students.length > 0 && <><dt>学生</dt><dd>{l.students.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、")}</dd></>}<dt>地点</dt><dd>{l.place === "网课" ? "线上" : `${l.place}校区`}</dd>{l.info && <><dt>内容</dt><dd>{l.info}</dd></>}<dt>类型</dt><dd className="with-glyph"><Glyph kind={l.kind as Kind} size={14} />{KINDS[l.kind as Kind].label}</dd></dl>
+      <dl className="facts" ref={body}><dt>时间</dt><dd>{dayLabel(l.startsAt)} {WEEKDAYS[weekday(l.startsAt)]} {span(l.startsAt, l.endsAt)}{localTime(l) && <span className="quiet">{localTime(l)}</span>}</dd>{l.teachers.length > (me.role === "teacher" ? 1 : 0) && <><dt>老师</dt><dd>{l.teachers.join("、")}</dd></>}{l.students && l.students.length > 0 && <><dt>学生</dt><dd>{l.students.map((s) => `${s.name}${s.cancelled ? "（取消）" : ""}`).join("、")}</dd></>}<dt>地点</dt><dd>{l.place === "网课" ? "线上" : `${l.place}校区`}</dd>{l.info && <><dt>内容</dt><dd>{l.info}</dd></>}<dt>类型</dt><dd className="with-glyph"><Glyph kind={l.kind as Kind} size={14} />{KINDS[l.kind as Kind].label}</dd></dl>
       {asked && <p className="plan-state">{asked.status === "open" ? <>{asked.kind === "move" ? "换时间的申请，教务正在看" : "请假申请，教务正在处理"}<button disabled={busy} onClick={withdraw}>撤回</button></> : `${asked.status === "done" ? "教务已处理" : asked.kind === "move" ? "没能改" : "请假没同意"}${asked.reply ? `：${asked.reply}` : ""}`}</p>}
       {can && <div className="ask"><div className={`ask-kind${fixed ? " one" : ""}`}><button aria-pressed={kind === "leave"} onClick={() => setKind("leave")}>{familyOf(l.kind as Kind) === "meeting" ? "来不了" : "请假"}</button>{!fixed && <button aria-pressed={kind === "move"} onClick={() => setKind("move")}>换个时间</button>}</div>
         {kind === "leave" && <div className="chips" role="radiogroup" aria-label="原因">{([["personal", "有事"], ["sick", "生病"]] as const).map(([v, t]) => <button key={v} role="radio" aria-checked={reason === v} onClick={() => setReason(v)}>{t}</button>)}</div>}

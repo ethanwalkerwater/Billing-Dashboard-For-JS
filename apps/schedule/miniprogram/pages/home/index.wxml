@@ -26,6 +26,7 @@
             <view class="s {{l.soon ? 'mark blue' : ''}}">{{l.tag}}</view><view wx:if="{{l.on}}" class="on-bar" style="width: {{l.on}}%"></view>
           </view>
         </view>
+        <view wx:if="{{sums.length}}" class="sums"><view class="day-h">{{head}}</view><view class="sum-box"><view wx:for="{{sums}}" wx:key="title" class="sum"><text class="b">{{item.title}}</text><text>{{item.n}} 节</text><text>{{item.hours}} 小时</text></view></view></view>
       </view></block>
     </view>
   </scroll-view>

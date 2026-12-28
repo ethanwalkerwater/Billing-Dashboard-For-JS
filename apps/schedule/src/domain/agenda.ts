@@ -21,9 +21,15 @@ export function byDay<T extends { startsAt: number }>(list: T[]): { day: number;
   return [...m].sort((a, b) => a[0] - b[0]).map(([day, l]) => ({ day, list: l }));
 }
 /** 手机日历能直接打开的 .ics */
-export function icsOf(l: Pick<Lesson, "id" | "title" | "startsAt" | "endsAt" | "place" | "teachers">): string {
+export function icsOf(...list: Pick<Lesson, "id" | "title" | "startsAt" | "endsAt" | "place" | "teachers">[]): string {
   const t = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d+/g, ""), text = (s: string) => s.replace(/[\\;,]/g, "\\$&").replace(/\n/g, "\\n");
-  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//jingshi//schedule//CN", "BEGIN:VEVENT", `UID:${l.id}@schedule`, `DTSTAMP:${t(l.startsAt)}`, `DTSTART:${t(l.startsAt)}`, `DTEND:${t(l.endsAt)}`, `SUMMARY:${text(l.title)}`, `LOCATION:${text(l.place)}`, `DESCRIPTION:${text(l.teachers.join("、"))}`, "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//jingshi//schedule//CN", ...list.flatMap((l) => ["BEGIN:VEVENT", `UID:${l.id}@schedule`, `DTSTAMP:${t(l.startsAt)}`, `DTSTART:${t(l.startsAt)}`, `DTEND:${t(l.endsAt)}`, `SUMMARY:${text(l.title)}`, `LOCATION:${text(l.place)}`, `DESCRIPTION:${text(l.teachers.join("、"))}`, "END:VEVENT"]), "END:VCALENDAR"].join("\r\n");
+}
+/** 一个月每门课几节、几小时，多的排前面；取消的不算 */
+export function monthSum(list: Pick<Lesson, "title" | "startsAt" | "endsAt" | "cancelled">[]): { title: string; n: number; hours: number }[] {
+  const m = new Map<string, { title: string; n: number; hours: number }>();
+  for (const l of list) if (!l.cancelled) { const x = m.get(l.title) ?? { title: l.title, n: 0, hours: 0 }; m.set(l.title, { ...x, n: x.n + 1, hours: Math.round((x.hours + (l.endsAt - l.startsAt) / HOUR) * 10) / 10 }); }
+  return [...m.values()].sort((a, b) => b.n - a.n || b.hours - a.hours);
 }
 /** 学生在国外时，附上当地时间 */
 export const localTime = (l: Pick<Lesson, "startsAt" | "tz">) => (l.tz ? `当地 ${clock(l.startsAt + l.tz * HOUR)}${dayStart(l.startsAt + l.tz * HOUR) < dayStart(l.startsAt) ? "，前一天" : ""}` : "");
