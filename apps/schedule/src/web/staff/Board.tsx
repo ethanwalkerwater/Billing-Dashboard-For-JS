@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, Plus, SlidersHorizontal, UserCheck } from "lucide-react";
+import { AlignJustify, Check, ChevronLeft, ChevronRight, List, Plus, SlidersHorizontal, UserCheck } from "lucide-react";
 import { freeTeachers } from "@/domain/solver";
 import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as RPointer, ReactNode } from "react";
@@ -18,7 +18,7 @@ import { conflictText, short, useStaff, whoLine } from "./model";
 import type { Block } from "./model";
 
 export type View = "day" | "week" | "month";
-export interface BoardState { view: View; day: number; who: string[]; hide: Family[]; drafts: boolean }
+export interface BoardState { view: View; day: number; who: string[]; hide: Family[]; drafts: boolean; /** 周视图收成时间条，全部老师放进一屏 */ dense?: boolean }
 const OPEN = 8 * 60, CLOSE = 22 * 60;
 const allDay = (e: Entry) => e.endsAt - e.startsAt >= 10 * HOUR;
 
@@ -134,7 +134,7 @@ export function Board({ state, set, ghosts, moving, fresh, ai }: { ai: ReactNode
   const body = !entries ? (error ? <Failed text={error} retry={reload} /> : kept.current?.body ?? <Skeleton rows={9} />)
     : view === "month" ? <MonthGrid {...{ blocks, clashes, spots, from, to, month: monthKey(day), person: !!person, pickDay: (d) => set({ view: "day", day: d }) }} />
       : person ? <PersonGrid {...{ blocks, clashes, from, to, drag, person: person.id }} />
-        : view === "day" ? matchMedia("(max-width: 900px)").matches ? idle ? <FreeList list={idle} span={span!} /> : <DayList blocks={blocks} clashes={clashes} /> : <DayLine {...{ blocks, clashes, day, drag, idle, span, fresh }} /> : <WeekMatrix {...{ blocks, clashes, from, drag, pickDay: (d) => set({ view: "day", day: d }), pickTeacher: (t) => set({ who: [t] }) }} />;
+        : view === "day" ? matchMedia("(max-width: 900px)").matches ? idle ? <FreeList list={idle} span={span!} /> : <DayList blocks={blocks} clashes={clashes} /> : <DayLine {...{ blocks, clashes, day, drag, idle, span, fresh }} /> : <WeekMatrix {...{ blocks, clashes, from, drag, dense: !!state.dense, setDense: (dense) => { try { localStorage.setItem("week-dense", dense ? "1" : ""); } catch { /* 存不了就只管这一次 */ } set({ dense }); }, pickDay: (d) => set({ view: "day", day: d }), pickTeacher: (t) => set({ who: [t] }) }} />;
 
   const shownKey = entries || error ? pageKey : kept.current?.key ?? pageKey;
   useEffect(() => { if (entries) kept.current = { body, key: pageKey }; });
@@ -179,7 +179,7 @@ function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { 
   const off = isCancelled(e), leaving = useContext(MovingCtx).has(e.id);
   const clash = e.layer === "live" ? clashes.get(e.id) : undefined;
   const label = `${KINDS[e.kind].label}，${e.title}，${clock(e.startsAt)} 到 ${clock(e.endsAt)}，${whoLine(e, name)}${off ? "，已取消" : ""}${clash ? "，撞课" : ""}${e.layer === "draft" ? "，草稿" : ""}`;
-  const line = className.includes("one-line"), solo = ["one", "drill", "exam"].includes(e.kind) && studentsOf(e).length > 0;
+  const line = /one-line|bit/.test(className), solo = ["one", "drill", "exam"].includes(e.kind) && studentsOf(e).length > 0;
   const sub = person && teachersOf(e)[0] !== person ? [teachersOf(e).join("、"), e.place].filter(Boolean).join(" · ") : e.kind === "evening" ? (studentsOf(e).length > 1 ? `${studentsOf(e).length} 人` : studentsOf(e).length ? whoLine(e, name) : `到${clock(e.endsAt)}`) : whoLine(e, name, row);
   const live = e.layer === "live";
   return (
@@ -299,22 +299,29 @@ function DayList({ blocks, clashes }: { blocks: Block[]; clashes: Clashes }) {
 }
 
 /** 一周：一位老师一行、七天七列，谁忙谁闲一眼看得到 */
-function WeekMatrix({ blocks, clashes, from, drag, pickDay, pickTeacher }: { blocks: Block[]; clashes: Clashes; from: number; drag: Drag; pickDay: (d: number) => void; pickTeacher: (t: string) => void }) {
+function WeekMatrix({ blocks, clashes, from, drag, dense, setDense, pickDay, pickTeacher }: { dense: boolean; setDense: (on: boolean) => void; blocks: Block[]; clashes: Clashes; from: number; drag: Drag; pickDay: (d: number) => void; pickTeacher: (t: string) => void }) {
   const { now, create } = useStaff();
   const folded = useMemo(() => foldNights(blocks), [blocks]), { rows, every, loose } = useRows(folded);
   // 晚托、自习、考试、学生请假各有图形和名字，一周里合成一行，把高度留给老师
-  const others = loose.flatMap(([, l]) => l), MAX = 4;
+  const others = loose.flatMap(([, l]) => l), MAX = dense ? 1 : 4;
   const days = Array.from({ length: 7 }, (_, i) => from + i * DAY);
   const on = (list: Block[], d: number) => list.filter((e) => dayStart(e.startsAt) === d);
   const today = dayStart(now);
+  // 这周上几个小时：课、会、值班都算，占用和取消的不算
+  const hours = new Map(rows.map(([t, l]) => [t, l.reduce((n, e) => n + (e.layer === "live" && !isCancelled(e) && familyOf(e.kind) !== "block" ? (e.endsAt - e.startsAt) / HOUR : 0), 0)])), most = Math.max(1, ...hours.values());
+  const bit = (e: Entry, d: number): CSSProperties => { const a = Math.max(OPEN, (e.startsAt - d) / MINUTE), b = Math.min(CLOSE, (e.endsAt - d) / MINUTE), k = 100 / (CLOSE - OPEN); return { left: `${(a - OPEN) * k}%`, width: `calc(${(b - a) * k}% - 1px)` }; };
   return (
-    <div className="matrix">
-      <div className="m-head"><span />{days.map((d, i) => { const n = folded.filter((e) => dayStart(e.startsAt) === d && e.layer === "live" && isClass(e)).length; return <button key={d} className={d === today ? "today" : ""} onClick={() => pickDay(d)}><span>{WEEKDAYS[i]}</span><b>{Number(dateKey(d).slice(8))}</b><small>{n ? `${n} 节` : ""}</small></button>; })}</div>
-      {[...(every.length ? [["全体老师", every] as const] : []), ...(others.length ? [["不分老师", others] as const] : [])].map(([label, list]) => <div className="m-row whole" key={label}><span className="who soft">{label}</span>{days.map((d) => { const l = on(list, d); return <div key={d} className={`cell${d === today ? " today" : ""}`}>{l.slice(0, l.length > MAX ? MAX - 1 : MAX).map((e) => <Chip key={e.id} e={e} clashes={clashes} className="one-line" flip={e.id} />)}{l.length > MAX && <button className="more" onClick={() => pickDay(d)}>还有 {l.length - MAX + 1} 个</button>}</div>; })}</div>)}
+    <div className={`matrix${dense ? " dense" : ""}`}>
+      <div className="m-head"><span className="fit"><button aria-pressed={dense} title={dense ? "逐条列出名字" : "收成时间条，一屏看完所有老师"} onClick={() => setDense(!dense)}>{dense ? <List size={14} /> : <AlignJustify size={14} />}{dense ? "列名字" : "看全部"}</button></span>{days.map((d, i) => { const n = folded.filter((e) => dayStart(e.startsAt) === d && e.layer === "live" && isClass(e)).length; return <button key={d} className={d === today ? "today" : ""} onClick={() => pickDay(d)}><span>{WEEKDAYS[i]}</span><b>{Number(dateKey(d).slice(8))}</b><small>{n ? `${n} 节` : ""}</small></button>; })}</div>
+      {[...(every.length ? [["全体老师", every] as const] : []), ...(others.length ? [["不分老师", others] as const] : [])].map(([label, list]) => <div className="m-row whole" key={label}><span className="who soft">{label}</span>{days.map((d) => { const l = on(list, d); return <div key={d} className={`cell${d === today ? " today" : ""}`}>{l.slice(0, l.length > MAX && !dense ? MAX - 1 : MAX).map((e) => <Chip key={e.id} e={e} clashes={clashes} className="one-line" flip={e.id} />)}{l.length > MAX && <button className="more" onClick={() => pickDay(d)}>{dense ? `+${l.length - 1}` : `还有 ${l.length - MAX + 1} 个`}</button>}</div>; })}</div>)}
       {rows.map(([teacher, list]) => (
         <div className="m-row" key={teacher}>
-          <button className="who" onClick={() => pickTeacher(teacher)}>{teacher}</button>
-          {days.map((d) => (
+          <button className="who" onClick={() => pickTeacher(teacher)} title={`${teacher}，这周 ${Math.round(hours.get(teacher)! * 10) / 10} 小时`}><b>{teacher}</b>{hours.get(teacher)! > 0 && <small>{Math.round(hours.get(teacher)!)}h</small>}<i style={{ width: `${(hours.get(teacher)! / most) * 100}%` }} /></button>
+          {days.map((d) => dense ? (
+            <div key={d} className={`cell slim${d === today ? " today" : ""}`} data-cell data-teacher={teacher} data-day={d} data-axis="x" onPointerMove={(ev) => aim(ev, "x")} onPointerLeave={(ev) => { delete ev.currentTarget.dataset.t; }} onClick={(ev) => { if (ev.target !== ev.currentTarget || drag.moved() || justShut()) return; create({ startsAt: d + aimed(ev, "x") * MINUTE, teachers: [teacher] }); }}>
+              {on(list, d).map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={drag} row={teacher} className="bit" style={bit(e, d)} flip={`${e.id}@${teacher}`} />)}
+            </div>
+          ) : (
             <div key={d} className={`cell${d === today ? " today" : ""}`} data-cell data-teacher={teacher} data-day={d}>
               {on(list, d).map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={drag} row={teacher} className="one-line" flip={`${e.id}@${teacher}`} />)}
               <button className="add" aria-label={`${teacher} ${dayLabel(d)} 新建`} onClick={() => create({ startsAt: d + 15 * HOUR, teachers: [teacher] })}><Plus size={14} /></button>

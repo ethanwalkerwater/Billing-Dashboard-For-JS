@@ -29,7 +29,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
   // 走地址里的 #，浏览器的后退、前进和收藏都管用
   useEffect(() => { const on = () => setPage(here()); addEventListener("hashchange", on); return () => removeEventListener("hashchange", on); }, []);
   const go = (p: Page) => { location.hash = p; };
-  const [state, setState] = useState<BoardState>({ view: innerWidth < 900 ? "day" : "week", day: dayStart(me.now), who: [], hide: [], drafts: false });
+  const [state, setState] = useState<BoardState>({ view: innerWidth < 900 ? "day" : "week", day: dayStart(me.now), who: [], hide: [], drafts: false, dense: (() => { try { return !!localStorage.getItem("week-dense"); } catch { return false; } })() });
   const [ai, setAi] = useState(false);
   const [planWho, setPlanWho] = useState("");
   const [planMonth, setPlanMonth] = useState(addMonths(monthKey(me.now), 1));

@@ -16,6 +16,19 @@ const TEACHERS: [string, string[]][] = [
 ];
 const STUDENTS = ["林听澜 Ann", "江予安", "宋时雨 Mia", "裴南星", "温以宁", "季怀瑾 Leo", "唐若溪", "谢云舒", "傅清越 Ryan", "盛夏里", "纪晚舟", "楚天阔 Tim", "姜雪初", "秦望舒", "白予墨 Ivy", "乔安歌", "霍思远", "梁见微 Nora", "祁连山", "郁金朝", "樊知行 Max", "虞子衿", "邵星河", "柏舟行", "尹春山 Zoe", "关山月", "杭一苇", "鹿鸣野 Eric"];
 
+/** 下面这些只为凑到真实规模（31 位老师、一百多位在上课的学生、一个月约 1700 行），名字是两组字随机拼的 */
+const MORE: [string, string[]][] = [
+  ["裴书屿", ["IG数学", "A-Level数学"]], ["Olivia Hart", ["IG英语", "雅思写作"]], ["岑若谷", ["A-Level化学", "IG化学"]], ["闻人川", ["IG物理", "A-Level物理"]], ["Marcus Reed", ["AP历史", "IG英语"]],
+  ["荀以南", ["IG数学", "AP统计"]], ["樊听雨", ["雅思听力", "雅思阅读"]], ["祝云帆", ["A-Level会计", "IG会计"]], ["Hannah Cole", ["IG英语", "IB英语"]], ["柳见山", ["A-Level经济", "AP经济"]],
+  ["简宁溪", ["IG生物", "IB生物"]], ["贺兰舟", ["A-Level数学", "进阶数学"]], ["Victor Shen", ["IB物理", "AP物理"]], ["楼上月", ["IG中文", "IB中文"]], ["易南枝", ["IG化学", "IB化学"]],
+  ["Sophie Lane", ["雅思口语", "托福口语"]], ["桑知夏", ["IG计算机", "A-Level计算机"]], ["钟离昧", ["IG地理", "IG历史"]], ["应如是", ["IG数学", "小学数学"]],
+];
+const FAMILY = "柯邬闵牧隗郗苌甄蔺晏靳阙鄢逄扈佘";
+const GIVEN = ["予怀", "棠溪", "照野", "星阑", "砚秋", "溯洄", "枕书", "拾光", "若拙", "望津", "疏桐", "霁明", "归鹤", "听泉", "漱石", "栖迟", "长庚", "扶摇", "既白", "未央", "青梧", "渡川", "景行", "攸宁", "令仪", "怀瑜", "清晏"];
+const CROWD = Array.from({ length: 214 }, (_, i) => FAMILY[i % FAMILY.length] + GIVEN[i % GIVEN.length]);
+/** 前这么多位有课，后面的只在名单里 */
+const ACTIVE = 88;
+
 function dice(seed: number) {
   return () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 }
@@ -33,6 +46,8 @@ export function buildDemo() {
   const people: Person[] = [
     ...TEACHERS.map(([name, subjects], i): Person => ({ id: name, role: "teacher", name, subjects, openId: `ou_${i}`, active: true })),
     ...STUDENTS.map((name, i): Person => ({ id: `stu${i}`, role: "student", name, code: String(1007 + i * 311).slice(-4), active: true })),
+    ...MORE.map(([name, subjects], i): Person => ({ id: name, role: "teacher", name, subjects, openId: `ou_m${i}`, active: true })),
+    ...CROWD.map((name, i): Person => ({ id: `c${i}`, role: "student", name, code: String(2011 + i * 37).slice(-4), active: true })),
   ];
   store.persons = people;
   feishu.roster = people;
@@ -72,8 +87,38 @@ export function buildDemo() {
     }
   });
 
+  // 真实规模的其余部分：另掷一副骰子，上面那些课一节都不变
+  const rnd2 = dice(20261228), any = <T>(xs: T[]): T => xs[Math.floor(rnd2() * xs.length)], busy = new Map<string, [number, number][]>();
+  const mins = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3)), hm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  const clear = (who: string[], wd: number, a: number, b: number) => who.every((x) => (busy.get(`${x}|${wd}`) ?? []).every(([c, d]) => b <= c || d <= a)), take = (who: string[], wd: number, a: number, b: number) => who.forEach((x) => busy.set(`${x}|${wd}`, [...(busy.get(`${x}|${wd}`) ?? []), [a, b]]));
+  for (const l of lessons) take([...(l.f["老师"] as string[]), ...(l.f["学生"] as string[])], l.wd, mins(l.a), mins(l.b));
+  for (const [t] of TEACHERS) for (let wd = 0; wd < 5; wd++) take([t], wd, 540, 900); // 例会、前台、晚托前的空
+  for (const k of used) { const [t, wd, a] = k.split("|"); if (TEACHERS.some(([x]) => x === t)) take([t], Number(wd), mins(a), mins(a) + 120); }
+  const all = [...TEACHERS, ...MORE], calOf = (t: string) => [{ id: `ou_${TEACHERS.some(([x]) => x === t) ? TEACHERS.findIndex(([x]) => x === t) : `m${MORE.findIndex(([x]) => x === t)}`}` }];
+  const load = new Map<string, number>();
+  const fit = (t: string, kids: string[], len: number) => {
+    for (let k = 0; k < 40; k++) {
+      const wd = any([0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6]), a = wd > 4 ? any([540, 600, 600, 630, 780, 780, 840, 900, 930, 1020, 1080]) : any([900, 930, 960, 1020, 1020, 1080, 1140, 1140, 1170]), b = a + len;
+      if (b > 1290 || !clear([t, ...kids], wd, a, b)) continue;
+      take([t, ...kids], wd, a, b); load.set(t, (load.get(t) ?? 0) + 1); return { wd, a: hm(a), b: hm(b) };
+    }
+    return null;
+  };
+  for (let i = 0; i < ACTIVE; i++) for (let k = 0; k < [1, 1, 2, 2, 2, 3, 3, 5][i % 8]; k++) {
+    // 少数老师排得很满，和真实分布一样
+    const [t, subjects] = rnd2() < 0.5 ? all[(i * 3 + k) % 9 + 12] : any(all); if ((load.get(t) ?? 0) > 17) continue;
+    const s = fit(t, [`c${i}`], any([120, 120, 120, 120, 90, 60])), online = i % 8 === 3;
+    if (s) lessons.push({ ...s, f: { "课程类型": [any(subjects)], "老师": [t], "老师-日历": calOf(t), "学生": [`c${i}`], "授课类型": "1v1", "课程单价": String(600 + Math.floor(rnd2() * 6) * 100), "上课地点": online ? "网课" : i % 13 === 5 ? "滨江" : "文定", "时差": online ? any([-8, -7, 0]) : null } });
+  }
+  // 刷题班是真实课表里第二大类：一位老师看着几位学生，各来各的
+  for (let g = 0; g < 16; g++) {
+    const t = all[(g * 7 + 3) % all.length][0], kids = [...new Set([0, 1, 2].map((k) => `c${(g * 11 + k * 5) % ACTIVE}`))].slice(0, 1 + (g % 3)), s = fit(t, kids, 120);
+    if (s) for (const k of kids) lessons.push({ ...s, f: { "课程类型": [["作业刷题", "会计刷题班", "雅思刷题", "数学刷题班"][g % 4]], "老师": [t], "老师-日历": calOf(t), "学生": [k], "授课类型": "刷题班", "课程单价": "200" } });
+  }
+  const blocks: { wd: number; k: string }[] = Array.from({ length: 16 }, (_, i) => ({ wd: (i * 3) % 7, k: `c${(i * 5 + 2) % ACTIVE}` })).filter((x) => clear([x.k], x.wd, 0, 1440));
+
   const from = parseDate("2026-11-01"), to = parseDate("2027-02-01");
-  const done = new Set(["stu1", "stu9"]); // 一月已经排进正式课表的
+  const done = new Set(["stu1", "stu9", ...CROWD.slice(0, 14).map((_, i) => `c${i * 6 + 5}`)]); // 一月已经排进正式课表的
   for (let d = from; d < to; d += DAY) {
     const key = dateKey(d), wd = weekday(d), jan = monthKey(d) === "2027-01";
     if (key === "2027-01-01") continue;
@@ -83,7 +128,11 @@ export function buildDemo() {
       add({ ...l.f, "上课时间": at(key, l.a), "下课时间": at(key, l.b), "临时取消": cancel });
     }
     if (jan) continue;
-    if (wd === 0) for (const [t] of TEACHERS) add({ "课程类型": ["例会"], "老师": [t], "老师-日历": cal(t), "授课类型": "其他会议", "上课时间": at(key, "13:30"), "下课时间": at(key, "14:30"), "会议信息": "本周课程反馈，下月排课安排" });
+    for (const x of blocks) if (x.wd === wd) add({ "课程类型": ["空出"], "学生": [x.k], "上课时间": at(key, "00:00"), "下课时间": at(key, "23:30") });
+    // 老师之间的会：一对一谈教学、几个人碰教研
+    if (wd > 0 && wd < 5) { const w = Math.floor((d - from) / (7 * DAY)), a = MORE[(wd * 4 + w) % 19][0], b = MORE[(wd * 4 + w + 7) % 19][0]; for (const t of [a, b]) add({ "课程类型": ["一对一会议"], "老师": [t], "授课类型": "其他会议", "上课时间": at(key, "11:00"), "下课时间": at(key, "11:30"), "会议信息": `${a}、${b}：学生进度` }); }
+    if (wd === 3) for (const [t] of MORE.slice(0, 5)) add({ "课程类型": ["教研会议"], "老师": [t], "授课类型": "其他会议", "上课时间": at(key, "13:30"), "下课时间": at(key, "14:30"), "会议信息": "理科教研" });
+    if (wd === 0) for (const [t] of all) add({ "课程类型": ["例会"], "老师": [t], "老师-日历": calOf(t), "授课类型": "其他会议", "上课时间": at(key, "13:30"), "下课时间": at(key, "14:30"), "会议信息": "本周课程反馈，下月排课安排" });
     if (wd < 5) {
       const t = ["程亦航", "叶知秋", "苏晚晴", "许清如", "Grace Lin"][wd];
       // 晚托：学生一行一个时段、不写老师；老师值班各写各的，有人只值一小时
@@ -142,7 +191,16 @@ export function buildDemo() {
       if (s === "changes" || s === "confirmed") for (const x of items) x.reply ??= { ok: true, note: "" };
       store.planRows.set(`plan${k}`, { id: `plan${k}`, studentId: id, month, status: s, items, message: s === "changes" ? "一月中旬有学校活动，辛苦老师调一下" : "", note: "", sentAt: s === "draft" ? null : DEMO_NOW - (i + 2) * 5 * 60 * MINUTE, repliedAt: s === "changes" || s === "confirmed" ? DEMO_NOW - (i + 1) * 70 * MINUTE : null, rev: 1 });
     });
-    const soon = all.filter((e) => e.startsAt > DEMO_NOW + 60 * MINUTE && e.kind === "one" && !e.seats[0].cancel).sort((a, b) => a.startsAt - b.startsAt);
+    // 其余学生：有的起草了、有的发了、有的回了，还有三十来位没动
+    CROWD.slice(0, ACTIVE).forEach((_, i) => {
+      if (i % 6 === 5 || i % 3 === 1 && i > 20) return;
+      const id = `c${i}`, items = draftItems(patternsOf(id, all, monthRange(month)[0]), month, id, jan, newId), s = (["sent", "draft", "confirmed", "sent", "draft", "confirmed", "sent"] as const)[i % 7], st: Plan["status"] = i % 23 === 4 ? "changes" : s;
+      if (!items.length) return;
+      if (st === "changes") items[0].reply = { ok: false, note: "这周要回老家，能补在月底吗" };
+      if (st === "changes" || st === "confirmed") for (const x of items) x.reply ??= { ok: true, note: "" };
+      store.planRows.set(`plan_c${i}`, { id: `plan_c${i}`, studentId: id, month, status: st, items, message: "", note: "", sentAt: st === "draft" ? null : DEMO_NOW - (8 + (i * 7) % 90) * 60 * MINUTE, repliedAt: st === "changes" || st === "confirmed" ? DEMO_NOW - (2 + (i * 5) % 7) * 60 * MINUTE : null, rev: 1 });
+    });
+    const soon = all.filter((e) => !/^c\d/.test(e.seats[0]?.students[0] ?? "")).filter((e) => e.startsAt > DEMO_NOW + 60 * MINUTE && e.kind === "one" && !e.seats[0].cancel).sort((a, b) => a.startsAt - b.startsAt);
     const ann = soon.find((e) => e.seats[0].students[0] === "stu14") ?? soon[3];
     const emma = soon.find((e) => e.seats[0].teachers[0] === "Emma Zhou" && e !== ann) ?? soon[5];
     const mk = (e: typeof ann, o: Partial<ChangeRequest>): ChangeRequest => ({ id: newId(), entryId: e.id, personId: e.seats[0].students[0], role: "student", kind: "leave", reason: "sick", note: "", tier: "学生病假-0%", createdAt: DEMO_NOW - 40 * MINUTE, status: "open", reply: "", ...o });
