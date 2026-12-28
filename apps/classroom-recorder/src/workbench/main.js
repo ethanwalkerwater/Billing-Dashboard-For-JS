@@ -614,15 +614,18 @@ function lessons() {
 // 月报：每个学生每门课每个月一份，第一次打开时让大模型把当月每节课的报告浓缩成四块，存起来；老师可以改
 const monthlyOf = (id, c, k) => DETAIL[id]?.monthly.find(m => m.course === c && m.month === k);
 const GEN = new Set();
+// 自动补的每份只请求一次：页面和云端算的「依据哪几节课」对不上时，重画会一直再请求（2026-12-27 一个页面 4 小时发了 2 万次）
+const ASKED = new Set();
 function needMonthly(id, c, k, d) {
   const m = monthlyOf(id, c, k), basis = d.xs.filter(hasRep).map(x => x.id).sort().join(',');
   return !m || (m.basis !== basis && !m.editedBy && k < NOW);
 }
 function genMonthly(id, c, k, force) {
   const key = `${id}|${c}|${k}`;
-  if (GEN.has(key)) return;
-  GEN.add(key);
-  send('/wb/monthly', 'POST', {student:id, course:c, month:k, force:!!force}).then(row => {
+  if (GEN.has(key) || (!force && ASKED.has(key))) return;
+  GEN.add(key); ASKED.add(key);
+  send('/wb/monthly', 'POST', {student:id, course:c, month:k, force:!!force}).then(r => {
+    const row = {...r, course:c, month:k}; // 云端已有这份时，返回的行里没有课程和月份
     const list = DETAIL[id].monthly, i = list.findIndex(m => m.course === c && m.month === k);
     if (i >= 0) list[i] = row; else list.push(row);
     if (force) toast('已按最新的课堂报告重新生成');
@@ -1186,6 +1189,7 @@ async function reboot(showLoading) {
   const B = await api('/wb/boot');
   load(B);
   for (const k of Object.keys(DETAIL)) delete DETAIL[k];
+  ASKED.clear();
   st.loading = false;
   st.lm ||= NOW; st.cm ||= NOW;
   if (!MONTHS.includes(st.lm)) st.lm = NOW;
