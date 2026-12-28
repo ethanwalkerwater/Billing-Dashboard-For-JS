@@ -8,6 +8,7 @@ import type { Row } from "../src/domain/feishu";
 import { clashSpots, conflictMap, findConflicts } from "../src/domain/conflict";
 import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, spreadPlan, stillAsked } from "../src/domain/plan";
 import { coverFor, propose } from "../src/domain/solver";
+import { ideasOf } from "../src/server/ideas";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
 import { DAY, HOUR, at, clock, dateKey, dayStart, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
@@ -435,4 +436,16 @@ test("约会议：先给大家都空的；凑不齐就给来的人最多的，�
   const want = { kind: "team" as Kind, title: "碰头", startsAt: at("2026-12-28", "14:00"), endsAt: at("2026-12-28", "15:00"), place: "文定", seats: ["甲", "乙", "丙"].map(seat) };
   const all = [e("a", "2026-12-28", "09:00", "21:00", "甲"), e("b", "2026-12-29", "13:30", "15:30", "乙")], r = meetSlots(want, all, at("2026-12-28", "08:00"), 2);
   assert.deepEqual(r.map((x) => [dateKey(x.startsAt), clock(x.startsAt), x.missing]), [["2026-12-29", "12:30", []], ["2026-12-28", "14:00", ["甲"]]]);
+});
+
+test("AI 主动列事：撞课给能挪的方案；每周都上这周漏了的才提，请过假的不提；没事就不说", () => {
+  const now = at("2026-12-22", "08:00"), ps = [{ id: "甲", role: "teacher", name: "甲", active: true, subjects: ["IG数学"], openId: "", calendar: "" }, { id: "s1", role: "student", name: "林知夏", active: true, subjects: [], openId: "", calendar: "" }, { id: "s2", role: "student", name: "陈一诺", active: true, subjects: [], openId: "", calendar: "" }] as unknown as Person[];
+  const e = (id: string, day: string, a: string, b: string, s: string, cancel = ""): Entry => ({ id, kind: "one", title: "IG数学", startsAt: at(day, a), endsAt: at(day, b), place: "文定", seats: [{ rid: null, teachers: ["甲"], students: [s], types: ["IG数学"], method: "一对一", price: "", cancel, promo: "", info: "", tz: null, calendar: "" }], rev: 1 });
+  const past = ["2026-12-02", "2026-12-09", "2026-12-16"].flatMap((d, i) => [e(`a${i}`, d, "15:00", "17:00", "s1"), e(`b${i}`, d, "18:00", "20:00", "s2")]);
+  const w = (all: Entry[]) => ideasOf({ people: ps, now, all, plans: [], requests: [] }).filter((x) => x.key !== "draft");
+  assert.deepEqual(w([...past, e("a9", "2026-12-23", "15:00", "17:00", "s1"), e("b9", "2026-12-23", "18:00", "20:00", "s2")]), []);
+  const lost = w([...past, e("b9", "2026-12-23", "18:00", "20:00", "s2", "提前取消-0%")]);
+  assert.deepEqual(lost.map((x) => [x.key, x.proposal!.groups.map((g) => [g.title, g.hold])]), [["lost", [["林知夏，IG数学", true]]]]);
+  const hit = w([...past, e("a9", "2026-12-23", "15:00", "17:00", "s1"), e("b9", "2026-12-23", "16:00", "18:00", "s2")]);
+  assert.equal(hit[0].key, "clash"); assert.ok(hit[0].proposal!.groups[0].options.length); assert.ok(hit[0].proposal!.groups[0].options.every((o) => !o.warnings.some((c) => c.level === "stop")));
 });

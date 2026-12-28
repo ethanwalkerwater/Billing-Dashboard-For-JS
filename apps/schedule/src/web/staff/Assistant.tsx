@@ -1,9 +1,11 @@
-import { ArrowRight, ArrowUp, Check, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, Check, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import type { CSSProperties } from "react";
 import { fromMinutes, dayLabel, WEEKDAYS, weekday } from "@/domain/time";
 import { itemsOf, splitAhead } from "@/domain/plan";
 import type { Entry } from "@/domain/types";
 import type { Proposal, ProposalOption } from "@/server/assistant";
+import type { Idea } from "@/server/ideas";
 import { call, invalidate } from "../client";
 import { ConflictMark, useToast, undoLast } from "../ui";
 import { conflictText, useStaff } from "./model";
@@ -27,6 +29,10 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
   const [done, setDone] = useState<Set<number>>(new Set());
   // 说过的话留在上面；接着说的时候一起带给服务端
   const [past, setPast] = useState<{ said: string; got: string }[]>([]);
+  // AI 自己看出来的事；点开一件就当成一个方案，不算「说过的话」
+  const [ideas, setIdeas] = useState<Idea[] | null>(null), [idea, setIdea] = useState<string | null>(null);
+  const look = () => call<{ ideas: Idea[] }>("GET", "/ai/ideas").then((r) => setIdeas(r.ideas), () => setIdeas([]));
+  useEffect(() => { void look(); }, []);
   const box = useRef<HTMLTextAreaElement>(null), latest = useRef<HTMLParagraphElement>(null);
   useEffect(() => { if (past.length) latest.current?.scrollIntoView({ block: "start", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" }); }, [past.length, p]);
   useEffect(() => { box.current?.focus({ preventScroll: true }); return () => onGhosts([]); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -39,10 +45,10 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
     if (p?.choices && /^(是|对|嗯|好|没错)[的啊呀]?[。！]?$/.test(line.trim())) line = p.choices[0].say;
     // 「就这样排吧」：方案留着，按钮要自己点
     if (left.length && /^(?:就这样|可以|行|好|好的|确认|没问题|就这么)(?:排|改|办|定)?(?:吧|了|啊)?[。！]?$/.test(line.trim())) { setText(""); setErr("看好了就点方案下面的按钮，我不会自己写进课表。"); return; }
-    if (said) setPast((l) => [...l, { said, got: done.size ? `已改好 ${done.size} 个` : (p?.heard.split("\n")[0] || p?.ask) ?? "" }]);
+    if (said && !idea) setPast((l) => [...l, { said, got: done.size ? `已改好 ${done.size} 个` : (p?.heard.split("\n")[0] || p?.ask) ?? "" }]);
     if (/^(?:把?刚才(?:的|那个|那步)?|上一步)?(?:撤回|撤销|不算|恢复)(?:掉|一下)?(?:刚才|上一步|刚刚)?(?:的|那个|那步|改动)*了?[。！]?$/.test(line.trim())) { const did = undoLast.run(); setSaid(line); setText(""); setErr(""); setPick({}); setDone(new Set()); onGhosts([]); setP({ groups: [], by: "rules", heard: did ? "已退回上一步。" : "", ask: did ? undefined : "没有能撤回的改动。更早的在「飞书同步」的改动记录里撤回。" }); return; }
-    const before = said ? [...past.map((x) => x.said), said].slice(-4) : [];
-    setSaid(line); setText(""); setBusy(true); setErr(""); setP(null); setDone(new Set()); onGhosts([]);
+    const before = said && !idea ? [...past.map((x) => x.said), said].slice(-4) : [];
+    setIdea(null); setSaid(line); setText(""); setBusy(true); setErr(""); setP(null); setDone(new Set()); onGhosts([]);
     try {
       const r = await call<{ proposal: Proposal; applied: boolean; logs?: string[]; closed?: string[] }>("POST", "/ai", { text: line, before, done: done.size > 0 });
       const sel = Object.fromEntries(r.proposal.groups.map((g, i) => [i, g.options.length && !g.hold ? 0 : -1]).filter(([, v]) => v !== -1)) as Record<number, number>;
@@ -53,6 +59,14 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
     } catch (e) { setErr((e as Error).message); setText(line); }
     setBusy(false);
   };
+  const open = (x: Idea) => {
+    if (x.to === "requests") { location.hash = "requests"; return; }
+    if (x.to) { goPlans(x.to.month, x.to.student); return; }
+    const q = x.proposal!, sel = Object.fromEntries(q.groups.flatMap((g, i) => (g.options.length && !g.hold ? [[i, 0]] : []))) as Record<number, number>;
+    setPast([]); setIdea(x.key); setSaid(x.text); setErr(""); setDone(new Set()); setP(q); setPick(sel); show(q, sel, new Set());
+  };
+  const after = idea && done.size > 0 && done.size >= (p?.groups ?? []).filter((g) => g.options.length).length ? ideas?.[ideas.findIndex((x) => x.key === idea) + 1] : undefined;
+  const home = () => { setIdea(null); setSaid(""); setP(null); setPick({}); setDone(new Set()); setErr(""); onGhosts([]); void look(); };
   const choose = (g: number, o: number) => { const n = { ...pick, [g]: o }; setPick(n); show(p!, n, done); };
   const go = async (which: number[]) => {
     const list = which.flatMap((g) => p!.groups[g].options[pick[g]]?.changes ?? []);
@@ -78,11 +92,13 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
 
   return (
     <aside className="ai" aria-label="AI 排课">
-      <header><Sparkles size={16} /><h2>AI 排课</h2><button className="icon" aria-label="关闭" onClick={onClose}><X size={18} /></button></header>
+      <header>{said ? <button className="icon" aria-label="回到要处理的事" onClick={() => { setPast([]); home(); }}><ArrowLeft size={18} /></button> : <Sparkles size={16} />}<h2>AI 排课</h2><button className="icon" aria-label="关闭" onClick={onClose}><X size={18} /></button></header>
       <div className="ai-body" aria-live="polite">
-        {!said && <ul className="tries">{(demo ? TRY : TRY.slice(4)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul>}
+        {!said && ideas && ideas.length > 0 && <section className="ideas"><h3>要处理的事</h3><ul>{ideas.map((x, i) => <li key={x.key} style={{ "--i": i } as CSSProperties}><button onClick={() => open(x)}><b>{x.text}</b><ArrowRight size={16} /></button></li>)}</ul></section>}
+        {!said && ideas && !ideas.length && <p className="ideas-none"><Check size={16} />接下来两周没有要处理的事</p>}
+        {!said && <ul className="tries">{(demo ? TRY.slice(0, 3) : TRY.slice(4)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul>}
         {past.map((x, i) => <div className="earlier" key={i}><p className="said">{x.said}</p>{x.got && <p>{x.got}</p>}</div>)}
-        {said && <p className="said" ref={latest}>{said}</p>}
+        {said && (idea ? <h3 className="idea-now">{said}</h3> : <p className="said" ref={latest}>{said}</p>)}
         {busy && !p && <p className="thinking"><i /><i /><i /><span className="sr">正在找时间</span></p>}
         {err && <p className="why">{err}</p>}
         {p && <div className="answer">
@@ -98,6 +114,7 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo }: { /** 
           {p.groups.length > 1 && left.length > 0 && <button className="btn primary sm" disabled={busy || me.phase < 3} onClick={() => go(left)}>{busy ? "正在写入" : me.phase < 3 ? "现在只能看方案" : `按选好的改这 ${left.length} 个`}</button>}
           {p.inPlan && <button className="btn sm" onClick={() => goPlans(p.inPlan!.month, p.inPlan!.student)}>去 {Number(p.inPlan.month.slice(5))} 月草稿<ArrowRight size={14} /></button>}
           {p.draft && <button className="btn primary sm" disabled={busy} onClick={plan}>{busy ? "正在起草" : "开始起草"}</button>}
+          {after && <button className="after" onClick={() => open(after)}><span>接着处理</span><b>{after.text}</b><ArrowRight size={16} /></button>}
           {p.next && <button className="after" disabled={busy} onClick={() => ask(p.next!)}><span>还有一件没做</span><b>{p.next}</b><ArrowRight size={16} /></button>}
           {p.who && <ul className="free">{p.who.list.map((t) => <li key={t.id}><b>{t.id}</b><span>{t.note || t.subjects.slice(0, 2).join("、")}</span><button className="btn sm" onClick={() => create({ startsAt: p.who!.from, endsAt: p.who!.to, teachers: [t.id] })}>排课</button></li>)}</ul>}
           {p.free && <ul className="free">{p.free.days.map((d) => <li key={d.day}><b>{dayLabel(d.day)} {WEEKDAYS[weekday(d.day)]}</b><span>{d.spans.length ? d.spans.map(([a, b]) => `${fmt(a, d.day)}–${fmt(b, d.day)}`).join("，") : "排满了"}</span></li>)}</ul>}

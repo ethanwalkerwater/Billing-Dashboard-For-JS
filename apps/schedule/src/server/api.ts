@@ -7,6 +7,7 @@ import { itemGap, moveSlots, settledBy, slotText } from "../domain/staff";
 import { CANCEL_TIERS, KINDS, familyOf, isCancelled, planState, studentsOf, teachersOf } from "../domain/types";
 import type { Change, ChangeRequest, Entry, EntryInput, Person, Plan, PlanItem, Seat } from "../domain/types";
 import { assist } from "./assistant";
+import { ideasOf } from "./ideas";
 import { Fail, fail } from "./ports";
 import type { Account, Deps, Phase, Settings } from "./ports";
 import { absorb, apply, checkMonth, loadMonth, pullMonth, syncPeople } from "./write";
@@ -443,6 +444,11 @@ export function createApi(deps: Deps) {
       if ((await store.requests()).find((r) => r.id === str(body.id))?.status !== "rejected" || !(await store.reopenRequest(str(body.id)))) fail(409, "这条不能撤回了，对方可能已经重新提交", { stale: true });
       await drop("requests");
       return ok({});
+    }
+    // 打开 AI 面板时算一次，没有定时器
+    if (path === "/ai/ideas" && method === "GET") {
+      const t = now();
+      return ok({ ideas: ideasOf({ people: me.core.people, now: t, all: await range(t - 28 * DAY, t + 21 * DAY), plans: await plansOf(addMonths(monthKey(t), 1)), requests: await requestsNow() }) });
     }
     if (path === "/ai" && method === "POST") {
       const text = str(body.text, 300);
