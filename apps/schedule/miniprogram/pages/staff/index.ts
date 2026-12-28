@@ -174,7 +174,7 @@ Page({
     this.sent = list.filter((p) => p.status === "sent").sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0));
     this.fresh = list.filter((p) => ["draft", "stale"].includes(planState(p)) && p.items.length && !stop(p) && !p.items.some(itemGap));
     this.okay = list.filter((p) => p.status === "confirmed" && !stop(p));
-    this.setData({ plans: list.map((p) => ({ id: p.id, name: this.name(p.studentId), n: p.items.length, status: planLabel(p), tone: LOOK[planState(p)][0], icon: LOOK[planState(p)][1], bad: p.status !== "published" && stop(p) })), stuck: list.filter((p) => p.status === "confirmed" && stop(p)).map((p) => this.name(p.studentId).split(" ")[0]).join("、"), rest: this.without.length, ready: this.okay.length, sendN: this.fresh.length, waitN: this.sent.length });
+    this.setData({ plans: list.map((p) => ({ id: p.id, name: this.name(p.studentId), n: p.items.length, status: `${planLabel(p)}${p.cut ? `，少 ${p.cut} 节` : ""}`, tone: LOOK[planState(p)][0], icon: LOOK[planState(p)][1], bad: p.status !== "published" && stop(p) })), stuck: list.filter((p) => p.status === "confirmed" && stop(p)).map((p) => this.name(p.studentId).split(" ")[0]).join("、"), rest: this.without.length, ready: this.okay.length, sendN: this.fresh.length, waitN: this.sent.length });
   },
   sendAll() {
     const fine = this.fresh as PlanRow[], names = fine.map((p) => this.name(p.studentId).split(" ")[0]), month = this.monthAt(this.data.month), left = (this.planRows as PlanRow[]).filter((p) => ["draft", "stale"].includes(planState(p))).length - fine.length;
@@ -210,7 +210,7 @@ Page({
     const { from, to, list } = this.hit, month = this.monthAt(this.data.month); this.setData({ busy: true });
     try {
       const r = await call<{ plans: { items: unknown[] }[]; left: number }>("POST", "/plans/holiday", { month, from, to, list }); this.setData({ rest0: null });
-      this.say(`拿掉了 ${r.plans.reduce((n, p) => n + p.items.length, 0)} 节，${r.plans.length} 位学生${r.left ? `，${r.left} 份刚被改过，没动` : ""}`, r.left > 0, "撤回", () => void this.run(async () => { const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, list: r.plans }); return `放回了 ${b.plans.length} 份`; }));
+      this.say(`${r.plans.length ? `拿掉了 ${r.plans.reduce((n, p) => n + p.items.length, 0)} 节，${r.plans.length} 位学生` : "记下了，之后起草会避开"}${r.left ? `，${r.left} 份刚被改过，没动` : ""}`, r.left > 0, "撤回", () => void this.run(async () => { const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, list: r.plans, clear: true }); return b.plans.length ? `放回了 ${b.plans.length} 份` : "已撤回"; }));
     } catch (e: any) { this.say(e.message, true); }
     this.setData({ busy: false }); await this.load();
   },

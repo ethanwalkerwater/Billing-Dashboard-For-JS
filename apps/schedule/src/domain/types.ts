@@ -127,6 +127,8 @@ export interface Plan {
   /** 上一次发给家长之前的样子：发错了能撤回，家长上次说了什么也还查得到 */
   /** 刚加进来的几节和加之前的状态，撤回时用；null = 加之前没有这份草稿 */
   added?: { ids: string[]; status: PlanStatus | null };
+  /** 家长确认之后，因放假又拿掉了几节 */
+  cut?: number;
   before?: Pick<Plan, "status" | "items" | "message" | "note" | "sentAt" | "repliedAt">;
   rev: number;
 }

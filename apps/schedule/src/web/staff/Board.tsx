@@ -100,7 +100,6 @@ export function Board({ state, set, ghosts, moving, fresh, ai, pins, pin, goPlan
   const go = (n: number) => set({ day: view === "month" ? monthRange(addMonths(monthKey(day), n))[0] : day + n * (view === "week" ? 7 : 1) * DAY });
   const title = view === "month" ? `${dateKey(day).slice(0, 4)}年${Number(dateKey(day).slice(5, 7))}月` : view === "day" ? `${dayLabel(day)} ${WEEKDAYS[weekday(day)]}` : `${dayLabel(from)}至${dayLabel(to - DAY)}`;
   const root = useRef<HTMLDivElement>(null);
-  useFlip(root, `${view}|${from}|${who[0] ?? ""}|${hide.join()}|${drafts}`, fresh);
   const drag = useDrag(entries ?? []);
 
   const [free, setFree] = useState<[string, string] | null>(null);
@@ -127,9 +126,6 @@ export function Board({ state, set, ghosts, moving, fresh, ai, pins, pin, goPlan
     set({ day: view === "month" ? first : first + ((7 - weekday(first)) % 7) * DAY });
   }, [drafts]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const n = useRef({ from, view });
-  const dir = n.current.view !== view ? "fade" : from > n.current.from ? "next" : from < n.current.from ? "prev" : "";
-  useEffect(() => { n.current = { from, view }; });
   // 新的一页还在路上时先留着旧的，不闪一下空白
   const kept = useRef<{ body: ReactNode; key: string } | null>(null), pageKey = `${view}|${from}|${who[0] ?? ""}`;
   const body = !entries ? (error ? <Failed text={error} retry={reload} /> : kept.current?.body ?? <Skeleton rows={9} />)
@@ -138,6 +134,11 @@ export function Board({ state, set, ghosts, moving, fresh, ai, pins, pin, goPlan
         : view === "day" ? matchMedia("(max-width: 900px)").matches ? idle ? <FreeList list={idle} span={span!} /> : <DayList blocks={blocks} clashes={clashes} /> : <DayLine {...{ blocks, clashes, day, drag, idle, span, fresh }} /> : <WeekMatrix {...{ blocks, clashes, from, drag, dense: !!state.dense, setDense: (dense) => { try { localStorage.setItem("week-dense", dense ? "1" : ""); } catch { /* 存不了就只管这一次 */ } set({ dense }); }, pickDay: (d) => set({ view: "day", day: d }), pickTeacher: (t) => set({ who: [t] }) }} />;
 
   const shownKey = entries || error ? pageKey : kept.current?.key ?? pageKey;
+  // 新的一页真正摆上来那一刻才算换页：旧页不重播，新页按方向进来，日程也不从旧页的位置飞过来
+  const page = useRef({ key: "", view, from, dir: "" });
+  if (page.current.key !== shownKey) { const was = page.current; page.current = { key: shownKey, view, from, dir: !was.key ? "" : was.view !== view ? "fade" : from > was.from ? "next" : from < was.from ? "prev" : "" }; }
+  const dir = page.current.dir;
+  useFlip(root, `${shownKey}|${hide.join()}|${drafts}`, fresh);
   useEffect(() => { if (entries) kept.current = { body, key: pageKey }; });
   const showBtn = useRef<HTMLButtonElement>(null), [layers, setLayers] = useState(false);
   const seedAt = span ? { startsAt: span[0], endsAt: span[1] } : { startsAt: Math.max(day, dayStart(now)) + 15 * HOUR };
@@ -162,7 +163,7 @@ export function Board({ state, set, ghosts, moving, fresh, ai, pins, pin, goPlan
         {ai}
         <button className="btn primary new" aria-label="新建" title="N" onClick={fresh1}><Plus size={16} strokeWidth={2.4} /><span>新建</span></button>
       </Bar>
-      {person && <PersonBar key={person.id} {...{ person, day, from, to, pins, pin, goPlans }} show={(id) => set({ who: [id] })} />}
+      {person && <PersonBar key={person.id} {...{ drafts, person, day, from, to, pins, pin, goPlans }} show={(id) => set({ who: [id] })} />}
       {free && view === "day" && !person && <div className="free-at"><span>想排在</span><TimePick label="从" value={toMinutes(free[0])} onChange={(m) => setFree([fromMinutes(m), fromMinutes(Math.min(m + toMinutes(free[1]) - toMinutes(free[0]), 23 * 60 + 45))])} />–<TimePick label="到" from={toMinutes(free[0])} value={toMinutes(free[1])} onChange={(m) => setFree([free[0], fromMinutes(m)])} />{idle && <b>{idle.length} 位老师有空</b>}</div>}
       {blank && <div className="unread" role="status"><b>{Number(blank.slice(5))} 月的课还没从飞书读进来</b><button className="btn sm" disabled={reading} onClick={() => void read()}>{reading ? "正在读飞书" : "读进来"}</button></div>}
       <MovingCtx.Provider value={moving}><div className={`canvas ${dir}`} key={shownKey} ref={root}>{body}</div></MovingCtx.Provider>

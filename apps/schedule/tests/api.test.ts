@@ -611,3 +611,28 @@ test("放假：那几天的草稿课一起拿掉，家长同意过的状态不�
   assert.deepEqual((await plan()).items.map((i) => i.id), p.items.map((i) => i.id));
   assert.equal((await call("家长", "POST", "/plans/holiday", { ...range, list: [] })).status, 403);
 });
+
+test("放假记得住：之后起草自动避开；确认过的写明少了几节，再发一次就清掉；不放假了能忘掉", async () => {
+  const { call } = await setup();
+  type P = { id: string; rev: number; cut?: number; items: { startsAt: number }[] };
+  const get = async (who: string) => (await call(who, "GET", "/plans?month=2027-01")).body as { plans: P[]; rests?: [number, number][] };
+  const draft = () => call("教务", "POST", "/plans/draft", { month: "2027-01", students: ["s1"] });
+  await draft(); let p = (await get("教务")).plans[0]; const full = p.items.length, day = p.items[0].startsAt, range = { month: "2027-01", from: day - 3600e3, to: day + 3600e3 };
+  await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev }); const [seen] = (await get("家长")).plans; await call("家长", "POST", "/plans/reply", { id: seen.id, rev: seen.rev });
+  p = (await get("教务")).plans[0]; await call("教务", "POST", "/plans/holiday", { ...range, list: [{ id: p.id, rev: p.rev }] });
+  const after = await get("教务"); assert.equal(after.plans[0].cut, 1); assert.deepEqual(after.rests, [[range.from, range.to]]); assert.equal((await get("家长")).plans[0].cut, 1); assert.equal((await get("家长")).rests, undefined);
+  await call("教务", "POST", "/plans/drop", { id: p.id, rev: after.plans[0].rev }); await draft();
+  p = (await get("教务")).plans[0]; assert.equal(p.items.length, full - 1); assert.ok(!p.items.some((i) => i.startsAt === day));
+  await call("教务", "POST", "/plans/holiday", { ...range, list: [], clear: true }); assert.deepEqual((await get("教务")).rests, []);
+  await call("教务", "POST", "/plans/drop", { id: p.id, rev: p.rev }); await draft(); assert.equal((await get("教务")).plans[0].items.length, full);
+});
+
+test("AI：说了另一件完整的事就不接上一句；「谁最忙」列得出来；「放假」指到放假那里", async () => {
+  const { call } = await setup();
+  type A = { proposal: { heard: string; ask?: string; inPlan?: { month: string }; groups: { options: { changes: { op: string; entry?: { kind: string } }[] }[] }[] } };
+  const ask = async (text: string, before: string[] = []) => ((await call("教务", "POST", "/ai", { text, before })).body as A).proposal;
+  const next = await ask("约几位老师开教研会", ["给林知夏每周五加IG数学"]);
+  assert.ok(!next.groups.flatMap((g) => g.options.flatMap((o) => o.changes)).some((c) => c.entry?.kind === "one"));
+  assert.match((await ask("谁这周最忙")).heard, /小时/);
+  const off = await ask("1月1号到3号放假"); assert.equal(off.inPlan?.month, "2027-01"); assert.match(off.ask ?? "", /下月排课/);
+});

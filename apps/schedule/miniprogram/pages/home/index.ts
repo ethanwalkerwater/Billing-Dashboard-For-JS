@@ -5,7 +5,7 @@ import { KINDS, familyOf } from "../../../src/domain/types";
 import type { ChangeRequest, Kind } from "../../../src/domain/types";
 import { THIS_MONTH, THIS_WEEK, account, app, bar, call, monthAt, monthStrip, months, now, strip, tap, weekAt, zh } from "../../lib";
 
-interface FamilyPlan { id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
+interface FamilyPlan { /** 确认后因放假少了几节 */ cut?: number; id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
 const where = (l: Lesson) => (l.place === "网课" ? "线上" : l.place ? `${l.place}校区` : "待定");
 
 Page({

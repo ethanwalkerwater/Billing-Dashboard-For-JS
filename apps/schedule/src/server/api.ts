@@ -128,7 +128,7 @@ export function createApi(deps: Deps) {
     for (const m of new Set(ok.map((p) => p.month))) await drop(`p:${m}`);
     return ok;
   }
-  const sentPlan = (plan: Plan, note = plan.note): Plan => ({ ...plan, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1, before: { status: plan.status, items: plan.items, message: plan.message, note: plan.note, sentAt: plan.sentAt, repliedAt: plan.repliedAt } });
+  const sentPlan = (plan: Plan, note = plan.note): Plan => ({ ...plan, cut: undefined, note, status: "sent", sentAt: now(), message: "", items: plan.items.map((i) => ({ ...i, reply: null })), rev: plan.rev + 1, before: { status: plan.status, items: plan.items, message: plan.message, note: plan.note, sentAt: plan.sentAt, repliedAt: plan.repliedAt } });
   const recalled = ({ before, ...rest }: Plan): Plan => ({ ...rest, ...before!, rev: rest.rev + 1 });
   /** 要办的那几份，版本对得上的才算 */
   async function picked(m: string, v: unknown): Promise<Plan[]> {
@@ -140,12 +140,13 @@ export function createApi(deps: Deps) {
     const [plans, entries] = [await plansOf(m), await month(m)];
     return plans.map((p) => ({ ...p, conflicts: Object.fromEntries(checkPlan(p, entries, plans)) }));
   }
-  const familyPlan = (p: Plan) => ({ id: p.id, studentId: p.studentId, month: p.month, status: p.status, message: p.message, note: p.note, rev: p.rev, items: p.items.map(({ price: _p, method: _m, types: _t, entryId: _e, ...i }) => i) });
+  const familyPlan = (p: Plan) => ({ id: p.id, studentId: p.studentId, month: p.month, status: p.status, message: p.message, note: p.note, rev: p.rev, ...(p.cut ? { cut: p.cut } : {}), items: p.items.map(({ price: _p, method: _m, types: _t, entryId: _e, ...i }) => i) });
 
   async function draft(body: Record<string, unknown>): Promise<Res> {
     const m = isMonth(body.month) ? body.month : fail(400, "请选择月份");
     const [start] = monthRange(m);
     const before = Math.min(start, dayStart(now()) + 7 * DAY);
+    const rests = (await store.settings()).rests, off = (i: PlanItem) => rests.some(([a, b]) => i.startsAt >= a && i.startsAt < b);
     const [recent, target, existing] = [await range(before - 28 * DAY, before), await month(m), await plansOf(m)];
     const made: { id: string; rev: number }[] = [], skipped: string[] = [], settled: string[] = [];
     const todo: Plan[] = [], wanted = Array.isArray(body.students) ? body.students.length : 0;
@@ -155,7 +156,7 @@ export function createApi(deps: Deps) {
       if (existing.some((p) => p.studentId === studentId)) { skipped.push(studentId); continue; }
       // 这个月已经有正式课的时段不重复起草
       const own = target.filter((e) => studentsOf(e).includes(studentId));
-      const usual = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now());
+      const usual = draftItems(patternsOf(studentId, recent, before), m, studentId, target, newId).filter((i) => i.startsAt > now() && !off(i));
       const items = usual.filter((i) => !own.some((e) => e.startsAt < i.endsAt && e.endsAt > i.startsAt));
       if (!items.length && !body.empty) { skipped.push(studentId); if (usual.length) settled.push(studentId); continue; }
       todo.push({ id: newId(), studentId, month: m, status: "draft", items, message: "", note: "", sentAt: null, repliedAt: null, rev: 1 });
@@ -318,7 +319,7 @@ export function createApi(deps: Deps) {
     }
     if (path === "/plans" && method === "GET") {
       const m = isMonth(query.month) ? query.month : fail(400, "请选择月份");
-      if (role === "staff") return ok({ plans: await planView(m) });
+      if (role === "staff") return ok({ plans: await planView(m), rests: me.core.settings.rests.filter(([a, b]) => a < monthRange(m)[1] && b > monthRange(m)[0]) });
       if (role === "teacher") return ok({ plans: [] });
       return ok({ plans: (await plansOf(m)).filter((p) => people.includes(p.studentId) && planState(p) !== "draft")
         // 教务正在改：旧的那版不算数了，只告诉家长在调整
@@ -417,10 +418,14 @@ export function createApi(deps: Deps) {
       const m = isMonth(body.month) ? body.month : fail(400, "请选择月份"), a = Number(body.from), b = Number(body.to), back = new Map((Array.isArray(body.list) ? body.list : []).slice(0, 1500).map((x) => [str(x?.id), Array.isArray(x?.items) ? x.items.slice(0, 80).map((i: unknown) => readItem(i, newId)) : null]));
       if (!(b > a) || b - a > 31 * DAY) fail(400, "请选好从哪天到哪天");
       const off = (i: PlanItem) => i.startsAt >= a && i.startsAt < b;
+      // 记住这几天，之后起草自动避开；撤回和「不放假了」就忘掉
+      const set = await store.settings(), rest = set.rests.filter(([x, y]) => x !== a || y !== b), undo = [...back.values()].some(Boolean) || body.clear === true;
+      await store.saveSettings({ ...set, rests: undo ? rest : [...rest, [a, b]].sort((x, y) => x[0] - y[0]) as [number, number][] }); await drop("core");
       const todo = (await picked(m, body.list)).flatMap((p): Plan[] => {
         const add = back.get(p.id); if (p.status === "published" || (!add && !p.items.some(off))) return [];
         const items = add ? [...p.items, ...add.filter((x: PlanItem) => off(x) && !p.items.some((i) => i.id === x.id))].sort((x, y) => x.startsAt - y.startsAt) : p.items.filter((i) => !off(i));
-        return [{ ...p, items, ...(p.before && !add ? { before: { ...p.before, items: p.before.items.filter((i) => !off(i)) } } : {}), rev: p.rev + 1 }];
+        const cut = p.status === "confirmed" ? (p.cut ?? 0) + p.items.length - items.length : 0;
+        return [{ ...p, items, cut: cut > 0 ? cut : undefined, ...(p.before && !add ? { before: { ...p.before, items: p.before.items.filter((i) => !off(i)) } } : {}), rev: p.rev + 1 }];
       });
       const was = new Map((await store.plans(m)).map((p) => [p.id, p.items]));
       const done = await saveMany(todo);

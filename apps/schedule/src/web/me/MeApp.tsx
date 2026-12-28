@@ -9,7 +9,7 @@ import { call, invalidate, useGet } from "../client";
 import type { Me } from "../client";
 import { Failed, Glyph, MonthCal, Segmented, Sheet, Skeleton, SureButton, useToast } from "../ui";
 
-interface FamilyPlan { id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
+interface FamilyPlan { /** 确认后因放假少了几节 */ cut?: number; id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
 const zh = (s: string) => (/^[\u4e00-\u9fa5]/.test(s) ? s.split(" ")[0] : s);
 
 /** 开着页面时「还有几分钟」跟着走，只在本机算，不请求服务器 */
@@ -85,7 +85,7 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
         <Segmented label="看多长" value={view} onChange={see} options={[{ id: "week", label: "周" }, { id: "month", label: "月" }]} />
       </header>
       {family && plan && plan.status === "sent" && <button className="plan-call" onClick={() => setReview(true)}><b>{Number(nextMonth.slice(5))} 月的课排好了，请看一下</b><ChevronRight size={18} /></button>}
-      {family && plan && (plan.status === "changes" || plan.status === "confirmed") && <p className="plan-state">{plan.status === "confirmed" ? <><Check size={15} />{Number(nextMonth.slice(5))} 月的课已确认，等教务放进课表</> : `${Number(nextMonth.slice(5))} 月的课已经告诉教务，等回复`}<button onClick={() => setReview(true)}>再看看</button></p>}
+      {family && plan && (plan.status === "changes" || plan.status === "confirmed") && <p className="plan-state">{plan.status === "confirmed" ? <><Check size={15} />{Number(nextMonth.slice(5))} 月的课已确认{plan.cut ? `，因放假少了 ${plan.cut} 节` : ""}，等教务放进课表</> : `${Number(nextMonth.slice(5))} 月的课已经告诉教务，等回复`}<button onClick={() => setReview(true)}>再看看</button></p>}
       {family && plan?.status === "adjusting" && <p className="plan-state">{Number(nextMonth.slice(5))} 月的课教务在调整，好了会再请你看</p>}
       <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : `${dayLabel(week)}至${dayLabel(week + 6 * DAY)}`}{view === "month" && a.data && <span>{inMonth.length ? `${inMonth.length} 节` : waiting ? `${waiting.items.length} 节${plan!.status === "sent" ? "等你确认" : "等教务排进课表"}` : month > monthKey(now) ? "还没排课" : "没有课"}</span>}</h2>
         {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setLeaf(leaf + 1); setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}

@@ -17,6 +17,8 @@ import { conflictText, short, useStaff } from "./model";
 
 const ICON: Record<ReturnType<typeof planState>, typeof Check> = { stale: CircleAlert, draft: CircleDashed, sent: Clock, changes: CircleAlert, confirmed: Check, published: Check };
 const PlanBadge = ({ plan }: { plan: PlanRow }) => { const s = planState(plan), I = ICON[s]; return <span className={`mark p-${s}`}><I size={12} strokeWidth={2.4} />{planLabel(plan)}</span>; };
+/** 发布时要留意什么，一条一句 */
+const reasons = (e: unknown, name: (id: string) => string) => (e instanceof ApiError ? [...new Set((e.extra.conflicts ?? []).map((c) => conflictText(c, name)))] : []);
 
 /** 手机上先看名单再点进去，改一节课用底部面板 */
 const narrow = () => matchMedia("(max-width: 900px)").matches;
@@ -31,7 +33,7 @@ addEventListener("beforeunload", (e) => { if (unsaved.size) e.preventDefault(); 
 export function Plans({ month, setMonth, who }: { /** 从 AI 过来：直接打开这位学生 */ who?: string; month: string; setMonth: (m: string) => void }) {
   const { people, name, now, me } = useStaff();
   const toast = useToast();
-  const { data, error, reload } = useGet<{ plans: PlanRow[] }>(`/plans?month=${month}`);
+  const { data, error, reload } = useGet<{ plans: PlanRow[]; rests?: [number, number][] }>(`/plans?month=${month}`);
   const [open, setOpen] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
   const kids = useMemo(() => people.filter((p) => p.role === "student" && p.active), [people]);
@@ -92,10 +94,10 @@ export function Plans({ month, setMonth, who }: { /** 从 AI 过来：直接打�
   const publishAll = () => run("publish", async () => {
     const done: Published[] = [], left: string[] = [];
     // 一份一份发：前一份占了的时间，后一份才查得到
-    for (const p of ready) try { done.push({ plan: p.id, ids: (await call<{ logs: string[] }>("POST", "/plans/publish", { id: p.id, rev: p.rev, requestId: `pub-${p.id}-${p.rev}` })).logs }); } catch { left.push(name(p.studentId)); }
+    for (const p of ready) try { done.push({ plan: p.id, ids: (await call<{ logs: string[] }>("POST", "/plans/publish", { id: p.id, rev: p.rev, requestId: `pub-${p.id}-${p.rev}` })).logs }); } catch (e) { left.push(`${name(p.studentId)}：${reasons(e, name)[0] ?? (e as Error).message}`); }
     invalidate("/entries"); setAsking("");
     if (!done.length) return { text: `${left.length} 份都没发布，课表没动`, bad: true, action: { label: "再试一次", run: () => void publishAll() } };
-    return { text: left.length ? `${done.length} 份进了课表，${left.join("、")}没发布成，请单独看` : `${done.length} 份进了课表`, bad: left.length > 0, ...takeBack(done) };
+    return { text: left.length ? `${done.length} 份进了课表，${left.length} 份没发布成。${left.join("；")}` : `${done.length} 份进了课表`, bad: left.length > 0, ...takeBack(done) };
   });
 
   return (
@@ -103,21 +105,21 @@ export function Plans({ month, setMonth, who }: { /** 从 AI 过来：直接打�
       <Bar title={`${m} 月排课`}>
         <Select className="btn sm" label="月份" value={month} onChange={(v) => { setMonth(v); setOpen(null); }} options={[...new Set([...[0, 1, 2, 3, 4, 5].map((i) => addMonths(monthKey(now), i)), month])].map((k) => ({ id: k, label: `${Number(k.slice(5))} 月` }))} />
         <div className="grow" />
-        {plans.some((p) => p.status !== "published" && p.items.length) && <button className="btn sm" disabled={!!busy} onClick={() => setResting(true)}>放假</button>}{usual.length > 0 && data && <button className="btn sm" disabled={!!busy} onClick={draftAll}>{busy === "draft" ? "正在起草" : `给其余 ${usual.length} 位起草`}</button>}
+        {data && <button className="btn sm" disabled={!!busy} onClick={() => setResting(true)}>放假</button>}{usual.length > 0 && data && <button className="btn sm" disabled={!!busy} onClick={draftAll}>{busy === "draft" ? "正在起草" : `给其余 ${usual.length} 位起草`}</button>}
         {sendable.length > 1 && <button className="btn sm tinted" disabled={!!busy} onClick={() => setAsking("send")}>发给 {sendable.length} 位家长</button>}
         {ready.length > 0 && <button className="btn sm tinted" disabled={!!busy || me.phase < 2} onClick={() => setAsking("publish")}>{`发布已确认的 ${ready.length} 份`}</button>}
       </Bar>
-      {resting && <Holiday month={month} plans={plans} busy={!!busy} onClose={() => setResting(false)} onGo={(from, to, list) => run("rest", async () => {
+      {resting && <Holiday month={month} plans={plans} rests={data?.rests ?? []} onClear={(from, to) => run("rest", async () => { await call("POST", "/plans/holiday", { month, from, to, list: [], clear: true }); return "这几天不放假了，之前拿掉的课要自己加回"; })} busy={!!busy} onClose={() => setResting(false)} onGo={(from, to, list) => run("rest", async () => {
         const r = await call<{ plans: { id: string; rev: number; items: PlanItem[] }[]; left: number }>("POST", "/plans/holiday", { month, from, to, list }); setResting(false);
-        return { text: `拿掉了 ${r.plans.reduce((n, p) => n + p.items.length, 0)} 节，${r.plans.length} 位学生${r.left ? `，${r.left} 份刚被改过，没动` : ""}`, bad: r.left > 0, action: { label: "撤回", run: () => void run("undo", async () => { const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, list: r.plans }); return `放回了 ${b.plans.length} 份`; }) } };
+        return { text: `${r.plans.length ? `拿掉了 ${r.plans.reduce((n, p) => n + p.items.length, 0)} 节，${r.plans.length} 位学生` : "记下了"}${r.left ? `，${r.left} 份刚被改过，没动` : ""}，之后起草会避开`, bad: r.left > 0, action: { label: "撤回", run: () => void run("undo", async () => { const b = await call<{ plans: unknown[] }>("POST", "/plans/holiday", { month, from, to, list: r.plans, clear: true }); return b.plans.length ? `放回了 ${b.plans.length} 份` : "已撤回"; }) } };
       })} />}
       {nudging && <Nudge plans={plans.filter((p) => p.status === "sent")} m={m} onClose={() => setNudging(false)} />}
       {asking === "send" && <Sheet title={`发给 ${sendable.length} 位家长`} onClose={() => setAsking("")} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !sendable.length} onClick={sendAll}><Send size={15} />{busy === "send" ? "正在发" : `发给这 ${sendable.length} 位`}</button></>}><ul className="to-publish">{toSend.filter(why).map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>{why(p)}</span></li>)}{sendable.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}</ul></Sheet>}
-      {asking === "publish" && <Sheet title={`发布 ${ready.length} 份到课表`} onClose={() => setAsking("")} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !ready.length} onClick={publishAll}>{busy === "publish" ? "正在写入" : `发布 ${ready.reduce((n, p) => n + p.items.length, 0)} 节课`}</button></>}><ul className="to-publish">{ready.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节</span></li>)}{stuck.map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>撞课，这次不发</span></li>)}</ul></Sheet>}
+      {asking === "publish" && <Sheet title={`发布 ${ready.length} 份到课表`} onClose={() => setAsking("")} footer={<><div className="grow" /><button className="btn primary" disabled={!!busy || !ready.length} onClick={publishAll}>{busy === "publish" ? "正在写入" : `发布 ${ready.reduce((n, p) => n + p.items.length, 0)} 节课`}</button></>}><ul className="to-publish">{ready.map((p) => <li key={p.id}><b>{name(p.studentId)}</b><span>{p.items.length} 节{p.cut ? `，确认后放假少 ${p.cut} 节` : ""}</span></li>)}{stuck.map((p) => <li key={p.id} className="stuck"><b>{name(p.studentId)}</b><span>撞课，这次不发</span></li>)}</ul></Sheet>}
       {!data ? error ? <Failed text={error} retry={reload} /> : <Skeleton /> : !plans.length ? <div className="empty"><p>{m} 月还没有排课草稿</p><button className="btn primary" disabled={!!busy} onClick={draftAll}>按最近四周的规律起草</button></div> : (
         <><div className="tally" role="group" aria-label="进度">{tally.map((s) => { const I = s.id === "clash" ? TriangleAlert : ICON[s.has[0]]; return <button key={s.id} className={`p-${s.id}`} style={{ flexGrow: s.n }} aria-pressed={only === s.id} onClick={() => { const on = only === s.id ? null : s.id; setOnly(on); if (on && !narrow()) setOpen(plans.find((p) => fits(s.id, p))!.id); }}><I size={14} strokeWidth={2.4} /><b>{s.n}</b>{s.label}</button>; })}</div><div className={`split${cur ? " has-cur" : ""}`}>
-          <div className="plan-side">{plans.length > 12 && <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="找学生" aria-label="找学生" /></label>}{only === "sent" && <button className="btn sm nudge" onClick={() => setNudging(true)}><MessageCircle size={14} />提醒这 {listed.length} 位家长</button>}<ul className="plan-list" onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0, all = [...e.currentTarget.querySelectorAll("button")], to = all[all.indexOf(document.activeElement as HTMLButtonElement) + d]; if (d && to) { e.preventDefault(); to.focus(); if (!narrow()) to.click(); } }}>{listed.map((p) => { const bad = Object.values(p.conflicts).flat().filter((c) => c.level === "stop").length; return (
-            <li key={p.id}><button aria-current={p.id === cur?.id} onClick={() => setOpen(p.id)}><b title={name(p.studentId)}>{short(name(p.studentId))}</b><span className="n">{p.items.length} 节</span>{unsaved.has(keyOf(p)) ? <span className="mark">没保存</span> : <PlanBadge plan={p} />}{bad > 0 && <span className="mark stop only" title="撞课"><TriangleAlert size={13} strokeWidth={2.4} aria-label="撞课" /></span>}</button></li>); })}</ul>{missing.length > 0 && <ul className="plan-list new-one">{missing.map((p) => <li key={p.id}><button disabled={!!busy} onClick={() => void alone(p.id)}><b>{short(p.name)}</b><span className="n">还没有草稿</span><span className="mark"><Plus size={12} strokeWidth={2.4} />新建</span></button></li>)}</ul>}{!listed.length && !missing.length && <p className="quiet none">没有找到</p>}</div>
+          <div className="plan-side">{plans.length > 12 && <label className="search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="找学生" aria-label="找学生" /></label>}{only === "sent" && <button className="btn sm nudge" onClick={() => setNudging(true)}><MessageCircle size={14} />逐个提醒 {listed.length} 位家长</button>}<ul className="plan-list" onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0, all = [...e.currentTarget.querySelectorAll("button")], to = all[all.indexOf(document.activeElement as HTMLButtonElement) + d]; if (d && to) { e.preventDefault(); to.focus(); if (!narrow()) to.click(); } }}>{listed.map((p) => { const bad = Object.values(p.conflicts).flat().filter((c) => c.level === "stop").length; return (
+            <li key={p.id}><button aria-current={p.id === cur?.id} onClick={() => setOpen(p.id)}><b title={name(p.studentId)}>{short(name(p.studentId))}</b><span className="n">{p.items.length} 节{p.cut ? `，少 ${p.cut}` : ""}</span>{unsaved.has(keyOf(p)) ? <span className="mark">没保存</span> : <PlanBadge plan={p} />}{bad > 0 && <span className="mark stop only" title="撞课"><TriangleAlert size={13} strokeWidth={2.4} aria-label="撞课" /></span>}</button></li>); })}</ul>{missing.length > 0 && <ul className="plan-list new-one">{missing.map((p) => <li key={p.id}><button disabled={!!busy} onClick={() => void alone(p.id)}><b>{short(p.name)}</b><span className="n">还没有草稿</span><span className="mark"><Plus size={12} strokeWidth={2.4} />新建</span></button></li>)}</ul>}{!listed.length && !missing.length && <p className="quiet none">没有找到</p>}</div>
           {cur && <PlanDetail back={() => setOpen(null)} key={`${keyOf(cur)}#${fresh}`} plan={cur} renew={() => renew((n) => n + 1)} all={plans} busy={busy} run={run} onSent={() => { if (!only || narrow()) return; const i = listed.findIndex((p) => p.id === cur.id), next = listed[i + 1] ?? listed[i - 1]; if (next) setOpen(next.id); }} takeBack={takeBack} touched={() => redraw((n) => n + 1)} />}
         </div></>)}
     </section>
@@ -131,10 +133,11 @@ const SendBtn = ({ left, disabled, onSend, children }: { left: string; disabled:
 interface Published { plan: string; ids: string[] }
 
 /** 放假：选好哪几天，先看清会拿掉几位学生的几节，再一起拿掉 */
-function Holiday({ month, plans, busy, onClose, onGo }: { month: string; plans: PlanRow[]; busy: boolean; onClose: () => void; onGo: (from: number, to: number, list: { id: string; rev: number }[]) => void }) {
+function Holiday({ month, plans, rests, busy, onClose, onGo, onClear }: { rests: [number, number][]; onClear: (from: number, to: number) => void; month: string; plans: PlanRow[]; busy: boolean; onClose: () => void; onGo: (from: number, to: number, list: { id: string; rev: number }[]) => void }) {
   const { now } = useStaff(), [first, end] = monthRange(month), [from, setFrom] = useState(first), [to, setTo] = useState(first);
   const hit = plans.filter((p) => p.status !== "published").map((p) => ({ p, items: p.items.filter((i) => i.startsAt >= from && i.startsAt < to + DAY) })).filter((x) => x.items.length), all = hit.flatMap((x) => x.items), days = [...new Set(all.map((i) => dayStart(i.startsAt)))].sort((a, b) => a - b);
-  return <Sheet title="放假" onClose={onClose} footer={<><div className="grow" /><button className="btn primary" disabled={busy || !all.length} onClick={() => onGo(from, to + DAY, hit.map(({ p }) => ({ id: p.id, rev: p.rev })))}>{all.length ? `拿掉 ${all.length} 节，${hit.length} 位学生` : "这几天没有课"}</button></>}>
+  return <Sheet title="放假" onClose={onClose} footer={<><div className="grow" /><button className="btn primary" disabled={busy} onClick={() => onGo(from, to + DAY, hit.map(({ p }) => ({ id: p.id, rev: p.rev })))}>{all.length ? `拿掉 ${all.length} 节，${hit.length} 位学生` : "记为放假"}</button></>}>
+    {rests.length > 0 && <ul className="to-publish rested">{rests.map(([a, b]) => <li key={a}><b>{dayLabel(a)}{b - a > DAY && `到${dayLabel(b - DAY)}`}</b><span>已放假</span><button className="btn sm" disabled={busy} onClick={() => onClear(a, b)}>取消</button></li>)}</ul>}
     <div className="rest-days"><DatePick now={now} label="从" value={from} min={first} max={end - DAY} onChange={(d) => { setFrom(d); if (d > to) setTo(d); }} /><span>到</span><DatePick now={now} label="到" value={to} min={from} max={end - DAY} onChange={setTo} /></div>
     <ul className="to-publish">{days.map((d) => { const l = all.filter((i) => dayStart(i.startsAt) === d); return <li key={d}><b>{dayLabel(d)} {WEEKDAYS[weekday(d)]}</b><span>{l.length} 节</span></li>; })}</ul>
   </Sheet>;
@@ -173,7 +176,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew, onSe
   // 手机面板点 × 就回到打开之前；新加的一节也一起去掉
   const before = useRef<{ base: PlanItem[]; seen: string }>({ base: [], seen: "" });
   const show = (id: string, next = items) => { before.current = { base: items, seen: JSON.stringify(next) }; if (next !== items) setItems(next); setEdit(id); };
-  const [warn, setWarn] = useState(false);
+  const [warn, setWarn] = useState<string[] | null>(null);
   const dirty = JSON.stringify(items) !== JSON.stringify(plan.items);
   const [from, to] = monthRange(plan.month);
   const weeks: number[] = [];
@@ -211,7 +214,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew, onSe
   const again = plan.status === "changes" || planState(plan) === "stale";
   const publish = () => run("publish", async () => {
     let ids: string[] = [];
-    try { ids = (await call<{ logs: string[] }>("POST", "/plans/publish", { ...body, requestId: `pub-${plan.id}-${plan.rev}`, allowWarn: warn })).logs; } catch (e) { if (e instanceof ApiError && e.extra.confirm) setWarn(true); throw e; }
+    try { ids = (await call<{ logs: string[] }>("POST", "/plans/publish", { ...body, requestId: `pub-${plan.id}-${plan.rev}`, allowWarn: !!warn })).logs; } catch (e) { if (e instanceof ApiError && e.extra.confirm) { setWarn(reasons(e, name)); return { text: "先看一眼要留意的，再决定发不发", bad: true }; } throw e; }
     invalidate("/entries"); return { text: `${plan.items.length} 节课进了课表`, ...takeBack([{ plan: plan.id, ids }]) };
   });
   // 直接把一节拖到别的日期，时间不变
@@ -250,7 +253,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew, onSe
   return (
     <div className="plan">
       <button className="btn sm ghost all" onClick={back}><ArrowLeft size={15} />所有学生</button>
-      <header><h2>{name(plan.studentId)}</h2><PlanBadge plan={plan} />{placed.length > 0 && <span className="quiet">另有 {placed.length} 节已在课表里</span>}<div className="grow" />
+      <header><h2>{name(plan.studentId)}</h2><PlanBadge plan={plan} />{plan.cut && <span className="quiet">确认后放假少了 {plan.cut} 节</span>}{placed.length > 0 && <span className="quiet">另有 {placed.length} 节已在课表里</span>}<div className="grow" />
         {dirty ? <><button className="btn sm" onClick={() => { setItems(plan.items); setEdit(null); }}>放弃修改</button><button className="btn sm" disabled={!!busy || unfinished} onClick={save}>先保存</button><SendBtn left={days} disabled={!!busy || unfinished || stop || !items.length} onSend={send}>保存并发给家长</SendBtn></> : !locked && <>
           {(plan.status === "sent" || plan.status === "changes") && <SureButton sure="家长还没同意，仍然发布" disabled={!!busy || stop || me.phase < 2} onSure={publish}>发布到课表</SureButton>}
           {(plan.status === "draft" || plan.status === "sent") && <SureButton className="btn sm ghost" label="删除草稿" sure={plan.status === "sent" ? "家长已经看到了，仍然删除" : "确定删除"} disabled={!!busy} onSure={drop}><Trash2 size={15} /></SureButton>}
@@ -260,7 +263,7 @@ function PlanDetail({ plan, all, busy, run, touched, takeBack, back, renew, onSe
       </header>
       {plan.message && <blockquote>{plan.message}</blockquote>}
       {told.length > 0 && <p className="quiet">家长上次说：{told.join("；")}</p>}
-      {!locked && <div className="plan-line">{(plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}{stop && <p className="why"><TriangleAlert size={14} strokeWidth={2.4} />{firstBad}，改好才能{!dirty && (plan.status === "confirmed" || plan.status === "sent") ? "发布" : "发给家长"}</p>}{!stop && gapAt && <p className="why"><button onClick={() => show(gapAt.id)}>{dayLabel(gapAt.startsAt)} {itemGap(gapAt)}</button></p>}</div>}
+      {!locked && <div className="plan-line">{(plan.status === "draft" || plan.status === "changes" || dirty) && <input className="note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={again ? "回家长一句" : "给家长带一句话"} aria-label="给家长的话" />}{stop && <p className="why"><TriangleAlert size={14} strokeWidth={2.4} />{firstBad}，改好才能{!dirty && (plan.status === "confirmed" || plan.status === "sent") ? "发布" : "发给家长"}</p>}{warn && warn.length > 0 && <div className="why heed">{warn.map((x) => <p key={x}><TriangleAlert size={14} strokeWidth={2.4} />{x}</p>)}</div>}{!stop && gapAt && <p className="why"><button onClick={() => show(gapAt.id)}>{dayLabel(gapAt.startsAt)} {itemGap(gapAt)}</button></p>}</div>}
       <div ref={cal}>{narrow() ? <div className="dl">{items.map((x) => { const cs = conflicts[x.id] ?? [], fixed = changedFrom(x, plan.items), no = x.reply && !x.reply.ok && !fixed; return (
         <button key={x.id} data-item={x.id} disabled={locked} onClick={() => show(x.id)}><time>{dayLabel(x.startsAt).replace(/^\d+月/, "")}<span>{WEEKDAYS[weekday(x.startsAt)]}</span></time><span className="g"><Glyph kind={x.kind} size={15} /></span><span><b>{span(x.startsAt, x.endsAt)} {x.title || "选科目"}</b><p>{x.teachers.join("、")}</p>{no && <p className="said-no">{x.reply!.note || "想换时间"}</p>}{fixed && <p className="fixed">已改</p>}</span>{cs.some((c) => c.level === "stop") && <ConflictMark />}</button>); })}</div> : <div className="plan-cal"><div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
         {weeks.map((w) => <div className="plan-week" key={w}>{WEEKDAYS.map((_, i) => { const d = w + i * DAY, out = d < from || d >= to; return (

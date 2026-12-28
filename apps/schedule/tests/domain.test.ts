@@ -463,3 +463,8 @@ test("手机月视图：每门课几节几小时，取消的不算；几节课�
   assert.deepEqual(monthSum(list), [{ title: "雅思写作", n: 2, hours: 4 }, { title: "IG数学", n: 1, hours: 1.5 }]);
   const ics = icsOf(...list.slice(0, 2)); assert.equal(ics.match(/BEGIN:VEVENT/g)!.length, 2); assert.equal(ics.match(/BEGIN:VCALENDAR/g)!.length, 1);
 });
+
+test("复制课表时，草稿照实写明还没定", () => {
+  const e = { id: "d", rev: 0, kind: "one", title: "IG数学", startsAt: at("2027-01-08", "17:00"), endsAt: at("2027-01-08", "19:00"), place: "文定", seats: [{ rid: null, teachers: ["甲"], students: ["s"], types: ["IG数学"], method: "1v1", price: "", cancel: "", promo: "", info: "", tz: null, calendar: "" }] } as never, p = { id: "s", role: "student", name: "乙" } as never;
+  assert.match(sheetText(p, [e], (x) => x, true), /1 节课（还没定，以确认后的为准）/); assert.doesNotMatch(sheetText(p, [e], (x) => x), /还没定/);
+});

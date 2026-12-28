@@ -5,7 +5,7 @@
     <view class="grow"></view><view class="set" bindtap="out" hover-class="down" aria-role="button">设置</view>
   </view>
   <view wx:if="{{plan && plan.status === 'sent'}}" class="call" hover-class="down" bindtap="review" aria-role="button"><text>{{planMonth}} 月的课排好了，请看一下</text><view class="i i-chevron-right"></view></view>
-  <view wx:elif="{{plan && plan.status === 'confirmed'}}" class="state"><view class="i i-check"></view><text class="grow">{{planMonth}} 月的课已确认，等教务放进课表</text><text class="again" bindtap="review">再看看</text></view>
+  <view wx:elif="{{plan && plan.status === 'confirmed'}}" class="state"><view class="i i-check"></view><text class="grow">{{planMonth}} 月的课已确认{{plan.cut ? "，因放假少了 " + plan.cut + " 节" : ""}}，等教务放进课表</text><text class="again" bindtap="review">再看看</text></view>
   <view wx:elif="{{plan && plan.status === 'changes'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课已经告诉教务，等回复</text><text class="again" bindtap="review">再看看</text></view>
   <view wx:elif="{{plan && plan.status === 'adjusting'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课教务在调整，好了会再请你看</text></view>
   <view class="mh"><text class="mt">{{head}}</text><text class="quiet">{{sum}}</text><view class="grow"></view><view wx:if="{{!now}}" class="today rise" bindtap="today" hover-class="down" aria-role="button">今天</view><view class="ar" data-n="-1" bindtap="flip" hover-class="down" aria-role="button" aria-label="往前"><view class="i i-chevron-left"></view></view><view class="ar" data-n="1" bindtap="flip" hover-class="down" aria-role="button" aria-label="往后"><view class="i i-chevron-right"></view></view>

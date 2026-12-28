@@ -2,7 +2,7 @@ import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, mont
 import { clashSpots, conflictMap, findConflicts } from "../domain/conflict";
 import { patternsOf } from "../domain/plan";
 import type { Pattern } from "../domain/plan";
-import { blankForm, buildEntry, leaveWays, nightOf, withCalendar } from "../domain/staff";
+import { blankForm, buildEntry, leaveWays, moveSlots, nightOf, withCalendar } from "../domain/staff";
 import { freeTeachers } from "../domain/solver";
 import { familyOf, isCancelled, studentsOf, teachersOf } from "../domain/types";
 import type { ChangeRequest, Entry, Person, Plan } from "../domain/types";
@@ -28,9 +28,10 @@ export function ideasOf({ people, now, all, plans, requests }: World): Idea[] {
     const e = can[0], c = e && clashes.get(e.id)?.[0]; if (!e || !c) return [];
     const others = spot.filter((x) => x.id !== e.id).map((x) => `${clock(x.startsAt)} ${x.title}`).join("、");
     const teacher = c.reason === "teacher" ? c.who : teachersOf(e)[0] ?? "";
-    const ways = leaveWays(e, teacher, world, now, dayStart(e.startsAt) + DAY, people).filter((w) => w.kind === "move" || (w.kind === "sub" && c.reason === "teacher")).slice(0, 4);
+    const ways = leaveWays(e, teacher, world, now, dayStart(e.startsAt) + DAY, people).filter((w) => w.kind === "sub" && c.reason === "teacher")
+      .concat(moveSlots(e, world, now, "").slice(0, 3).map((s) => ({ kind: "move" as const, title: `挪到${dayLabel(s.startsAt)} ${WEEKDAYS[weekday(s.startsAt)]} ${clock(s.startsAt)}`, detail: studentsOf(e).length > 1 ? `${studentsOf(e).map(name).join("、")}都要改时间` : "老师不变", entry: { ...e, ...s } }))).slice(0, 4);
     if (ways[0]) world = world.map((x) => (x.id === e.id ? { ...e, ...ways[0].entry, id: e.id, rev: e.rev } : x));
-    return [{ title: `${name(c.who)} ${at(e)} ${e.title}，和 ${others}`, options: ways.map((w) => ({ title: w.title, detail: w.detail, changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: w.entry }], warnings: findConflicts({ ...w.entry, id: e.id }, world.filter((x) => x.id !== e.id)) })) }];
+    return [{ title: `${[...new Set([name(c.who), ...studentsOf(e).map(name)])].join("、")} ${at(e)} ${e.title}，和 ${others}`, options: ways.map((w) => ({ title: w.title, detail: w.detail, changes: [{ op: "update" as const, id: e.id, rev: e.rev, entry: w.entry }], warnings: findConflicts({ ...w.entry, id: e.id }, world.filter((x) => x.id !== e.id)) })) }];
   }));
 
   // 晚托没人值：按校区一晚一晚看

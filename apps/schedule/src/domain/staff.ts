@@ -348,10 +348,10 @@ export function tallyOf(list: Entry[]): { lessons: number; hours: number; meets:
 }
 
 /** 复制给本人看的课表。给家长的不写别的学生，也不写钱 */
-export function sheetText(p: Person, list: Entry[], name: (id: string) => string): string {
+export function sheetText(p: Person, list: Entry[], name: (id: string) => string, /** 里面有还没定的草稿 */ soft = false): string {
   const mine = (e: Entry) => e.seats.filter((s) => (p.role === "teacher" ? s.teachers : s.students).includes(p.id)), family = p.role === "student";
   const rows = list.filter((e) => familyOf(e.kind) !== "block" && !(family && familyOf(e.kind) === "meeting" && e.kind !== "parent") && mine(e).some((s) => !s.cancel)).sort((a, b) => a.startsAt - b.startsAt);
   if (!rows.length) return `${short(p.name)}这段时间没有课`;
   const days = [...new Set(rows.map((e) => dayStart(e.startsAt)))], n = rows.filter((e) => familyOf(e.kind) === "lesson").length;
-  return [`${short(p.name)}的课表，${dayLabel(rows[0].startsAt)}${days.length > 1 ? `到${dayLabel(rows[rows.length - 1].startsAt)}` : ""}，共 ${n} 节课`, ...days.flatMap((d) => ["", `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`, ...rows.filter((e) => dayStart(e.startsAt) === d).map((e) => [`${span(e.startsAt, e.endsAt)} ${e.title}`, family ? teachersOf(e).join("、") : studentsOf(e).map((id) => short(name(id))).join("、"), e.place && (e.place === ONLINE ? "网课" : `${e.place}校区`)].filter(Boolean).join("，"))])].join("\n");
+  return [`${short(p.name)}的课表，${dayLabel(rows[0].startsAt)}${days.length > 1 ? `到${dayLabel(rows[rows.length - 1].startsAt)}` : ""}，共 ${n} 节课${soft ? "（还没定，以确认后的为准）" : ""}`, ...days.flatMap((d) => ["", `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`, ...rows.filter((e) => dayStart(e.startsAt) === d).map((e) => [`${span(e.startsAt, e.endsAt)} ${e.title}`, family ? teachersOf(e).join("、") : studentsOf(e).map((id) => short(name(id))).join("、"), e.place && (e.place === ONLINE ? "网课" : `${e.place}校区`)].filter(Boolean).join("，"))])].join("\n");
 }

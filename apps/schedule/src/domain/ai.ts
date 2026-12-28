@@ -205,7 +205,7 @@ export const tidy = (text: string) => text.replace(/元旦(?:那天|当天|节)?
   .replace(/([改挪换调])(?=(?:下下?|这|本)?个?(?:周|星期|礼拜)|明天|后天|大后天|上午|下午|晚上|(?:\d{1,2}|[一二两三四五六七八九十]{1,3})(?:月|号|点|[:：]))/g, "$1到").replace(/([改挪换调])到到/g, "$1到");
 /** 「不要取消」「算了」：先认出来，不能照着动词做 */
 export const REFUSE = /(?:不要|不用|不必|先不|别|不)(?:再|要|用)?(?:取消|改|挪|排|请假|动|调|换)|算了|不变了/;
-const MEET = /家长会|家长会议|会议|例会|开个?会|面谈|碰个?头|约.*(?:聊|谈|见面|见一面|沟通)|约.{0,14}(?:家长|妈妈|爸爸)/;
+const MEET = /(?:教研|备课|培训|复盘|沟通|协调|总结|动员)会|家长会|家长会议|会议|例会|开个?会|面谈|碰个?头|约.*(?:聊|谈|见面|见一面|沟通)|约.{0,14}(?:家长|妈妈|爸爸)/;
 
 /** 「改成线上」「换到滨江校区」 */
 const where = (s: string) => { const m = new RegExp(`[改换](?:成|为|到|去|上)?\\s*(线上|网课|网上|${PLACES.join("|")})`).exec(s)?.[1] ?? ""; return /线上|网上/.test(m) ? "网课" : m; };
@@ -328,7 +328,7 @@ export function readCommand(text: string, people: Person[], now: number, subject
   if (picked.days.length > 1) { out.days = picked.days; out.from = picked.days[0]; out.to = picked.days.at(-1)! + DAY; out.weekdays = []; out.perWeek = null; if (!out.times && /排|加/.test(s)) out.times = picked.days.length; }
   out.kinds = ([["one", /一对一(?!会)|1\s*[vV对]\s*1/], ["group", /班课/], ["evening", /晚托/], ["drill", /自习|刷题/], ["exam", /模考|考试/]] as [Kind, RegExp][]).filter(([, r]) => r.test(s)).map(([k]) => k);
   out.nth = /最后(?:一|那)节|最晚(?:的|那|一)/.test(s) ? "last" : /第一节|最早(?:的|那|一)|头一节/.test(s) ? "first" : "";
-  out.meets = /例会|会议|家长会|开会|面谈|的会|会都|会全/.test(s);
+  out.meets = /例会|会议|(?:教研|备课|培训|复盘|沟通|协调|总结|动员)会|家长会|开会|面谈|的会|会都|会全/.test(s);
   out.extra = /(?:跟|和|同|照|像)[^，,。；;]{0,8}(?:一样|相同)|老时间|收(?:一半|全[款价部]|[\d一二三四五六七八九十]+\s*%)|如果[^，,。；;]*|晚到|早走|加到/.exec(s)?.[0] ?? extraOf(s, subjects);
   /** 说的是哪一节：有几点就是那一节，只说下午就是那个下午 */
   const which = (t: string): [number, number][] => { const c = readClock(t), p = part(t); if (c !== null && /[点半刻\d]\s*(?:之后|后面|往后)/.test(t)) return [[c, 1440]]; if (c !== null && /[点半刻\d]\s*(?:之前|以前|前面)/.test(t)) return [[0, c]]; return c !== null ? [[c, c + 1]] : p ? [p] : []; };
