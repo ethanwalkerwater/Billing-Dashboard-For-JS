@@ -93,5 +93,5 @@ export async function whileUpdating<T>(work: Promise<T>): Promise<T> {
 }
 /** 云端没连上，画面上还是旧内容：同一个位置一直说明，直到下次取到 */
 export const stale = (on: boolean) => flag('data-stale', on);
-/** 云端明确说没有或不给看：旧内容也不能留 */
-export const refused = (error: unknown) => [403, 404].includes((error as { status?: number }).status ?? 0);
+/** 云端明确说没有、不给看或已过期：旧内容也不能留 */
+export const refused = (error: unknown) => [403, 404, 410].includes((error as { status?: number }).status ?? 0);

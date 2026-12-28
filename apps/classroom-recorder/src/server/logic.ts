@@ -113,6 +113,8 @@ export interface Lesson {
   recorded?: boolean;
   /** 课表上课地点是「网课」（0.1.18 起）：App 麦克风之外再录电脑声音（学生从会议软件里传来的声音）；面授课不录 */
   onlineClass?: boolean;
+  /** 通过复查的老师端课堂回看提醒数（仅本人录制的课表课和随时录制下发，>0 才带） */
+  riskCount?: number;
 }
 
 /** transcribing = 还没有总结；report = 总结已出、学情在做；report-failed = 学情终局失败、总结可用；little = 识别过但内容太少（empty） */
@@ -367,7 +369,7 @@ export function lessonStatus(schedule: ScheduleLesson, doc?: StageOf): LessonSta
 }
 
 /** 随时录制的行 → 老师端列表里的一节；标题 = 老师填的主题 */
-export function adhocLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
+export function adhocLesson(doc: LessonDoc, reportBaseUrl: string, riskCount = 0): Lesson {
   const lesson: Lesson = {
     id: doc._id, date: shDate(doc.startAt), start: shTime(doc.startAt), end: shTime(doc.endAt), startAt: doc.startAt, endAt: doc.endAt,
     title: doc.course || "随时录制", topic: "", status: stageStatus(doc), copied: Boolean(doc.copied), kind: doc.kind === "meeting" ? "meeting" : "adhoc",
@@ -378,6 +380,7 @@ export function adhocLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
   const phase = phaseOf(doc);
   if (phase) lesson.phase = phase;
   lesson.recorded = true;
+  if (lesson.kind === "adhoc" && riskCount > 0) lesson.riskCount = riskCount;
   return lesson;
 }
 
@@ -405,7 +408,7 @@ const OTHER_STAGE_TEXT: Partial<Record<LessonStatus, string>> = { recording: "�
  * me = 当前老师的 openId。合上的课谁先开始谁录、只有一份：doc 是课上另一位老师录的，就给这位老师看同一份总结和报告，
  * 抬头写对方那份到了哪一步（正在录 / 整理中 / 没录到 / 没能生成 / 已录好）；还在录时报「整理中」，已装的 App 不会再自动或手动开第二份录音
  */
-export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, reportBaseUrl: string, me?: string): Lesson {
+export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, reportBaseUrl: string, me?: string, riskCount = 0): Lesson {
   const other = doc && me && doc.teacherOpenId !== me ? doc : undefined;
   const status = other?.stage === "recording" ? "processing" : lessonStatus(schedule, doc);
   const lesson: Lesson = {
@@ -431,7 +434,10 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     if (status === "done" && doc.reportToken) lesson.reportUrl = `${reportBaseUrl}?t=${doc.reportToken}`;
     const phase = phaseOf(doc);
     if (phase) lesson.phase = phase;
-    if (!other) lesson.recorded = true; // 只算自己录的：App 凭它放行本机没有归属的旧录音
+    if (!other) {
+      lesson.recorded = true; // 只算自己录的：App 凭它放行本机没有归属的旧录音
+      if (riskCount > 0) lesson.riskCount = riskCount;
+    }
   }
   return lesson;
 }

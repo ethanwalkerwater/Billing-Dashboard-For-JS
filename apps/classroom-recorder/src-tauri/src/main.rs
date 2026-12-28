@@ -210,6 +210,9 @@ async fn save_summary(core: St<'_>, lesson_id: String, text: String) -> R {
 /// 先写剪贴板并在本地标记已复制（立即生效），再同步到云端；云端失败会返回错误，但剪贴板已经有内容。
 #[tauri::command]
 async fn copy_summary(app: AppHandle, core: St<'_>, lesson_id: String, text: String) -> R {
+    if text.trim().is_empty() {
+        return Err("总结内容为空".into());
+    }
     let url = core.lock().lessons.iter().find(|l| l.id == lesson_id).and_then(|l| l.report_url.clone());
     app.clipboard().write_text(with_report_link(&text, url.as_deref())).map_err(|e| e.to_string())?;
     {
@@ -248,6 +251,63 @@ async fn open_report(app: AppHandle, core: St<'_>, lesson_id: String) -> R {
         return Err("报告链接无效".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// 打开网页端「课堂回看」：从 core.api 解析受信任 origin（支持本地/自托管且杜绝任意外链）；
+/// 传 lesson_id 时严格校验格式与当前课程列表存在性，并清掉匹配的 toast。
+#[tauri::command]
+async fn open_risks(app: AppHandle, core: St<'_>, lesson_id: Option<String>) -> R {
+    let origin = engine::origin_of_api(&core.api).ok_or("服务地址配置无效")?;
+    let url = match lesson_id {
+        Some(id) => {
+            if !engine::is_risk_lesson_id(&id) {
+                return Err("课程编号无效".into());
+            }
+            let mut should_publish = false;
+            {
+                let mut g = core.lock();
+                if !g.lessons.iter().any(|l| l.id == id) {
+                    return Err("课程不在当前列表中".into());
+                }
+                if g.toast.as_ref().is_some_and(|t| t["lessonId"] == id) {
+                    g.toast = None;
+                    should_publish = true;
+                }
+            }
+            if should_publish {
+                core.publish();
+            }
+            format!("{origin}/classroom/admin/#/risks/{id}")
+        }
+        None => format!("{origin}/classroom/admin/#/risks"),
+    };
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// 通知窗口按实测内容定高、右上角精准定位后再显示（避免 48px 透明区、DPI 错位与先亮后缩闪跳）
+#[tauri::command]
+async fn fit_toast(app: AppHandle, core: St<'_>, height: f64) -> R {
+    if !height.is_finite() || core.lock().toast.is_none() {
+        return Ok(());
+    }
+    let w = app.get_webview_window("toast").ok_or("没有通知窗口")?;
+    let e = |e: tauri::Error| e.to_string();
+    let logical_w = 400.0;
+    let logical_h = height.clamp(80.0, 320.0);
+    w.set_size(LogicalSize::new(logical_w, logical_h)).map_err(e)?;
+    if let Some(m) = w.primary_monitor().map_err(e)? {
+        let wa = m.work_area();
+        let scale = m.scale_factor();
+        let margin = (12.0 * scale).round() as i32;
+        let phys_w = (logical_w * scale).round() as i32;
+        let x = wa.position.x + wa.size.width as i32 - phys_w - margin / 3;
+        let y = wa.position.y + margin / 3;
+        w.set_position(PhysicalPosition::new(x, y)).map_err(e)?;
+    }
+    if core.lock().toast.is_some() {
+        w.show().map_err(e)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -391,6 +451,11 @@ fn on_menu(app: AppHandle, id: String) {
     let core = app.state::<Arc<Core>>().inner().clone();
     match id.as_str() {
         "open" => show_main(&app),
+        "risks" => {
+            if let Some(origin) = engine::origin_of_api(&core.api) {
+                let _ = app.opener().open_url(format!("{origin}/classroom/admin/#/risks"), None::<&str>);
+            }
+        }
         "stop" => core.with_active(|_, g, _| g.active.iter_mut().for_each(|a| a.confirm = true)),
         "pause" => core.with_active(|c, g, now| c.pause(g, now)),
         "resume" => core.with_active(|c, g, now| c.unpause(g, now)),
@@ -512,6 +577,8 @@ fn main() {
             save_summary,
             copy_summary,
             open_report,
+            open_risks,
+            fit_toast,
             open_main,
             local_audio,
             review::review_identity,

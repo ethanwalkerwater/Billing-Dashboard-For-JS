@@ -99,6 +99,9 @@ pub struct Lesson {
     /// 合上的课另一位老师先录了：这台的录音先留在本机，等云端接管窗口过了再问一次（只出现在本机快照里）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shared_wait: bool,
+    /// 通过复查的老师端课堂回看提醒数（仅本人录制的课表课和随时录制下发）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub risk_count: i64,
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -652,6 +655,96 @@ fn hhmm(ms: i64) -> String {
 }
 
 /// 课程 id 来自服务端，会拼进本机路径和 URL，只放行飞书 record_id 这类字符。
+/// 仅允许课堂回看支持的课程编号（课表课 rec… / 随时录制 adhoc-…，拒绝 merged-…）
+pub fn is_risk_lesson_id(id: &str) -> bool {
+    if let Some(rest) = id.strip_prefix("rec") {
+        !rest.is_empty() && rest.len() <= 60 && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+    } else if let Some(rest) = id.strip_prefix("adhoc-") {
+        rest.len() == 16 && rest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    } else {
+        false
+    }
+}
+
+/// 从 core.api 提取受信任 origin（scheme://host[:port]），用于拼接课堂回看网页地址
+pub fn origin_of_api(api: &str) -> Option<String> {
+    let scheme_end = api.find("://")?;
+    let scheme = &api[..scheme_end];
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    let after = &api[scheme_end + 3..];
+    let host_end = after.find('/').unwrap_or(after.len());
+    let host = &after[..host_end];
+    if host.is_empty() || host.contains(char::is_whitespace) || host.contains('@') {
+        return None;
+    }
+    Some(format!("{scheme}://{host}"))
+}
+
+pub fn build_summary_toast(l: &Lesson) -> Option<Value> {
+    let summary = l.summary.as_deref()?.trim();
+    if summary.is_empty() {
+        return None;
+    }
+    let kind = l.kind.as_deref();
+    if kind == Some("merged") {
+        return None;
+    }
+    let meeting = kind == Some("meeting");
+    let (who, suffix, risk_count) = match kind {
+        Some("meeting") => {
+            let t = l.title.trim();
+            let who = if t.is_empty() || t == "随时录制" { "会议" } else { t };
+            (who.to_string(), "的会议纪要已生成", 0i64)
+        }
+        Some("adhoc") => {
+            let t = l.title.trim();
+            let who = if t.is_empty() { "随时录制" } else { t };
+            (who.to_string(), "的课堂总结已生成", l.risk_count.max(0))
+        }
+        Some(_) => {
+            let t = l.title.trim();
+            let who = if t.is_empty() { "课程" } else { t };
+            (who.to_string(), "的课堂总结已生成", l.risk_count.max(0))
+        }
+        None => {
+            let student = l.student.trim();
+            let who = if !student.is_empty() {
+                student
+            } else {
+                l.title.rsplit(" · ").next().unwrap_or(&l.title).trim()
+            };
+            (if who.is_empty() { "课程" } else { who }.to_string(), "的课堂总结已生成", l.risk_count.max(0))
+        }
+    };
+    Some(json!({
+        "lessonId": l.id,
+        "kind": "summary",
+        "who": who,
+        "suffix": suffix,
+        "title": format!("{who}{suffix}"),
+        "body": "",
+        "riskCount": risk_count,
+        "meeting": meeting
+    }))
+}
+
+pub fn pick_summary_toast(lessons: &[Lesson], before: &HashMap<String, (String, bool)>) -> Option<Value> {
+    lessons
+        .iter()
+        .filter(|l| {
+            before.get(&l.id).is_some_and(|(s, had)| s == "processing" && !had)
+                && l.kind.as_deref() != Some("merged")
+                && l.summary.as_deref().is_some_and(|s| !s.trim().is_empty())
+        })
+        .max_by_key(|l| {
+            let risk = if l.kind.as_deref() == Some("meeting") { 0 } else { l.risk_count.max(0) };
+            (risk > 0, risk, l.end_at)
+        })
+        .and_then(build_summary_toast)
+}
+
 pub fn safe_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
@@ -1273,8 +1366,11 @@ impl Core {
         }
         if v.toast != ui.toast {
             ui.toast = v.toast;
-            if let Some(w) = self.app.get_webview_window("toast") {
-                let _ = if v.toast { w.show() } else { w.hide() };
+            // 仅在关闭时立即隐藏；显示由前端排版量高后调用 fit_toast 定位并 show，彻底消除先亮后缩闪跳
+            if !v.toast {
+                if let Some(w) = self.app.get_webview_window("toast") {
+                    let _ = w.hide();
+                }
             }
         }
         if v.update != ui.update {
@@ -1633,17 +1729,14 @@ impl Core {
                 self.save_cfg(&g.cfg);
                 let _ = self.rec.send(Msg::SysProbe);
             }
-            for l in g.merged() {
-                // 总结第一次出现时提醒（0.1.16 起总结先于学情，状态可能还是 processing）
-                let (true, Some(summary)) = (before.get(&l.id).is_some_and(|(s, had)| s == "processing" && !had), &l.summary) else { continue };
-                let student = l.title.rsplit(" · ").next().unwrap_or(&l.title);
-                let title = match l.kind.as_deref() {
-                    Some("merged") => continue, // 老师自己点的合并，不弹通知
-                    Some("meeting") => format!("{}的会议纪要好了", l.title),
-                    Some(_) => format!("{}的课堂总结好了", l.title),
-                    None => format!("{student}今天的课堂总结好了"),
-                };
-                g.toast = Some(json!({ "lessonId": l.id, "title": title, "body": summary.split_whitespace().collect::<Vec<_>>().join(" ") }));
+            // 总结第一次出现时提醒（0.1.16 起总结先于学情，状态可能还是 processing）；
+            // 不覆盖正在显示的 pause 提醒；多课同时出总结时确定性优先有 AI 提醒的课
+            let has_pause = g.toast.as_ref().is_some_and(|t| t["kind"] == "pause");
+            if !has_pause {
+                let merged = g.merged();
+                if let Some(toast) = pick_summary_toast(&merged, &before) {
+                    g.toast = Some(toast);
+                }
             }
         }
         self.publish();
@@ -1662,6 +1755,7 @@ fn keep_lesson_status(schedule: &mut Vec<Lesson>, previous: &[Lesson]) {
                 lesson.recorded = old.recorded;
                 lesson.report_url.clone_from(&old.report_url);
                 lesson.copied = old.copied;
+                lesson.risk_count = old.risk_count;
             }
         }
     }
@@ -1683,6 +1777,7 @@ fn build_menu(app: &AppHandle, status: &str, recording: bool, paused: bool, upda
     let up = update.map(|(text, on)| MenuItem::with_id(app, "install", text, *on, None::<&str>)).transpose()?;
     let s0 = PredefinedMenuItem::separator(app)?;
     let open = MenuItem::with_id(app, "open", "打开菁仕课堂", true, None::<&str>)?;
+    let risks = MenuItem::with_id(app, "risks", "打开课堂回看 ↗", true, None::<&str>)?;
     let pause = if paused { MenuItem::with_id(app, "resume", "继续录制", true, None::<&str>)? } else { MenuItem::with_id(app, "pause", "暂停录制", true, None::<&str>)? };
     let stop = MenuItem::with_id(app, "stop", "结束录制…", true, None::<&str>)?;
     let adhoc = MenuItem::with_id(app, "adhoc", "随时录制", true, None::<&str>)?;
@@ -1693,7 +1788,7 @@ fn build_menu(app: &AppHandle, status: &str, recording: bool, paused: bool, upda
     if let Some(up) = &up {
         items.extend([up as &dyn IsMenuItem<Wry>, &s0]);
     }
-    items.push(&open);
+    items.extend([&open as &dyn IsMenuItem<Wry>, &risks]);
     if recording {
         items.extend([&pause as &dyn IsMenuItem<Wry>, &stop]);
     } else {
@@ -2137,5 +2232,75 @@ mod tests {
         assert!(show_update("installing", false, false, true), "安装中一直在");
         assert!(show_update("failed", true, false, true), "没装成功：空闲时一直在");
         assert!(!show_update("failed", false, true, false), "没装成功也不在上课时弹");
+    }
+
+    #[test]
+    fn risk_lesson_id_and_api_origin_validation() {
+        assert!(is_risk_lesson_id("recAbc123"));
+        assert!(is_risk_lesson_id("adhoc-0123456789abcdef"));
+        assert!(!is_risk_lesson_id("merged-0123456789abcdef"), "合并反馈不支持回看");
+        assert!(!is_risk_lesson_id("rec../evil"));
+        assert!(!is_risk_lesson_id("adhoc-short"));
+
+        assert_eq!(origin_of_api("https://app.jsjy.asia/classroom-api").as_deref(), Some("https://app.jsjy.asia"));
+        assert_eq!(origin_of_api("http://127.0.0.1:8787/api").as_deref(), Some("http://127.0.0.1:8787"));
+        assert_eq!(origin_of_api("javascript:alert(1)"), None);
+        assert_eq!(origin_of_api("https://evil@app.jsjy.asia/api"), None);
+    }
+
+    #[test]
+    fn summary_toast_mapping_priority_and_keep_risk_count() {
+        let mut l_normal = lesson("recA", T0, 60, "done");
+        l_normal.student = "小明".into();
+        l_normal.title = "雅思 · 小明".into();
+        l_normal.summary = Some("总结正文".into());
+        l_normal.risk_count = 0;
+
+        let mut l_risk = lesson("recB", T0 - 90 * MIN, 60, "done");
+        l_risk.student = "小红".into();
+        l_risk.title = "托福 · 小红".into();
+        l_risk.summary = Some("另一份总结".into());
+        l_risk.risk_count = 2;
+
+        let mut l_adhoc = lesson("adhoc-0123456789abcdef", T0, 30, "done");
+        l_adhoc.kind = Some("adhoc".into());
+        l_adhoc.title = "雅思口语加课".into();
+        l_adhoc.summary = Some("随时录制总结".into());
+        l_adhoc.risk_count = 1;
+
+        let mut l_meeting = lesson("adhoc-fedcba9876543210", T0, 30, "done");
+        l_meeting.kind = Some("meeting".into());
+        l_meeting.title = "教研例会".into();
+        l_meeting.summary = Some("会议纪要".into());
+        l_meeting.risk_count = 5; // 会议永不显示风险
+
+        let mut l_empty = lesson("recC", T0, 30, "done");
+        l_empty.summary = Some("   ".into());
+
+        // 单条映射检查
+        assert!(build_summary_toast(&l_empty).is_none());
+        let t_adhoc = build_summary_toast(&l_adhoc).unwrap();
+        assert_eq!(t_adhoc["who"], "雅思口语加课");
+        assert_eq!(t_adhoc["suffix"], "的课堂总结已生成");
+        assert_eq!(t_adhoc["riskCount"], 1);
+        let t_meeting = build_summary_toast(&l_meeting).unwrap();
+        assert_eq!(t_meeting["who"], "教研例会");
+        assert_eq!(t_meeting["suffix"], "的会议纪要已生成");
+        assert_eq!(t_meeting["riskCount"], 0);
+        assert_eq!(t_meeting["meeting"], true);
+
+        // 多课并发：有 AI 提醒的 recB 优先于更晚结束但无提醒的 recA
+        let mut before = HashMap::new();
+        before.insert("recA".into(), ("processing".into(), false));
+        before.insert("recB".into(), ("processing".into(), false));
+        let picked = pick_summary_toast(&[l_normal.clone(), l_risk.clone()], &before).unwrap();
+        assert_eq!(picked["lessonId"], "recB");
+        assert_eq!(picked["riskCount"], 2);
+
+        // keep_lesson_status 保留 risk_count
+        let mut sched = vec![lesson("recB", T0 - 90 * MIN, 60, "upcoming")];
+        keep_lesson_status(&mut sched, &[l_risk]);
+        assert_eq!(sched[0].risk_count, 2);
+        assert_eq!(sched[0].status, "done");
     }
 }

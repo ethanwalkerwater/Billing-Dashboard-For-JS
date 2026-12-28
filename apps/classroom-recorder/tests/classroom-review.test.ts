@@ -35,6 +35,8 @@ test("拟列紧急的奖励条件经独立复查移除，明确胁迫保留原�
   const responses = [
     {findings:[candidate]}, {decisions:[{index:0,code:"omit"}]},
     {findings:[candidate]}, {decisions:[{...candidate,index:0}]},
+    // 第 1 路全 omit 即短路，不再多跑第 2/3 路，省 2/3 token
+    {decisions:[{index:0,decision:"omit",type:"",keyLines:[],reason:"非三类"}]},
   ];
   t.mock.method(globalThis, "fetch", async () => Response.json({
     choices:[{finish_reason:"stop",message:{content:JSON.stringify(responses.shift())}}],
@@ -42,8 +44,9 @@ test("拟列紧急的奖励条件经独立复查移除，明确胁迫保留原�
   }));
   for (const [i, text] of evidence.entries()) {
     const out = await analyze({transcript:"[老师 00:00-00:04] " + text});
-    assert.equal(out.usage.calls,2);
+    assert.equal(out.usage.calls, i === 0 ? 2 : 3);
     assert.equal(out.usage.urgentChecked,1);
+    assert.equal(out.usage.teacherReview, i === 0 ? "none" : "ok");
     assert.equal(out.findings.length,i);
     if (i) assert.equal(out.findings[0].evidence[0].text,text);
   }

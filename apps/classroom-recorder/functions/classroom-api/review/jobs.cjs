@@ -27,13 +27,37 @@ async function rest(table, query, method = "GET", body) {
   if (!r.ok) throw Error("DATABASE_" + r.status);
   return r.json();
 }
-async function processReview(id) {
-  const [doc] = await rest(
-    "classroom_lessons",
-    "_id=" + eq(id) + "&select=kind,transcript,student,teacherName",
+
+/** 毒丸自清理：课程变为 meeting/merged、无来源指纹、或二次编辑导致原文指纹无法匹配时，作废待办，杜绝无限重试 */
+async function supersedeOpenJobs(id) {
+  await rest(
+    TABLE,
+    "lesson_id=" + eq(id) + "&status=in.(pending,running,failed)&select=status",
+    "PATCH",
+    { status: "superseded", lease: null },
   );
-  if (!doc?.transcript || ["meeting", "merged"].includes(doc.kind)) return { status: "skip" };
-  const h = hash(doc.transcript),
+  return { status: "superseded" };
+}
+
+function matchSourceTranscript(doc, sourceHash) {
+  if (doc.rawTranscript && doc.rawTranscript.trim() && hash(doc.rawTranscript) === sourceHash) return doc.rawTranscript;
+  if (doc.transcript && doc.transcript.trim() && hash(doc.transcript) === sourceHash) return doc.transcript;
+  return null;
+}
+
+async function processReview(id, deadline = Date.now() + 240_000) {
+  const [[doc], [src]] = await Promise.all([
+    rest("classroom_lessons", "_id=" + eq(id) + "&select=kind,transcript,rawTranscript,student,teacherName"),
+    rest("fupan_sources", "lesson_id=" + eq(id) + "&select=source_hash"),
+  ]);
+  if (!doc || ["meeting", "merged"].includes(doc.kind) || !src?.source_hash) {
+    return supersedeOpenJobs(id);
+  }
+  const matched = matchSourceTranscript(doc, src.source_hash);
+  if (!matched) {
+    return supersedeOpenJobs(id);
+  }
+  const h = src.source_hash,
     now = new Date().toISOString();
   const key = "lesson_id=" + eq(id) + "&source_hash=" + eq(h) + "&version=eq." + VERSION;
   const [job] = await rest(TABLE, key + "&select=status,available_at,attempts");
@@ -66,7 +90,7 @@ async function processReview(id) {
   if (!claimed.length) return { status: "busy" };
   const guard = key + "&lease=" + eq(lease) + "&select=status";
   try {
-    const result = await analyze(doc);
+    const result = await analyze({ ...doc, transcript: matched }, deadline);
     const saved = await rest(TABLE, guard, "PATCH", {
       ...result,
       status: "done",
@@ -93,4 +117,4 @@ async function processReview(id) {
     throw Error(code);
   }
 }
-module.exports = { rest, processReview, TABLE, VERSION };
+module.exports = { rest, processReview, matchSourceTranscript, TABLE, VERSION };

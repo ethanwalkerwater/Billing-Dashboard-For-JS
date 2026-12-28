@@ -8,6 +8,7 @@
 import './styles.css';
 import { keepPages } from '../web/offline';
 import * as snapshot from '../web/snapshot';
+import { createRisksController, type RiskDetail, type RiskListRow, type RisksBootPrefetch } from './risks';
 
 type Stage = 'recording' | 'queued' | 'transcribing' | 'summarizing' | 'done' | 'failed' | 'empty';
 /** 课堂时间档案（logic.ts Archive）；时间是录音里的秒 */
@@ -41,6 +42,7 @@ const UPLOAD_CHUNK = 1_000_000;
 
 const ICON = {
   lessons: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>',
+  risks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="m10 8.5 5 3.5-5 3.5z"/></svg>',
   prompts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
@@ -97,24 +99,36 @@ async function copy(text: string, what: string) {
 
 // ---------- 登录与接口 ----------
 
-const hashToken = location.hash.match(/^#token=([\w-]+)$/)?.[1];
+const RISK_NEXT_RE = /^\/risks(?:\/(?:rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}))?$/;
+const validRiskNext = (raw: string | null | undefined) => (raw && RISK_NEXT_RE.test(raw) ? raw : '');
+
+const tokenMatch = location.hash.match(/^#token=([\w-]+)(?:&next=([^&]+))?$/);
+const hashToken = tokenMatch?.[1];
 if (hashToken) {
   store.set(TOKEN_KEY, hashToken);
-  history.replaceState(null, '', location.pathname); // 地址栏只留 /classroom/admin/
+  let nextPath = '';
+  if (tokenMatch?.[2]) {
+    try { nextPath = validRiskNext(decodeURIComponent(tokenMatch[2])); } catch { /* 忽略畸形编码 */ }
+  }
+  history.replaceState(null, '', location.pathname + (nextPath ? `#${nextPath}` : '')); // 在 /admin/boot 前同步还原回跳 hash
 }
 let token = store.get(TOKEN_KEY) ?? hashToken ?? '';
 
 function showLogin() {
+  const curNext = validRiskNext(location.hash.replace(/^#/, ''));
+  const loginHref = `${API}/admin/login${curNext ? `?next=${encodeURIComponent(curNext)}` : ''}`;
   app.innerHTML = `<div class="login"><div class="card">
     <div class="brand" style="padding:0"><div class="logo">菁</div>菁仕课堂后台</div>
     <p class="muted" style="margin:0">老师登录后看自己的课程和会议，可以改转写和报告</p>
-    <a class="btn pri" href="${API}/admin/login">用飞书登录</a></div></div>`;
+    <a class="btn pri" href="${loginHref}">用飞书登录</a></div></div>`;
 }
-function logout() {
+function logout(clearHash = true) {
+  risks.reset();
   keepView(null);
   if (store.get(TOKEN_KEY) === token) store.del(TOKEN_KEY); // 别的标签页可能已经换人登录，不动他的
   token = '';
   void snapshot.clear();
+  if (clearHash && location.hash) history.replaceState(null, '', location.pathname);
   showLogin();
 }
 
@@ -125,7 +139,7 @@ async function apiRaw<T = any>(path: string, init: RequestInit = {}): Promise<{ 
   const response = await fetch(API + path, { ...init, headers });
   const body = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    if (token) logout();
+    if (token) logout(false); // 登录失效保留当前合规 hash，重新登录后回到原课程
     throw new Error('登录已失效，请重新登录');
   }
   if (!response.ok) throw Object.assign(new Error(body.message || `请求失败（${response.status}）`), { code: body.error as string | undefined, status: response.status });
@@ -186,11 +200,16 @@ function keepView(next: typeof viewAs) {
   try { if (next) sessionStorage.setItem('classroom-admin-view', JSON.stringify(next)); else sessionStorage.removeItem('classroom-admin-view'); } catch { /* 隐私模式：只在这一页有效 */ }
 }
 function setView(next: typeof viewAs) {
+  risks.reset();
   keepView(next);
   isAdmin = realAdmin && !viewAs;
   Object.assign(list, { rows: [], q: '', stage: '', kind: '', teacher: '', student: '' });
   shell(myName);
-  if (location.hash.replace(/^#\/?/, '') && location.hash !== '#/lessons') history.replaceState(null, '', location.pathname);
+  if (location.hash.startsWith('#/risks')) {
+    if (location.hash !== '#/risks') history.replaceState(null, '', `${location.pathname}#/risks`);
+  } else if (location.hash.replace(/^#\/?/, '') && location.hash !== '#/lessons') {
+    history.replaceState(null, '', location.pathname);
+  }
   route();
 }
 
@@ -201,6 +220,7 @@ function shell(name: string) {
     <aside>
       <div class="brand"><div class="logo">菁</div><span>菁仕课堂后台</span></div>
       <a class="nav" href="#/lessons" data-nav="lessons">${ICON.lessons}课程</a>
+      <a class="nav" href="#/risks" data-nav="risks">${ICON.risks}课堂回看</a>
       <a class="nav" href="#/styles" data-nav="styles">${ICON.style}总结风格</a>
       ${isAdmin ? `<a class="nav" href="#/prompts" data-nav="prompts">${ICON.prompts}提示词</a>
       <a class="nav" href="#/admins" data-nav="admins">${ICON.people}管理员</a>` : ''}
@@ -211,17 +231,36 @@ function shell(name: string) {
   main = $('#main');
 }
 
+const risks = createRisksController({
+  main: () => main,
+  api,
+  esc,
+  when,
+  mmss,
+  myOpenId: () => myOpenId,
+  myName: () => myName,
+  realAdmin: () => realAdmin,
+  viewAs: () => viewAs,
+  viewOptions,
+  logout,
+  isCurrentRoute: (seq) => Boolean(token) && seq === routeSeq,
+});
+
 let routeSeq = 0;
-function route(first?: { rows: Row[]; more: boolean }) {
+function route(first?: { rows: Row[]; more: boolean }, riskPrefetch?: RisksBootPrefetch) {
   const mySeq = ++routeSeq;
+  risks.teardownAudio();
   document.querySelector('.toast')?.remove(); // 撤销只对当前页面有效
   snapshot.stale(false);
-  let [, page = 'lessons', id] = location.hash.match(/^#\/(lessons|styles|prompts|admins)(?:\/(rec\w+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16}))?/) ?? [];
-  if (!isAdmin && page !== 'lessons' && page !== 'styles') page = 'lessons';
+  let [, page = 'lessons', id] = location.hash.match(/^#\/(lessons|risks|styles|prompts|admins)(?:\/(rec\w+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16}))?/) ?? [];
+  const riskId = page === 'risks' && id && /^(?:rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})$/.test(id) ? id : undefined;
+  if (!isAdmin && page !== 'lessons' && page !== 'risks' && page !== 'styles') page = 'lessons';
   document.querySelectorAll('[data-nav]').forEach((a) => a.toggleAttribute('aria-current', false));
   document.querySelector(`[data-nav="${page}"]`)?.setAttribute('aria-current', 'page');
-  const run = (page === 'styles' ? showStyles() : page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons(first))
-    .then(viewBanner);
+  const run = page === 'risks'
+    ? risks.open(riskId, mySeq, riskPrefetch)
+    : (page === 'styles' ? showStyles() : page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons(first))
+        .then(viewBanner);
   run.catch((error: Error) => { if (token && mySeq === routeSeq) main.innerHTML = `<div class="card empty err">${esc(error.message)}</div>`; });
 }
 
@@ -1312,7 +1351,7 @@ document.addEventListener('click', (event) => {
   const el = target.closest<HTMLElement>('button,tr[data-id]');
   if (!el) return;
   const { dataset: ds, id } = el;
-  if (id === 'logout') return logout();
+  if (id === 'logout') return logout(true);
   if (id === 'viewExit') return setView(null);
   // 课程
   if (ds.id) return void (location.hash = `#/lessons/${ds.id}`);
@@ -1412,7 +1451,7 @@ document.addEventListener('input', (event) => {
 });
 document.addEventListener('change', (event) => {
   const target = event.target as HTMLInputElement;
-  if (target.id === 'viewAs') {
+  if (target.id === 'viewAs' || target.id === 'riskViewAs') {
     const t = teacherList.find((x) => x.openId === target.value);
     return setView(t ?? null);
   }
@@ -1465,10 +1504,16 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 启动 ----------
 
-interface Boot { me: { name: string; role: 'admin' | 'teacher'; openId: string; expiresAt: number }; people: LessonPerson[] | null; lessons: Row[] | null }
+interface Boot {
+  me: { name: string; role: 'admin' | 'teacher'; openId: string; expiresAt: number };
+  people: LessonPerson[] | null;
+  lessons: Row[] | null;
+  risks?: RiskListRow[] | null;
+  riskDetail?: { id: string; status: number; data?: RiskDetail } | null;
+}
 
-/** 打开时一次拿齐：是谁、老师和学生名单、课程列表第一页（直接打开某节课时不要列表） */
-function useBoot({ me, people: named, lessons }: Boot, old: boolean) {
+/** 打开时一次拿齐：是谁、老师和学生名单、课程列表第一页或课堂回看首屏数据（直接打开某节课时不要列表） */
+function useBoot({ me, people: named, lessons, risks: bootRisks, riskDetail }: Boot, old: boolean) {
   if (old && !(me.expiresAt > Date.now())) throw new Error('这次登录已经过期，上次的内容不能再看');
   teacherListFailed = !named;
   if (named) needPeople = false;
@@ -1488,10 +1533,12 @@ function useBoot({ me, people: named, lessons }: Boot, old: boolean) {
     isAdmin = realAdmin && !viewAs;
     if (dirty()) return; // 正在改字：外壳下次打开再换
     shell(myName);
-    if (location.hash && !/^#\/(lessons|styles|prompts|admins)/.test(location.hash)) history.replaceState(null, '', location.pathname); // 没有 # = 课程列表
-    return route(list.seq === 0 && rows || undefined); // 已经搜过、筛过就按条件重取
+    if (location.hash && !/^#\/(lessons|risks|styles|prompts|admins)/.test(location.hash)) history.replaceState(null, '', location.pathname); // 没有 # = 课程列表
+    const riskPrefetch = !old && Array.isArray(bootRisks) ? { lessons: bootRisks, detail: riskDetail ?? null } : undefined;
+    return route(list.seq === 0 && rows || undefined, riskPrefetch); // 已经搜过、筛过就按条件重取
   }
   if (names && $('#viewAs')) $('#viewAs').innerHTML = viewOptions();
+  if (names && $('#riskViewAs')) $('#riskViewAs').innerHTML = viewOptions();
   if (!$('#rows')) return;
   if (names) renderHead();
   if (rows && list.seq === 0) paintRows(rows.rows, rows.more); // 还没搜索、筛选、翻页过
@@ -1503,10 +1550,21 @@ else if (!token) showLogin();
 else {
   snapshot.use(token, dirty);
   keepPages();
-  const onList = !/^#\/(lessons\/.|styles|prompts|admins)/.test(location.hash);
-  show<Boot>(`/admin/boot${onList ? '?lessons=1' : ''}`, useBoot, (b) => b, () => {
-    if (list.seq === 0 && $('#more')) { list.more = list.rows.length === 50; $('#more').hidden = !list.more; }
-  }).catch((error: Error) => {
-    if (token) app.innerHTML = `<div class="login"><div class="card err">${esc(error.message)}</div></div>`;
-  });
+  const riskBootMatch = location.hash.match(/^#\/risks(?:\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}))?$/);
+  if (riskBootMatch) {
+    // 课堂回看不读旧快照（防 410 / 已排除闪现）；合并进单次 /admin/boot，把首屏 3 次请求压成 1 次
+    const qs = new URLSearchParams({ risks: '1' });
+    if (riskBootMatch[1]) qs.set('risk', riskBootMatch[1]);
+    else if (window.innerWidth > 860) qs.set('first', '1');
+    api<Boot>(`/admin/boot?${qs.toString()}`).then((b) => useBoot(b, false)).catch((error: Error) => {
+      if (token) app.innerHTML = `<div class="login"><div class="card err">${esc(error.message)}</div></div>`;
+    });
+  } else {
+    const onList = !/^#\/(lessons\/.|risks|styles|prompts|admins)/.test(location.hash);
+    show<Boot>(`/admin/boot${onList ? '?lessons=1' : ''}`, useBoot, (b) => ({ me: b.me, people: b.people, lessons: b.lessons }), () => {
+      if (list.seq === 0 && $('#more')) { list.more = list.rows.length === 50; $('#more').hidden = !list.more; }
+    }).catch((error: Error) => {
+      if (token) app.innerHTML = `<div class="login"><div class="card err">${esc(error.message)}</div></div>`;
+    });
+  }
 }

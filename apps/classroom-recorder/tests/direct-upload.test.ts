@@ -26,6 +26,7 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
     const ok = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(body === null ? null : JSON.stringify(body), { status, headers });
     if (url.includes("/rdb/rest/classroom_sessions")) return ok([{ _id: sha256("tok"), openId: "ou_me", name: "牛老师", scheduleName: "牛" }]);
     if (url.includes("/rdb/rest/classroom_segments")) return ok([]);
+    if (url.includes("/rdb/rest/classroom_content_reviews")) return ok([]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") {
       if (url.includes("attempts=lt.")) return ok((opts.pending ?? []).map((_id) => ({ _id })));
       if (url.includes("notifiedAt=is.null")) return ok([]); // 兜底补发总结私信：没有要补的
@@ -62,15 +63,17 @@ test("录课请求按实例节流查询待办，SCF 异步推进且不运行过�
   const calls = fakeCloud({ ...mine, stage: "done" }, { pending: ["recB"] });
   await call("/lessons/recA/upload-url", { kind: "final" });
   await call("/lessons/recA/upload-url", { kind: "final" });
-  const checks = calls.filter((c) => c.url.includes("attempts=lt."));
+  const checks = calls.filter((c) => c.url.includes("/rdb/rest/classroom_lessons") && c.url.includes("attempts=lt."));
+  const reviewChecks = calls.filter((c) => c.url.includes("/rdb/rest/classroom_content_reviews"));
   assert.equal(checks.length, 1);
+  assert.equal(reviewChecks.length, 1);
   assert.match(checks[0].url, /earlyAt.lte./);
   assert.match(checks[0].url, /_id=not.eq.recA/);
   assert.equal(invoke.mock.callCount(), 1);
   const [action, request] = invoke.mock.calls[0].arguments;
   assert.equal(action, "Invoke");
   assert.equal(request.InvocationType, "Event");
-  assert.deepEqual(JSON.parse(request.ClientContext), { action: "ride", lessonIds: ["recB"], notices: false });
+  assert.deepEqual(JSON.parse(request.ClientContext), { action: "ride", lessonIds: ["recB"], notices: false, reviews: false });
 
   const rideCalls = fakeCloud(undefined);
   assert.deepEqual(await main({ action: "ride", lessonIds: ["recB", "recB", "invalid"] }), { ok: true });
