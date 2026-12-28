@@ -84,10 +84,20 @@ body.fab-page{padding:10px;display:flex;justify-content:flex-end}
 .fab.idle:not(:hover){opacity:.25;transform:scale(.8);box-shadow:none;transition:opacity .8s,transform .8s cubic-bezier(.2,.8,.2,1),box-shadow .8s}
 
 /* ---------- 通知窗口 ---------- */
-body.toast-page{padding:12px 20px 48px}
+body.toast-page{padding:12px 16px 12px}
 .toast{width:360px;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:12px 14px;
   transition:transform .45s cubic-bezier(.2,.8,.2,1),opacity .3s}
 .toast.hidden{transform:translateX(120%);opacity:0;pointer-events:none}
+.toast .top{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.toast .top .appicon{flex:none;width:28px;height:28px;border-radius:8px}
+.toast .top .appicon svg{width:16px;height:16px}
+.toast .top-title{flex:1;min-width:0;display:flex;align-items:center;padding:3px 6px;margin:-3px -4px;border-radius:8px;font-size:15px;font-weight:600;text-align:left;white-space:nowrap;cursor:pointer}
+.toast .top-title:hover{background:var(--surface-2)}
+.toast .top-title span{overflow:hidden;text-overflow:ellipsis}
+.toast .top-title em{font-style:normal;flex:none}
+.toast .top-title .chev{font-style:normal;margin-left:4px;color:var(--muted);flex:none;font-weight:400}
+.toast .top .x{flex:none;width:28px;height:28px;margin:-4px -4px -4px 0;border-radius:8px;display:grid;place-items:center;color:var(--muted);background:var(--surface-2);font-size:20px;line-height:1}
+.toast .top .x:hover{background:var(--line);color:var(--text)}
 .toast .head{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
 .toast .head .ago{margin-left:auto}
 .toast .head .x{width:28px;height:28px;margin:-6px -6px -6px 2px;border-radius:8px;display:grid;place-items:center;color:var(--muted);background:var(--surface-2);font-size:20px;line-height:1} /* 老师反馈找不到关闭：叉要一眼看见 */
@@ -128,6 +138,11 @@ body.update-page{padding:20px 30px 40px}
 .titlebar .who.err{color:var(--rec)}
 .iconbtn.busy svg{animation:spin .8s linear infinite}
 .recbtn{display:inline-flex;align-items:center;gap:6px;margin-left:6px;padding:4px 11px;border-radius:8px;background:var(--rec-soft);color:var(--rec);font-size:12px;font-weight:600}
+.riskbtn{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;color:var(--muted);font-size:12px;font-weight:600}
+.riskbtn svg{width:14px;height:14px}
+.riskbtn:hover{background:var(--line);color:var(--text)}
+.risk-dot{margin-left:6px;color:var(--accent);font-weight:600}
+.risk-cta{border-color:rgba(47,107,255,.25)}
 .recbtn i{width:8px;height:8px;border-radius:50%;background:currentColor}
 .recbtn:hover{filter:brightness(1.05)}
 .recbtn.on i{border-radius:2px;animation:pulse 1.4s infinite}

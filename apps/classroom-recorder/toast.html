@@ -3,11 +3,18 @@
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>菁仕课堂 · 通知</title></head>
 <body class="toast-page">
 <div class="toast hidden" id="toast" role="status">
-  <div class="head"><span class="appicon"></span>菁仕课堂<span class="ago">现在</span><button class="x" id="toastClose" aria-label="关闭" title="关闭">×</button></div>
+  <!-- 精简总结通知布局（课表课 / 随时录制 / 会议） -->
+  <div class="top" id="toastTop" hidden>
+    <span class="appicon" id="toastTopIcon"></span>
+    <button type="button" class="top-title" id="toastTopTitle" title="打开主窗口查看总结"><span id="toastWho"></span><em id="toastSuffix"></em><i class="chev" aria-hidden="true">›</i></button>
+    <button type="button" class="x" id="toastTopClose" aria-label="关闭" title="关闭">×</button>
+  </div>
+  <!-- 带正文布局（暂停 10 分钟 / 更新完成） -->
+  <div class="head" id="toastHead"><span class="appicon" id="toastHeadIcon"></span>菁仕课堂<span class="ago">现在</span><button type="button" class="x" id="toastClose" aria-label="关闭" title="关闭">×</button></div>
   <h4 id="toastTitle"></h4>
   <p id="toastBody"></p>
-  <div class="actions"><button class="primary" id="toastCopy">复制总结</button><button id="toastView">查看</button></div>
-  <div class="feishu">同一段总结已发到你的飞书，手机上也能直接复制</div>
+  <div class="actions" id="toastActions"><button type="button" class="primary" id="toastCopy">复制总结</button><button type="button" id="toastView">查看总结</button></div>
+  <div class="feishu" id="toastNote" hidden></div>
 </div>
 <script type="module" src="/src/desktop/toast.ts"></script>
 </body>

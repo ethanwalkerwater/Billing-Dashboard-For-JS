@@ -32,6 +32,8 @@ export interface Lesson {
   localNote?: '' | 'tail' | 'gap' | 'bad';
   /** 课表上课地点是「网课」：麦克风之外再录电脑声音 */
   onlineClass?: boolean;
+  /** 通过复查的老师端课堂回看提醒数（仅本人录制的课表课和随时录制下发） */
+  riskCount?: number;
 }
 /** 还差几分钟没传到云端（向上取整） */
 export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) - (l?.cloudSec ?? 0)) / 60);
@@ -56,8 +58,22 @@ export interface AppState {
   sysOk?: boolean;
   /** 设置里「悬浮录制按钮」开着 */
   fab: boolean;
-  /** kind = pause：暂停满 10 分钟的提醒，按钮换成「继续录」 */
-  toast: { lessonId: string; title: string; body: string; kind?: 'pause' | 'updated' } | null;
+  /**
+   * 通知弹窗：
+   * - kind = summary：精简总结通知（who + suffix + riskCount + meeting）
+   * - kind = pause：暂停满 10 分钟提醒，按钮换成「继续录」
+   * - kind = updated：更新完成提醒，无按钮 8 秒自动收起
+   */
+  toast: {
+    lessonId: string;
+    title: string;
+    body: string;
+    kind?: 'summary' | 'pause' | 'updated';
+    who?: string;
+    suffix?: string;
+    riskCount?: number;
+    meeting?: boolean;
+  } | null;
   selectedLessonId: string | null;
   /** App 版本号（设置里显示） */
   version?: string;

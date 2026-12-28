@@ -9,6 +9,7 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 app.className = 'main';
 const mac = navigator.userAgent.includes('Mac');
 const REFRESH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>';
+const RISK_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="m10 8.5 5 3.5-5 3.5z"/></svg>';
 const GEAR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>';
 
 let S: AppState | null = null;
@@ -41,8 +42,8 @@ const showErr = (text: string) => {
   render();
   setTimeout(() => { if (topErr === text) { topErr = ''; render(); } }, 5000);
 };
-// 详情区分四个槽（头部 / 主内容 / 学情入口 / 录音条），各自按键重画：总结到了不重建录音条，报告到了不重建总结输入框
-const last = { shell: '', list: '', detail: '', sheet: '', ask: '', dh: '', dm: '', dr: '', dp: '' };
+// 详情区分五个槽（头部 / 主内容 / 学情入口 / 课堂回看 / 录音条），各自按键重画：总结到了不重建录音条，报告或回看提醒到了不重建总结输入框
+const last = { shell: '', list: '', detail: '', sheet: '', ask: '', dh: '', dm: '', dr: '', dk: '', dp: '' };
 
 const $ = <T extends HTMLElement>(s: string) => app.querySelector<T>(s);
 /** 课表 + 正在生成的合并反馈；不算录制的随时录制直接不显示（本机还有录音的照样显示，老师可以自己听） */
@@ -89,7 +90,7 @@ function render() {
     }</div></div>`);
     return;
   }
-  if (swap('shell', app, `${titlebar(`<span class="who" data-tauri-drag-region>${esc(s.teacher.name)} · 飞书已登录</span><button class="upbtn hidden" data-act="install"></button><button class="recbtn" data-act="rec" title="不在课表里的课、会议也能随时录"><i></i><span>开始录制</span></button><button class="iconbtn" data-act="refresh" title="刷新课表" aria-label="刷新课表">${REFRESH}</button><button class="iconbtn" data-act="settings" title="设置" aria-label="设置">${GEAR}</button>`)}
+  if (swap('shell', app, `${titlebar(`<span class="who" data-tauri-drag-region>${esc(s.teacher.name)} · 飞书已登录</span><button class="upbtn hidden" data-act="install"></button><button class="recbtn" data-act="rec" title="不在课表里的课、会议也能随时录"><i></i><span>开始录制</span></button><button class="riskbtn" data-act="risks-all" title="打开网页端课堂回看">${RISK_ICON}<span>回看</span></button><button class="iconbtn" data-act="refresh" title="刷新课表" aria-label="刷新课表">${REFRESH}</button><button class="iconbtn" data-act="settings" title="设置" aria-label="设置">${GEAR}</button>`)}
     <div class="body"><div class="list" id="list"></div><div class="detail" id="detail"></div></div><div class="sheet hidden" id="sheet"></div><div class="sheet hidden" id="ask"></div>`)) {
     last.list = last.detail = last.sheet = last.ask = '';
   }
@@ -173,8 +174,10 @@ function renderList(rows: ReturnType<typeof ordered>) {
       : l.status === 'cancelled' ? '<span class="side">临时取消</span>'
       : `<span class="side">${unsent(l) ? '<span class="unread" title="总结还没复制"></span>' : ''}</span>`;
     const parts = l.kind === 'merged' ? sourcesOf(l) : [];
+    const riskPill = !isMeeting(l) && l.kind !== 'merged' && (l.riskCount ?? 0) > 0
+      ? `<span class="risk-dot" title="有 ${l.riskCount} 条 AI 提醒">· ${l.riskCount} 条提醒</span>` : '';
     const time = parts.length ? `<div class="time2 num">${parts.map(x => `${x.date === l.date ? '' : `${x.date.slice(5).replace('-', '/')} `}${esc(x.start)}–${esc(x.end)}`).join(' · ')}</div>`
-      : `<div class="time num">${g === '更早' ? `${label} ` : ''}${esc(l.start)}–${esc(l.end)}</div>`;
+      : `<div class="time num">${g === '更早' ? `${label} ` : ''}${esc(l.start)}–${esc(l.end)}${riskPill}</div>`;
     html += `<button class="row ${l.id === sel ? 'sel' : ''} ${l.status}" data-id="${esc(l.id)}"><span class="st ${l.status}"></span><span><div class="title">${esc(l.title)}${tag(l)}</div>${time}</span>${side}</button>`;
   }
   swap('list', $('#list'), html);
@@ -186,7 +189,7 @@ function renderDetail(l: Lesson | undefined) {
     mountPlayer(null, null, s.rec.online);
     return void swap('detail', $('#detail'), '<p class="empty">最近 7 天和明天都没有课</p>');
   }
-  if (swap('detail', $('#detail'), `<div id="dh" data-for="${esc(l.id)}"></div><div id="dm"></div><div id="dr"></div><div id="dp"></div>`)) last.dh = last.dm = last.dr = last.dp = '';
+  if (swap('detail', $('#detail'), `<div id="dh" data-for="${esc(l.id)}"></div><div id="dm"></div><div id="dr"></div><div id="dk"></div><div id="dp"></div>`)) last.dh = last.dm = last.dr = last.dk = last.dp = '';
   let head = `<h2>${esc(l.title)}${tag(l)}</h2><div class="meta num">${l.date.slice(5).replace('-', '/')} · ${esc(l.start)}–${esc(l.end)}${l.topic ? ` · ${esc(l.topic)}` : ''}</div>`;
   const busy = merging?.id === l.id;
   if (l.kind === 'merged') {
@@ -285,6 +288,11 @@ function renderDetail(l: Lesson | undefined) {
   }
   const changed = swap('dm', $('#dm'), body);
   swap('dr', $('#dr'), report);
+  // 独立第 5 槽 #dk：与 #dm 总结编辑框彻底隔离，刷新 riskCount 变化绝不打断输入光标
+  const riskCard = !isMeeting(l) && l.kind !== 'merged' && (l.riskCount ?? 0) > 0
+    ? `<section class="card report-cta risk-cta" aria-label="课堂回看"><div><h3>课堂回看</h3><p>有 ${l.riskCount} 条 AI 提醒，点击回听原音判断</p></div><button class="ghost" data-act="risks">查看 <span aria-hidden="true">↗</span></button></section>`
+    : '';
+  swap('dk', $('#dk'), riskCard);
   swap('dp', $('#dp'), player ? `<!--${playerKey(l)}-->${playerHtml(l)}` : away ? '<p class="pl-none">这台电脑上没有这节课的录音</p>' : '');
   mountPlayer($('#dp'), player ? l : null, s.rec.online);
   // 总结文本不进 key：老师正在输入时，服务端回推不会冲掉光标。
@@ -493,6 +501,8 @@ app.addEventListener('click', e => {
   else if (act === 'merge-cancel') { pick = null; render(); }
   else if (act === 'merge-ok') submitPick();
   else if (act === 'report') void call('open_report', { lessonId });
+  else if (act === 'risks') void call('open_risks', { lessonId });
+  else if (act === 'risks-all') void call('open_risks', { lessonId: null });
   else if (act === 'copy') {
     const ta = $<HTMLTextAreaElement>('#sum');
     clearTimeout(saveTimer);

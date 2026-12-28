@@ -198,6 +198,8 @@ const commands: Record<string, (a: Record<string, string & boolean>) => unknown>
     patch({ lessons: setLesson(a.lessonId, { summary: a.text, copied: true }) });
   },
   open_report: a => window.open(s.lessons.find(l => l.id === a.lessonId)?.reportUrl, '_blank', 'noopener'),
+  open_risks: a => window.open(`https://app.jsjy.asia/classroom/admin/#/risks${a.lessonId ? `/${a.lessonId}` : ''}`, '_blank', 'noopener'),
+  fit_toast: () => {},
   open_main: a => patch({ selectedLessonId: a.lessonId ?? s.selectedLessonId }),
   hide_toast: () => patch({ toast: null }),
   set_autostart: a => patch({ autostart: a.enabled }),
