@@ -6,6 +6,8 @@
  * 接口：classroom-api 的 /admin/*，飞书登录后 token 放 localStorage。
  */
 import './styles.css';
+import { keepPages } from '../web/offline';
+import * as snapshot from '../web/snapshot';
 
 type Stage = 'recording' | 'queued' | 'transcribing' | 'summarizing' | 'done' | 'failed' | 'empty';
 /** 课堂时间档案（logic.ts Archive）；时间是录音里的秒 */
@@ -109,25 +111,59 @@ function showLogin() {
     <a class="btn pri" href="${API}/admin/login">用飞书登录</a></div></div>`;
 }
 function logout() {
+  keepView(null);
+  if (store.get(TOKEN_KEY) === token) store.del(TOKEN_KEY); // 别的标签页可能已经换人登录，不动他的
   token = '';
-  try { sessionStorage.removeItem('classroom-admin-view'); } catch { /* 同上 */ }
-  store.del(TOKEN_KEY);
+  void snapshot.clear();
   showLogin();
 }
 
-async function api<T = any>(path: string, init: RequestInit = {}, asSelf = false): Promise<T> {
+async function apiRaw<T = any>(path: string, init: RequestInit = {}): Promise<{ body: T; etag: string; unchanged: boolean }> {
   const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string>) };
-  if (viewAs && !asSelf) headers['x-view-as'] = viewAs.openId;
+  if (viewAs) headers['x-view-as'] = viewAs.openId;
   if (typeof init.body === 'string') headers['content-type'] = 'application/json';
   const response = await fetch(API + path, { ...init, headers });
   const body = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    logout();
+    if (token) logout();
     throw new Error('登录已失效，请重新登录');
   }
-  if (!response.ok) throw Object.assign(new Error(body.message || `请求失败（${response.status}）`), { code: body.error as string | undefined });
-  return body as T;
+  if (!response.ok) throw Object.assign(new Error(body.message || `请求失败（${response.status}）`), { code: body.error as string | undefined, status: response.status });
+  return { body: body as T, etag: response.headers.get('etag') ?? '', unchanged: response.headers.get('x-unchanged') === '1' };
 }
+async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
+  return (await apiRaw<T>(path, init)).body;
+}
+/**
+ * 先画本机存的上一份，云端的到了再画一次（old = 画的是旧的）；paint 返回 false = 这份已经过时，不存。
+ * 本机快照带 etag 时用 x-etag 校验：云端没变化只回几十字节，不再重画也不重写缓存。
+ * 云端没连上就留着旧的并一直说明；云端说没有、不给看，旧的也撤掉。
+ * keep = 存之前去掉不能留的内容（几小时就过期的录音链接）；onUnchanged = 内容未变但有附加字段（如新录音链接）时补上
+ */
+async function show<T>(path: string, paint: (body: T, old: boolean) => boolean | void, keep: (body: T) => T = (body) => body, onUnchanged?: (extra: Record<string, any>) => void): Promise<void> {
+  const key = keyOf(path);
+  const here = () => Boolean(token) && key === keyOf(path); // 路上退出或换了视角，这份就不画也不存
+  snapshot.stale(false);
+  const entry = await snapshot.readEntry<T>(key);
+  if (!here()) return;
+  let old = entry?.data;
+  try { if (old) paint(old, true); } catch (error) { console.error(error); old = undefined; } // 旧版页面存的、登录过期的：等云端
+  const asking = apiRaw<T>(path, old && entry?.etag ? { headers: { 'x-etag': entry.etag } } : {});
+  asking.catch(() => { /* 下面会等它 */ });
+  let res: { body: T; etag: string; unchanged: boolean };
+  try {
+    res = await (old ? snapshot.whileUpdating(asking) : asking);
+  } catch (error) {
+    if (!here()) return;
+    if (snapshot.refused(error)) void snapshot.drop(key);
+    else if (old) return void snapshot.stale(true);
+    throw error;
+  }
+  if (!here()) return;
+  if (res.unchanged) return void onUnchanged?.(res.body as Record<string, any>);
+  if (paint(res.body, false) !== false) void snapshot.write(key, keep(res.body), res.etag);
+}
+const keyOf = (path: string) => `${viewAs?.openId ?? ''} ${path}`;
 const post = <T = any>(path: string, data: unknown) => api<T>(path, { method: 'POST', body: JSON.stringify(data) });
 
 let main: HTMLElement;
@@ -140,18 +176,26 @@ let viewAs: { openId: string; name: string } | null = (() => {
   try { return JSON.parse(sessionStorage.getItem('classroom-admin-view') ?? 'null'); } catch { return null; }
 })();
 let teacherList: { openId: string; name: string }[] = [];
+interface LessonPerson { teacherName: string; teacherOpenId: string; student: string }
+let allPeople: LessonPerson[] = [];
 let teacherListFailed = false;
+let needPeople = true;
 
-function setView(next: typeof viewAs) {
+function keepView(next: typeof viewAs) {
   viewAs = next;
   try { if (next) sessionStorage.setItem('classroom-admin-view', JSON.stringify(next)); else sessionStorage.removeItem('classroom-admin-view'); } catch { /* 隐私模式：只在这一页有效 */ }
+}
+function setView(next: typeof viewAs) {
+  keepView(next);
   isAdmin = realAdmin && !viewAs;
-  Object.assign(list, { rows: [], q: '', stage: '', kind: '', teacher: '', student: '', people: null });
+  Object.assign(list, { rows: [], q: '', stage: '', kind: '', teacher: '', student: '' });
   shell(myName);
   if (location.hash.replace(/^#\/?/, '') && location.hash !== '#/lessons') history.replaceState(null, '', location.pathname);
   route();
 }
 
+const viewOptions = () => `<option value="">全部老师（超级管理员）</option>
+  ${teacherList.map((t) => `<option value="${esc(t.openId)}" ${viewAs?.openId === t.openId ? 'selected' : ''}>${esc(t.name)} 的视角</option>`).join('')}`;
 function shell(name: string) {
   app.innerHTML = `<div class="app">
     <aside>
@@ -160,9 +204,7 @@ function shell(name: string) {
       <a class="nav" href="#/styles" data-nav="styles">${ICON.style}总结风格</a>
       ${isAdmin ? `<a class="nav" href="#/prompts" data-nav="prompts">${ICON.prompts}提示词</a>
       <a class="nav" href="#/admins" data-nav="admins">${ICON.people}管理员</a>` : ''}
-      ${realAdmin ? `<label class="view">查看视角<select id="viewAs">
-        <option value="">全部老师（超级管理员）</option>
-        ${teacherList.map((t) => `<option value="${esc(t.openId)}" ${viewAs?.openId === t.openId ? 'selected' : ''}>${esc(t.name)} 的视角</option>`).join('')}</select></label>` : ''}
+      ${realAdmin ? `<label class="view">查看视角<select id="viewAs">${viewOptions()}</select></label>` : ''}
       <div class="me"><span>${esc(name)}<small>${realAdmin ? '超级管理员' : '老师'}</small></span><button id="logout">退出</button></div>
     </aside>
     <main id="main"></main></div>`;
@@ -170,14 +212,15 @@ function shell(name: string) {
 }
 
 let routeSeq = 0;
-function route() {
+function route(first?: { rows: Row[]; more: boolean }) {
   const mySeq = ++routeSeq;
   document.querySelector('.toast')?.remove(); // 撤销只对当前页面有效
+  snapshot.stale(false);
   let [, page = 'lessons', id] = location.hash.match(/^#\/(lessons|styles|prompts|admins)(?:\/(rec\w+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16}))?/) ?? [];
   if (!isAdmin && page !== 'lessons' && page !== 'styles') page = 'lessons';
   document.querySelectorAll('[data-nav]').forEach((a) => a.toggleAttribute('aria-current', false));
   document.querySelector(`[data-nav="${page}"]`)?.setAttribute('aria-current', 'page');
-  const run = (page === 'styles' ? showStyles() : page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons())
+  const run = (page === 'styles' ? showStyles() : page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons(first))
     .then(viewBanner);
   run.catch((error: Error) => { if (token && mySeq === routeSeq) main.innerHTML = `<div class="card empty err">${esc(error.message)}</div>`; });
 }
@@ -190,7 +233,7 @@ function viewBanner() {
 // ---------- 课程列表 ----------
 
 /** 表头筛选：空字符串 = 全部 */
-const list = { rows: [] as Row[], q: '', stage: '', kind: '', teacher: '', student: '', people: null as { teacherName: string; student: string }[] | null, more: false, seq: 0 };
+const list = { rows: [] as Row[], q: '', stage: '', kind: '', teacher: '', student: '', more: false, seq: 0 };
 type FilterKey = 'stage' | 'kind' | 'teacher' | 'student';
 const FILTER_KEYS: FilterKey[] = ['teacher', 'student', 'kind', 'stage'];
 const STAGES = [['done', '已完成'], ['processing', '转写中'], ['recording', '录制中'], ['failed', '失败'], ['empty', '未计入']];
@@ -223,11 +266,21 @@ async function loadLessons(append = false) {
   const params = new URLSearchParams();
   if (list.q) params.set('q', list.q);
   for (const key of FILTER_KEYS) if (list[key]) params.set(key, list[key]);
-  if (append && list.rows.length) params.set('before', String(list.rows.at(-1)!.startAt));
-  const { lessons } = await api<{ lessons: Row[] }>(`/admin/lessons?${params}`);
-  if (seq !== list.seq) return; // 搜索框连续输入：只认最后一次
-  list.rows = append ? list.rows.concat(lessons) : lessons;
-  list.more = lessons.length === 50;
+  if (append && list.rows.length) {
+    params.set('before', String(list.rows.at(-1)!.startAt));
+    const { lessons } = await api<{ lessons: Row[] }>(`/admin/lessons?${params}`);
+    if (seq === list.seq) paintRows(list.rows.concat(lessons), lessons.length === 50);
+    return;
+  }
+  // 旧的一页先画出来，新的到之前不给「加载更多」，免得两页接不上；搜索框连续输入：只认最后一次
+  await show<{ lessons: Row[] }>(`/admin/lessons?${params}`, ({ lessons }, old) => { if (seq === list.seq) paintRows(lessons, !old && lessons.length === 50); }, (b) => b, () => {
+    if (seq === list.seq) { list.more = list.rows.length === 50; if ($('#more')) $('#more').hidden = !list.more; }
+  });
+}
+
+function paintRows(all: Row[], more: boolean) {
+  list.rows = all;
+  list.more = more;
   const rows = $('#rows');
   if (!rows) return;
   rows.innerHTML = list.rows.map((r) => `<tr data-id="${esc(r._id)}">
@@ -246,9 +299,10 @@ function filterTh(key: FilterKey, label: string, options: string[][]) {
     ${options.map(([v, t]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label></th>`;
 }
 
+const zhSort = new Intl.Collator('zh-CN').compare;
 function renderHead() {
-  const people = list.people ?? [];
-  const uniq = (values: string[]) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN')).map((v) => [v, v]);
+  const people = viewAs ? allPeople.filter((p) => p.teacherOpenId === viewAs!.openId) : allPeople;
+  const uniq = (values: string[]) => [...new Set(values.filter(Boolean))].sort(zhSort).map((v) => [v, v]);
   const teachers = uniq(people.map((p) => p.teacherName).concat(list.teacher));
   // 选了老师就只列这位老师的学生
   const students = uniq(people.filter((p) => !list.teacher || p.teacherName === list.teacher).map((p) => p.student).concat(list.student));
@@ -256,7 +310,7 @@ function renderHead() {
     ${isAdmin ? filterTh('teacher', '老师', teachers) : ''}<th>时长</th><th title="学习时间占上课时间（不含课间）">学习占比</th>${filterTh('stage', '状态', STAGES)}</tr>`;
 }
 
-async function showLessons() {
+async function showLessons(first?: { rows: Row[]; more: boolean }) {
   main.innerHTML = `
     <div class="head"><h1>课程</h1>
       <label class="input search" for="q">${ICON.search}<input id="q" placeholder="${isAdmin ? '学生、课程或老师' : '学生或课程'}" value="${esc(list.q)}" autocomplete="off"></label>
@@ -266,11 +320,9 @@ async function showLessons() {
       <tbody id="rows"><tr><td colspan="${isAdmin ? 8 : 7}" class="empty"><span class="spin"></span></td></tr></tbody></table></div>
     <div class="more" id="more" hidden><button class="btn" id="loadMore">加载更多</button></div>`;
   renderHead();
-  if (!list.people) {
-    api<{ people: { teacherName: string; student: string }[] }>('/admin/people')
-      .then(({ people }) => { list.people = people; if ($('#thead')) renderHead(); })
-      .catch(() => { /* 候选项拿不到不影响列表，下拉里只剩「全部」 */ });
-  }
+  if (first) return void paintRows(first.rows, first.more); // 刚打开：第一页随 /admin/boot 一起到了
+  // 从某节课进来的老师：打开时没带名单，到列表页才要。取不到不影响列表，下拉里只剩「全部」
+  if (needPeople) api<{ people: LessonPerson[] }>('/admin/people').then(({ people }) => { allPeople = people; needPeople = false; if ($('#thead')) renderHead(); }).catch(() => { /* 同上 */ });
   await loadLessons();
 }
 
@@ -302,7 +354,48 @@ async function showLesson(id: string) {
   main.innerHTML = `<div class="crumb"><a href="#/lessons">课程</a></div><div class="empty"><span class="spin"></span></div>`;
   if (ed?.id !== id) ed = null;
   if (sed?.id !== id) sed = null;
-  const d = (detail = await api<Detail>(`/admin/lessons/${id}`));
+  const seq = routeSeq;
+  await sumSaving; // 离开时在存的总结先存完，免得读到改之前的
+  if (seq !== routeSeq) return;
+  const before = saves;
+  let drawn = '';
+  await show<Detail>(`/admin/lessons/${id}`, (d, old) => {
+    const latest = saves === before; // 读的路上存过：这份可能是存之前的
+    if (seq !== routeSeq) return latest; // 已经点到别处
+    const same = JSON.stringify(withoutLink(d));
+    if (drawn) {
+      const script = d.transcript !== detail!.transcript, words = summaryOf(d) !== summaryOf(detail!);
+      if (!latest || same === drawn || dirty() || (ed && !script)) { // 没变，或已经在改、刚存过：不动画面
+        linkAudio(d);
+        if (latest && ((ed?.dirty && script) || (sed?.dirty && words))) main.insertAdjacentHTML('afterbegin', '<div class="viewas" role="alert">这节课刚在别处改过，你现在改的存不上。请先复制你改的内容，再刷新页面</div>');
+        return latest;
+      }
+      ed = sed = null;
+    }
+    drawn = same;
+    paintLesson(d);
+    viewBanner();
+    return latest;
+  }, withoutLink, (extra) => { if (seq === routeSeq && detail && extra.audioUrl) linkAudio({ ...detail, audioUrl: extra.audioUrl }); });
+}
+/** 录音链接 6 小时过期，不存本机：空字符串 = 有录音、链接还没到 */
+const withoutLink = (d: Detail): Detail => ({ ...d, audioUrl: d.audioUrl && '' });
+/** 保存成功后同步本机那份，下次打开不会先闪一下改之前的内容 */
+const keepDetail = (d: Detail) => void snapshot.write(keyOf(`/admin/lessons/${d._id}`), withoutLink(d));
+const summaryOf = (d: Detail) => d.editedSummary || d.summary || '';
+/** 重新处理之后：上次的内容已经过时，直接等云端 */
+const reopen = (id: string) => snapshot.drop(keyOf(`/admin/lessons/${id}`)).then(() => showLesson(id));
+const mp3Of = (d: Detail) => `${d.audioUrl}&download=${encodeURIComponent(`${d.fileName}.mp3`)}`;
+function linkAudio(d: Detail) {
+  detail!.audioUrl = d.audioUrl;
+  const audio = $<HTMLAudioElement>('#audio');
+  if (!audio || !d.audioUrl || audio.hasAttribute('src')) return;
+  audio.src = d.audioUrl;
+  $<HTMLAnchorElement>('#mp3').href = mp3Of(d);
+}
+
+function paintLesson(d: Detail) {
+  detail = d;
   const done = d.stage === 'done';
   if (!d.transcript && detailTab === 'transcript' && done) detailTab = 'summary';
   if (!done && detailTab !== 'transcript') detailTab = 'transcript';
@@ -331,8 +424,8 @@ async function showLesson(id: string) {
       <div class="muted" style="margin-top:4px">${esc(d.teacherName)} · ${when(d.startAt)}${d.promptVersion != null && done ? ` · 提示词 ${d.promptVersion ? `v${d.promptVersion}` : '默认'}` : ''}${d.gapMinutes ? ` · 录音缺失约 ${d.gapMinutes} 分钟` : ''}</div>
       ${d.sourceLessons ? `<div class="muted" style="margin-top:4px">由 ${d.sourceLessons.length} 节合并：${d.sourceLessons.map((l) => `<a href="#/lessons/${esc(l._id)}">${when(l.startAt)}</a>`).join('、')}，单节课的总结和报告都保留</div>` : ''}</div>
       ${badge(d)}</div>
-    ${d.audioUrl ? `<div class="card player"><audio id="audio" controls preload="metadata" src="${esc(d.audioUrl)}"></audio>
-      <a class="btn sm" href="${esc(`${d.audioUrl}&download=${encodeURIComponent(`${d.fileName}.mp3`)}`)}">${ICON.dl}MP3</a></div>`
+    ${d.audioUrl != null ? `<div class="card player"><audio id="audio" controls preload="metadata" ${d.audioUrl ? `src="${esc(d.audioUrl)}"` : ''}></audio>
+      <a class="btn sm" id="mp3" ${d.audioUrl ? `href="${esc(mp3Of(d))}"` : ''}>${ICON.dl}MP3</a></div>`
       : d.audioDeletedAt ? '<div class="card empty" style="margin-bottom:16px">录音已超过 30 天自动删除，转写和总结仍保留</div>' : ''}
     ${d.missingFinish && d.audioSec ? `<div class="card panel" style="margin-bottom:16px"><span class="badge b-warn">录音待核对</span> 未收到老师电脑的结束清单。云端处理了 ${Math.round(d.audioSec / 60)} 分钟，排课 ${Math.round((d.endAt - d.startAt) / 60_000)} 分钟。请先核对录音，再使用总结。</div>` : ''}
     ${pending}
@@ -357,14 +450,17 @@ function renderTab() {
       ? `<button class="t mono" data-at="${l.at}" title="从这里播放">${mmss(l.at)}</button><button class="s ${speakerClass(l.who, names)}" data-who="${i}" title="改名">${esc(l.who)}</button>`
       : '<span></span><span></span>'}<span class="tx" contenteditable="plaintext-only" spellcheck="false">${esc(l.text)}</span></div>`).join('')}</div></div>`;
     document.querySelector('#tabbody .lines')!.scrollTop = top;
+    indexHighlight();
     highlight();
   } else if (detailTab === 'transcript') {
     $('#tabact').innerHTML = `${d.transcriptEdited ? '<span class="badge">改过</span>' : ''}<button class="btn sm" id="edStart">编辑</button><button class="btn sm" id="dltxt">${ICON.dl}下载转写</button>`;
     const lines = parseLines(d.transcript ?? '');
     const names = speakerNames(lines);
+    const cls = new Map(names.map((n, i) => [n, n === '老师' ? 's1' : n === '学生' ? 's2' : /^说话人\d+$/.test(n) ? `s${n.slice(3)}` : `s${(i % 3) + 1}`]));
     $('#tabbody').innerHTML = `<div class="card panel"><div class="lines">${lines.map((l) => l.who
-      ? `<button class="line" data-at="${l.at}"><span class="t mono">${mmss(l.at)}</span><span class="s ${speakerClass(l.who, names)}">${esc(l.who)}</span><span>${esc(l.text)}</span></button>`
+      ? `<button class="line" data-at="${l.at}"><span class="t mono">${mmss(l.at)}</span><span class="s ${cls.get(l.who) ?? 's1'}">${esc(l.who)}</span><span>${esc(l.text)}</span></button>`
       : `<div class="line" style="cursor:default"><span></span><span></span><span>${esc(l.text)}</span></div>`).join('')}</div></div>`;
+    indexHighlight();
     highlight();
   } else if (detailTab === 'summary') {
     // 总结本身就是可编辑的文字：直接改、选中即可全部替换，停手 1 秒自动保存（和 App 一样）
@@ -426,13 +522,29 @@ function archiveView(d: Detail) {
   </div>`;
 }
 
+let hlLines: Array<{ at: number; row: HTMLElement }> = [];
+let hlActive: HTMLElement | null = null;
+function indexHighlight() {
+  hlActive = null;
+  hlLines = [...document.querySelectorAll<HTMLElement>('.lines [data-at]')].map((el) => ({ at: Number(el.dataset.at), row: el.closest('.line') as HTMLElement }));
+}
 function highlight() {
   const audio = $<HTMLAudioElement>('#audio');
-  const lines = [...document.querySelectorAll<HTMLElement>('.lines [data-at]')];
-  if (!audio || !lines.length) return;
-  let current: HTMLElement | undefined;
-  for (const line of lines) if (Number(line.dataset.at) <= audio.currentTime) current = line;
-  lines.forEach((line) => line.closest('.line')!.classList.toggle('on', line === current && audio.currentTime > 0));
+  if (!audio || !hlLines.length) return;
+  let next: HTMLElement | null = null;
+  const t = audio.currentTime;
+  if (t > 0) {
+    let lo = 0, hi = hlLines.length - 1, hit = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (hlLines[mid].at <= t) { hit = mid; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (hit >= 0) next = hlLines[hit].row;
+  }
+  if (next === hlActive) return;
+  hlActive?.classList.remove('on');
+  next?.classList.add('on');
+  hlActive = next;
 }
 
 function web(url: string, label: string) {
@@ -1141,11 +1253,15 @@ async function sha256(text: string) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+let saves = 0; // 开始存、存完各加一：和这中间重叠的读取可能是存之前的，不能盖回去
 async function saveTranscript() {
+  saves++;
   const d = detail!;
   const transcript = joinLines(ed!.lines);
   await api(`/admin/lessons/${d._id}/transcript`, { method: 'PUT', body: JSON.stringify({ transcript, base: await sha256(d.transcript ?? '') }) });
+  saves++;
   Object.assign(d, { transcript, transcriptEdited: true });
+  keepDetail(d);
   ed = null;
   toast('转写已保存');
   renderTab();
@@ -1164,11 +1280,14 @@ async function saveSummary() {
   const text = sed.text.replace(/\r/g, '').trim();
   if (!text) return state('总结不能为空，内容没有保存');
   sed.dirty = false;
+  saves++;
   state('保存中…');
   sumSaving = (async () => {
     try {
       await api(`/admin/lessons/${d._id}/summary`, { method: 'PUT', body: JSON.stringify({ text, base: await sha256(d.editedSummary || d.summary || '') }) });
+      saves++;
       d.editedSummary = text;
+      keepDetail(d);
       state(d.kind === 'meeting' ? '已保存' : '已保存 · 老师在 App 里看到的也是这一版');
     } catch (e) {
       if (sed) sed.dirty = true;
@@ -1229,12 +1348,12 @@ document.addEventListener('click', (event) => {
     if (id === 'tencentLink' && !/^\d+$/.test(tencent)) return void toast('请填腾讯云录音识别的任务号（数字）');
     if (id === 'tencentResubmit' && !confirm('确认腾讯云里没有这节课的任务？已收单再提交会重复扣费。')) return;
     return void post(`/admin/lessons/${detail!._id}/retry`, { tencent })
-      .then(() => { toast(id === 'tencentResubmit' ? '已重新提交腾讯识别' : '已接回原任务，几分钟内出结果'); return showLesson(detail!._id); })
+      .then(() => { toast(id === 'tencentResubmit' ? '已重新提交腾讯识别' : '已接回原任务，几分钟内出结果'); return reopen(detail!._id); })
       .catch((e: Error) => toast(e.message));
   }
   if (id === 'retry') {
     return void post(`/admin/lessons/${detail!._id}/retry`, {})
-      .then(() => { toast('已重新开始处理，几分钟内出结果'); return showLesson(detail!._id); })
+      .then(() => { toast('已重新开始处理，几分钟内出结果'); return reopen(detail!._id); })
       .catch((e: Error) => toast(e.message));
   }
   // 总结风格
@@ -1346,27 +1465,48 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 启动 ----------
 
-if (!token) showLogin();
+interface Boot { me: { name: string; role: 'admin' | 'teacher'; openId: string; expiresAt: number }; people: LessonPerson[] | null; lessons: Row[] | null }
+
+/** 打开时一次拿齐：是谁、老师和学生名单、课程列表第一页（直接打开某节课时不要列表） */
+function useBoot({ me, people: named, lessons }: Boot, old: boolean) {
+  if (old && !(me.expiresAt > Date.now())) throw new Error('这次登录已经过期，上次的内容不能再看');
+  teacherListFailed = !named;
+  if (named) needPeople = false;
+  const people = named ?? allPeople; // 名单没取到：先用本机那份
+  const rows = lessons && { rows: lessons, more: !old && lessons.length === 50 };
+  const teachers = [...new Map(people.filter((p) => p.teacherOpenId).map((p) => [p.teacherOpenId, p.teacherName])).entries()]
+    .map(([openId, name]) => ({ openId, name })).sort((a, b) => zhSort(a.name, b.name));
+  const who = JSON.stringify(me);
+  const names = JSON.stringify(people) !== JSON.stringify(allPeople);
+  allPeople = people;
+  teacherList = me.role === 'admin' ? teachers : [];
+  if (who !== shown) { // 第一次画，或者换了权限：外壳重画
+    shown = who;
+    ({ name: myName, openId: myOpenId } = me);
+    realAdmin = me.role === 'admin';
+    if (!realAdmin) keepView(null);
+    isAdmin = realAdmin && !viewAs;
+    if (dirty()) return; // 正在改字：外壳下次打开再换
+    shell(myName);
+    if (location.hash && !/^#\/(lessons|styles|prompts|admins)/.test(location.hash)) history.replaceState(null, '', location.pathname); // 没有 # = 课程列表
+    return route(list.seq === 0 && rows || undefined); // 已经搜过、筛过就按条件重取
+  }
+  if (names && $('#viewAs')) $('#viewAs').innerHTML = viewOptions();
+  if (!$('#rows')) return;
+  if (names) renderHead();
+  if (rows && list.seq === 0) paintRows(rows.rows, rows.more); // 还没搜索、筛选、翻页过
+}
+
+let shown = '';
+if (!/\/(index\.html)?$/.test(location.pathname)) { /* 少了末尾斜杠的正在跳转（admin/index.html），别白问一次 */ }
+else if (!token) showLogin();
 else {
-  api<{ name: string; role: 'admin' | 'teacher'; openId: string }>('/admin/me', {}, true)
-    .then(async ({ name, role, openId }) => {
-      realAdmin = role === 'admin';
-      myName = name;
-      myOpenId = openId;
-      if (!realAdmin) viewAs = null;
-      isAdmin = realAdmin && !viewAs;
-      if (realAdmin) {
-        // 切视角用的老师名单：上过课的老师（只取一次）
-        const { people } = await api<{ people: { teacherName: string; teacherOpenId: string }[] }>('/admin/people', {}, true)
-          .catch(() => ((teacherListFailed = true), { people: [] as { teacherName: string; teacherOpenId: string }[] }));
-        teacherList = [...new Map(people.filter((p) => p.teacherOpenId).map((p) => [p.teacherOpenId, p.teacherName])).entries()]
-          .map(([openId, n]) => ({ openId, name: n })).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-      }
-      shell(name);
-      if (location.hash && !/^#\/(lessons|styles|prompts|admins)/.test(location.hash)) history.replaceState(null, '', location.pathname); // 没有 # = 课程列表
-      route();
-    })
-    .catch((error: Error) => {
-      if (token) app.innerHTML = `<div class="login"><div class="card err">${esc(error.message)}</div></div>`;
-    });
+  snapshot.use(token, dirty);
+  keepPages();
+  const onList = !/^#\/(lessons\/.|styles|prompts|admins)/.test(location.hash);
+  show<Boot>(`/admin/boot${onList ? '?lessons=1' : ''}`, useBoot, (b) => b, () => {
+    if (list.seq === 0 && $('#more')) { list.more = list.rows.length === 50; $('#more').hidden = !list.more; }
+  }).catch((error: Error) => {
+    if (token) app.innerHTML = `<div class="login"><div class="card err">${esc(error.message)}</div></div>`;
+  });
 }

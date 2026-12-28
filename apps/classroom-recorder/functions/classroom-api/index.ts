@@ -21,9 +21,6 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 
-import { asr } from "tencentcloud-sdk-nodejs-asr";
-import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common";
-
 import { FeishuClient } from "../../../course-feedback-tracker/src/server/feishu/client";
 import { parseTeacher, TEACHER_FIELDS } from "../../../teacher-birthday/src/domain/records";
 import * as L from "../../src/server/logic";
@@ -201,13 +198,19 @@ let feishuClient: FeishuClient | undefined;
 export const feishu = () => (feishuClient ??= new FeishuClient({ appId: requireEnv("FEISHU_APP_ID"), appSecret: requireEnv("FEISHU_APP_SECRET") }));
 export const schedule = () => ({ appToken: requireEnv("SCHEDULE_APP_TOKEN"), tableId: requireEnv("SCHEDULE_TABLE_ID") });
 
-let asrClient: InstanceType<typeof asr.v20190614.Client> | undefined;
-const asrApi = () =>
-  (asrClient ??= new asr.v20190614.Client({
+type AsrClient = InstanceType<(typeof import("tencentcloud-sdk-nodejs-asr"))["asr"]["v20190614"]["Client"]>;
+let asrClient: AsrClient | undefined;
+/** 延迟加载腾讯云 SDK：普通读接口冷启动时不加载 600+ KB 的依赖 */
+const asrApi = async (): Promise<AsrClient> => {
+  if (asrClient) return asrClient;
+  const { asr } = await import("tencentcloud-sdk-nodejs-asr");
+  return (asrClient = new asr.v20190614.Client({
     credential: { secretId: requireEnv("TENCENT_SECRET_ID"), secretKey: requireEnv("TENCENT_SECRET_KEY") },
     region: "ap-shanghai",
     profile: { httpProfile: { endpoint: "asr.tencentcloudapi.com" } },
   }));
+};
+const loadCommonClient = async () => (await import("tencentcloud-sdk-nodejs-common/tencentcloud/common")).CommonClient;
 
 export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const RECORDING_ID = /^(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})$/;
@@ -227,6 +230,16 @@ export const json = (statusCode: number, body: unknown) => ({
   body: JSON.stringify(body),
   isBase64Encoded: false,
 });
+/** 带内容摘要的 JSON 响应：客户端带 x-etag 且未变化时只回几十字节，省去重复下载和解析 */
+export function jsonEtag(event: HttpEvent, body: unknown, opts?: { key?: unknown; extra?: Record<string, unknown> }) {
+  const bodyStr = opts?.key !== undefined ? undefined : JSON.stringify(body);
+  const etag = sha256(opts?.key !== undefined ? JSON.stringify(opts.key) : bodyStr!).slice(0, 24);
+  const baseHeaders = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*", "access-control-expose-headers": "etag, x-unchanged", etag };
+  if (header(event, "x-etag") === etag) {
+    return { statusCode: 200, headers: { ...baseHeaders, "x-unchanged": "1" }, body: JSON.stringify({ unchanged: true, ...opts?.extra }), isBase64Encoded: false };
+  }
+  return { statusCode: 200, headers: baseHeaders, body: bodyStr ?? JSON.stringify(body), isBase64Encoded: false };
+}
 export const fail = (statusCode: number, error: string, message: string) => json(statusCode, { error, message });
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 const page = (statusCode: number, title: string, message: string) => ({
@@ -379,15 +392,17 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
   const base = requireEnv("REPORT_BASE_URL");
   if (scheduleOnly) return json(200, { lessons: lessons.map((lesson) => L.toLesson(lesson, undefined, base)) });
   const ids = lessons.map((lesson) => lesson.id);
-  // 这些课课表上都有这位老师：合上的课另一位老师先录了，也给他看同一份（见 L.toLesson）
-  const docs = ids.length
-    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
-    : [];
+  // 这些课课表上都有这位老师：合上的课另一位老师先录了，也给他看同一份（见 L.toLesson）；三张查询并行，省两次串行等待
+  const [docs, adhoc, merged] = await Promise.all([
+    ids.length
+      ? pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
+      : Promise.resolve([] as LessonDoc[]),
+    pg<LessonDoc>("GET", LESSONS,
+      `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec`),
+    pg<LessonDoc>("GET", LESSONS,
+      `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`),
+  ]);
   const byId = new Map(docs.map((doc) => [doc._id, doc]));
-  const adhoc = await pg<LessonDoc>("GET", LESSONS,
-    `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec`);
-  const merged = await pg<LessonDoc>("GET", LESSONS,
-    `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`);
   return json(200, { lessons: [
     ...lessons.map((lesson) => L.toLesson(lesson, byId.get(lesson.id), base, session.openId)),
     ...adhoc.map((doc) => L.adhocLesson(doc, base)),
@@ -752,14 +767,20 @@ async function ownedPatch(id: string, session: Session, patch: Record<string, un
   return json(200, { ok: true });
 }
 
-async function getReport(token: string) {
+/** reportData 只需要 archive.stats 和 archive.parts，不拉整份几万字的课堂档案 */
+type ClockArchiveRow = LessonDoc & { archiveStats?: NonNullable<LessonDoc["archive"]>["stats"] | null; archiveParts?: NonNullable<LessonDoc["archive"]>["parts"] | null };
+const withClockArchive = (doc: ClockArchiveRow): LessonDoc =>
+  doc.archive !== undefined ? doc : { ...doc, archive: doc.archiveStats || doc.archiveParts ? ({ stats: doc.archiveStats, parts: doc.archiveParts } as LessonDoc["archive"]) : null };
+
+async function getReport(token: string, event: HttpEvent) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(token)) return fail(404, "NOT_FOUND", "未找到这份课堂报告");
   // 有报告就给：合并反馈「重新选课程」重出期间（或重出失败），家长手里的链接仍是上一版
-  const [doc] = await pg<LessonDoc>("GET", LESSONS, `reportToken=${eq(token)}&report=not.is.null&limit=1&select=student,course,kind,teacherName,startAt,endAt,finish,report,archive,gapMinutes,audioSec,stage,attempts`);
-  if (!doc) return fail(404, "NOT_FOUND", "未找到这份课堂报告");
+  const [raw] = await pg<ClockArchiveRow>("GET", LESSONS, `reportToken=${eq(token)}&report=not.is.null&limit=1&select=student,course,kind,teacherName,startAt,endAt,finish,report,archiveStats:archive->stats,archiveParts:archive->parts,gapMinutes,audioSec,stage,attempts`);
+  if (!raw) return fail(404, "NOT_FOUND", "未找到这份课堂报告");
+  const doc = withClockArchive(raw);
   // 总结先出（0.1.16）：私信里的链接可能比报告早十几秒，只有草稿时告诉页面「生成中」或「没能生成」，草稿本身不出去
   const state = L.reportState(doc);
-  return state === "ready" ? json(200, L.reportData(doc)) : json(200, { [state]: true }); // reportData 只带出算好的数字，档案本身（含闲聊）不出后台
+  return state === "ready" ? jsonEtag(event, L.reportData(doc)) : json(200, { [state]: true }); // reportData 只带出算好的数字，档案本身（含闲聊）不出后台
 }
 
 // ---------- 处理流水线 ----------
@@ -1010,7 +1031,7 @@ const ASR_CALLBACK_URL = "https://jsjy.asia/api/asr-callback";
 async function submitAsr(doc: LessonDoc, fileID: string) {
   // 签名链接拿不到时腾讯还没收到请求：带错误码抛出，兜底路径按「明确拒单」可自动重提，不进人工核对
   const url = await signedUrl(fileID, 6 * 3600).catch((error) => { throw Object.assign(new Error(`录音签名链接失败：${(error as Error).message}`), { code: "SignedUrlFailed" }); });
-  const task = await asrApi().CreateRecTask({
+  const task = await (await asrApi()).CreateRecTask({
     EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: url,
     SpeakerDiarization: 1, SpeakerNumber: 0, ResTextFormat: 2, ConvertNumMode: 1,
     CallbackUrl: `${ASR_CALLBACK_URL}?lesson=${encodeURIComponent(doc._id)}`,
@@ -1196,6 +1217,7 @@ const invokeCreds = () => !!(process.env.TENCENTCLOUD_SECRETID && process.env.TE
 async function invokeSelf(context: Record<string, unknown>): Promise<"ok" | "failed" | "unknown"> {
   if (!invokeCreds()) return "failed";
   try {
+    const CommonClient = await loadCommonClient();
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", { region: "ap-shanghai",
       credential: { secretId: process.env.TENCENTCLOUD_SECRETID!, secretKey: process.env.TENCENTCLOUD_SECRETKEY!, token: process.env.TENCENTCLOUD_SESSIONTOKEN! }, profile: { httpProfile: { reqTimeout: 2 } } });
     await client.request("Invoke", { FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event", ClientContext: JSON.stringify(context) });
@@ -1498,7 +1520,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     }
     if (doc.diar?.fallback && !doc.asrTaskId) return await fallbackToTencent(doc, doc.mergedFileId!, doc.diar.fallback.reason); // 上次腾讯提交抛错：重提，不回 queued
     if (!doc.asrTaskId) return { stage: "queued" };
-    const status = await asrApi().DescribeTaskStatus({ TaskId: doc.asrTaskId });
+    const status = await (await asrApi()).DescribeTaskStatus({ TaskId: doc.asrTaskId });
     const data = status.Data;
     if (data?.Status === 3) {
       if (doc.diar?.fallback) {
@@ -1792,6 +1814,7 @@ function reviewSignature(id: string, issuedAt: number) {
 async function sendReview(id: string) {
   try {
     const issuedAt = Date.now();
+    const CommonClient = await loadCommonClient();
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", {
       region: "ap-shanghai", credential: { secretId: requireEnv("TENCENTCLOUD_SECRETID"), secretKey: requireEnv("TENCENTCLOUD_SECRETKEY"), token: requireEnv("TENCENTCLOUD_SESSIONTOKEN") }, profile: { httpProfile: { reqTimeout: 2 } },
     });
@@ -1821,6 +1844,7 @@ async function piggyback(exclude: string) {
   try {
     const [rows, notices, dms] = await Promise.all([pendingLessons(now, PIGGYBACK_BATCH, exclude), pendingNotices(now), pendingFallbackDms(now)]);
     if (!rows.length && !notices.length && !dms.length) return;
+    const CommonClient = await loadCommonClient();
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", {
       region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } },
     });
@@ -1855,7 +1879,9 @@ async function runPipeline(lessonId?: string) {
 // 两种人：老师（「老师信息」表里有的）只看、只改自己的课和会议；超级管理员看全部、管提示词和管理员名单。
 // 超级管理员 = 环境变量 ADMIN_OPEN_IDS（创建者，后台里移不掉）+ classroom_admins 表（后台里增删）。角色每次请求现查，撤销立即生效。
 
-type AdminSession = { _id: string; openId: string; name: string; expiresAt: number; role: "admin" | "teacher"; scheduleName?: string | null };
+type AdminSession = { _id: string; openId: string; name: string; expiresAt: number; role: "admin" | "teacher"; scheduleName?: string | null;
+  /** 登录的本人；切到老师视角时上面几项是那位老师的 */
+  self: { name: string; role: "admin" | "teacher"; openId: string; expiresAt: number } };
 const ADMIN_TTL_MS = 30 * L.DAY;
 const adminUrl = () => requireEnv("REPORT_BASE_URL").replace(/report\.html$/, "admin/");
 const adminOpenIds = () => (process.env.ADMIN_OPEN_IDS ?? "").split(",").map((id) => id.trim()).filter(Boolean);
@@ -1985,13 +2011,28 @@ async function authenticateAdmin(event: HttpEvent): Promise<AdminSession | undef
   // 超级管理员「切换到某位老师的视角」：之后的请求完全按这位老师的权限走
   const viewAs = header(event, "x-view-as");
   // 课表名是管理员自己的，不带到别人的视角里
-  if (role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(viewAs)) return { ...session, openId: viewAs, role: "teacher", scheduleName: null };
-  return { ...session, role };
+  const self = { name: session.name, role, openId: session.openId, expiresAt: session.expiresAt } as const;
+  if (role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(viewAs)) return { ...session, openId: viewAs, role: "teacher", scheduleName: null, self };
+  return { ...session, role, self };
 }
 
 const STAGE_FILTER: Record<string, string> = { done: "eq.done", recording: "eq.recording", failed: "eq.failed", empty: "eq.empty", processing: "in.(queued,transcribing,summarizing)" };
 
-async function adminLessons(query: Record<string, string>, admin: AdminSession) {
+/**
+ * 打开后台一次拿齐：登录的人（切视角时仍是本人）、老师 × 学生名单、课程列表第一页（打开的不是列表页就不带）。
+ * 名单按本人权限给：超级管理员切视角后，网页自己筛出那位老师的。
+ */
+async function adminBoot(query: Record<string, string>, admin: AdminSession, event: HttpEvent) {
+  const [people, lessons] = await Promise.all([
+    // 名单只有切视角（管理员）和列表页要用。取不到也能看课，网页上提示重新加载
+    admin.self.role === "admin" || query.lessons === "1" ? lessonPeople(admin.self).catch((error) => { console.error("老师和学生名单没取到", error); return null; }) : null,
+    query.lessons === "1" ? lessonRows({}, admin) : null,
+  ]);
+  return jsonEtag(event, { me: admin.self, people, lessons });
+}
+
+const adminLessons = async (query: Record<string, string>, admin: AdminSession, event: HttpEvent) => jsonEtag(event, { lessons: await lessonRows(query, admin) });
+async function lessonRows(query: Record<string, string>, admin: AdminSession) {
   const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
   if (admin.role !== "admin") filters.push(`teacherOpenId=${eq(admin.openId)}`);
   if (STAGE_FILTER[query.stage]) filters.push(`stage=${STAGE_FILTER[query.stage]}`);
@@ -2006,25 +2047,28 @@ async function adminLessons(query: Record<string, string>, admin: AdminSession) 
   // 只留文字和数字：PostgREST 的 or=(…) 里逗号、括号、星号都有含义
   const q = (query.q ?? "").replace(/[^\p{L}\p{N}-]/gu, "").slice(0, 20);
   if (q) filters.push(`or=(${["student", "course", "teacherName"].map((column) => `${column}.ilike.*${encodeURIComponent(q)}*`).join(",")})`);
-  return json(200, { lessons: await pg("GET", LESSONS, filters.join("&")) });
+  return pg("GET", LESSONS, filters.join("&"));
 }
 
 /** 表头筛选的候选：上过课的「老师 × 学生」去重（视图 classroom_lesson_people） */
-async function adminPeople(admin: AdminSession) {
+function lessonPeople(admin: Pick<AdminSession, "role" | "openId">) {
   const mine = admin.role === "admin" ? "" : `&teacherOpenId=${eq(admin.openId)}`;
-  return json(200, { people: await pg("GET", "classroom_lesson_people", `select=teacherName,student,teacherOpenId${mine}&limit=5000`) });
+  return pg("GET", "classroom_lesson_people", `select=teacherName,student,teacherOpenId${mine}&limit=5000`);
 }
 
-async function adminLesson(id: string, admin: AdminSession) {
+async function adminLesson(id: string, admin: AdminSession, event: HttpEvent) {
   const [doc] = await pg<LessonDoc>("GET", LESSONS,
     `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
   if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
   // 合并反馈：列出由哪几节合并，后台点过去看单节
-  const sourceLessons = doc.sources?.length
-    ? (await pg<{ _id: string; startAt: number; endAt: number }>("GET", LESSONS, `_id=${inList(doc.sources)}&select=_id,startAt,endAt`)).sort((a, b) => a.startAt - b.startAt)
-    : undefined;
+  const [sourceLessons, audioUrl] = await Promise.all([
+    doc.sources?.length
+      ? pg<{ _id: string; startAt: number; endAt: number }>("GET", LESSONS, `_id=${inList(doc.sources)}&select=_id,startAt,endAt`).then((rows) => rows.sort((a, b) => a.startAt - b.startAt))
+      : undefined,
+    doc.mergedFileId ? signedUrl(doc.mergedFileId, 6 * 3600) : null, // 存储同 Supabase：链接后加 &download=文件名 即按附件下载
+  ]);
   const { finish, mergedFileId, rawTranscript, teacherOpenId, ...rest } = doc;
-  return json(200, {
+  const out = {
     ...rest,
     missingFinish: doc.kind === "lesson" && !finish,
     transcriptEdited: rawTranscript != null,
@@ -2033,9 +2077,10 @@ async function adminLesson(id: string, admin: AdminSession) {
     // 课堂时间档案页按真实时钟画：录音开始时刻 = App 上报的 startedAt
     recStart: Date.parse(finish?.startedAt ?? "") || doc.startAt,
     fileName: [doc.student, doc.course, L.shDate(doc.startAt)].filter(Boolean).join("_").replace(/[\\/:*?"<>|\s]/g, ""),
-    audioUrl: mergedFileId ? await signedUrl(mergedFileId, 6 * 3600) : null, // 存储同 Supabase：链接后加 &download=文件名 即按附件下载
+    audioUrl,
     reportUrl: doc.reportToken ? `${requireEnv("REPORT_BASE_URL")}?t=${doc.reportToken}` : null,
-  });
+  };
+  return jsonEtag(event, out, { key: { ...out, audioUrl: audioUrl ? "" : audioUrl }, extra: { audioUrl } });
 }
 
 /**
@@ -2103,7 +2148,8 @@ async function saveReport(event: HttpEvent, token: string, admin: AdminSession) 
   // 会议纪要的文字版（App 里复制、飞书私信）由报告生成，跟着更新；老师在 App 里手改过的不动
   if (doc.kind === "meeting" && !doc.editedSummary) patch.summary = L.meetingText(report as L.MeetingReport, L.shMonthDay(doc.startAt));
   await updateLesson(doc._id, patch);
-  const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(doc._id)}&select=student,course,kind,teacherName,startAt,endAt,finish,report,archive,gapMinutes,audioSec`);
+  const [raw] = await pg<ClockArchiveRow>("GET", LESSONS, `_id=${eq(doc._id)}&select=student,course,kind,teacherName,startAt,endAt,finish,report,archiveStats:archive->stats,archiveParts:archive->parts,gapMinutes,audioSec`);
+  const fresh = withClockArchive(raw);
   return json(200, { ...L.reportData(fresh), rev: reportRev(fresh.report) });
 }
 
@@ -2275,7 +2321,7 @@ async function finishUpload(event: HttpEvent, uid: string) {
   const name = `preview/${uid}/audio`;
   await concatObjects(name, keys, "application/octet-stream");
   await removeObjects(keys);
-  const task = await asrApi().CreateRecTask({
+  const task = await (await asrApi()).CreateRecTask({
     EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: await signedUrl(name, 6 * 3600),
     SpeakerDiarization: 1, SpeakerNumber: 0, ResTextFormat: 2, ConvertNumMode: 1,
   });
@@ -2284,7 +2330,7 @@ async function finishUpload(event: HttpEvent, uid: string) {
 }
 
 async function asrStatus(taskId: number) {
-  const data = (await asrApi().DescribeTaskStatus({ TaskId: taskId })).Data;
+  const data = (await (await asrApi()).DescribeTaskStatus({ TaskId: taskId })).Data;
   if (data?.Status === 3) return json(200, { status: "failed", message: `识别失败：${data.ErrorMsg ?? ""}` });
   if (data?.Status !== 2) return json(200, { status: "pending" });
   return json(200, { status: "done", transcript: await withRoles(L.formatTranscript(data.ResultDetail, data.Result ?? "")) });
@@ -2292,12 +2338,13 @@ async function asrStatus(taskId: number) {
 
 async function adminRoute(method: string, path: string, event: HttpEvent, query: Record<string, string>, admin: AdminSession) {
   if (method === "GET" && path === "/admin/me") return json(200, { name: admin.name, role: admin.role, openId: admin.openId });
-  if (method === "GET" && path === "/admin/lessons") return adminLessons(query, admin);
-  if (method === "GET" && path === "/admin/people") return adminPeople(admin);
+  if (method === "GET" && path === "/admin/boot") return adminBoot(query, admin, event);
+  if (method === "GET" && path === "/admin/lessons") return adminLessons(query, admin, event);
+  if (method === "GET" && path === "/admin/people") return json(200, { people: await lessonPeople(admin) });
   if (method === "GET" && path === "/admin/report") return getReportForEdit(query.t ?? "", admin);
   if (method === "PUT" && path === "/admin/report") return saveReport(event, query.t ?? "", admin);
   let m = path.match(/^\/admin\/lessons\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16})(\/retry|\/transcript|\/summary)?$/);
-  if (m && method === "GET" && !m[2]) return adminLesson(m[1], admin);
+  if (m && method === "GET" && !m[2]) return adminLesson(m[1], admin, event);
   if (m && method === "PUT" && m[2] === "/transcript") return saveTranscript(event, m[1], admin);
   if (m && method === "PUT" && m[2] === "/summary") return saveSummary(event, m[1], admin);
   if (m && method === "POST" && m[2] === "/retry") {
@@ -2315,7 +2362,7 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
       if (!row?.diar) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
       if (tencent !== "resubmit") {
         // 接回前先向腾讯核对：查不到、已失败、或音频时长和这节课对不上（高峰时同时有几节课，按时间挑容易挑错行）→ 不写，课仍待核对
-        const task = await asrApi().DescribeTaskStatus({ TaskId: taskId }).then((r) => r.Data, () => null);
+        const task = await (await asrApi()).DescribeTaskStatus({ TaskId: taskId }).then((r) => r.Data, () => null);
         if (!task || task.Status === 3) return fail(400, "BAD_TASK", "腾讯云查不到这个任务，或任务已失败，请核对任务号");
         if (task.AudioDuration != null && Math.abs(task.AudioDuration - (row.audioSec ?? 0)) > 5) return fail(400, "BAD_TASK", `这个任务的录音时长（${Math.round(task.AudioDuration)} 秒）和这节课（${row.audioSec ?? 0} 秒）对不上，请核对任务号`);
       }
@@ -2402,7 +2449,7 @@ export async function main(event: HttpEvent) {
     if (method === "GET" && path === "/auth/start") return await authStart();
     if (method === "GET" && path === "/auth/callback") return await authCallback(query, event);
     if (method === "GET" && path === "/auth/poll") return await authPoll(query.state ?? "", wantsSignedSession(event));
-    if (method === "GET" && path === "/report") return await getReport(query.t ?? "");
+    if (method === "GET" && path === "/report") return await getReport(query.t ?? "", event);
     if (method === "POST" && path === "/asr/callback") return await asrCallback(query);
     if (method === "GET" && path === "/admin/login") return redirect((await authorizeUrl(query.to === "workbench" ? "workbench" : "admin")).url);
     if (path.startsWith("/fupan/")) return await reviewRoute(method, path.slice("/fupan".length), event, query);
