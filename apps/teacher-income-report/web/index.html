@@ -7,10 +7,25 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="./assets/styles.css" />
 </head>
 <body>
-  <main class="shell">
+  <!-- 飞书登录与权限门禁（云端模式未通过管理员校验前显示） -->
+  <section id="authGate" class="auth-gate" hidden>
+    <div class="auth-card">
+      <p class="eyebrow">菁仕教育 · 内部系统</p>
+      <h1>菁仕老师收入详情</h1>
+      <p id="authMessage" class="auth-desc">正在检查飞书登录状态…</p>
+      <div id="authError" class="auth-error" hidden></div>
+      <div class="auth-actions">
+        <button id="feishuLoginButton" class="button primary" type="button" hidden>使用飞书账号登录</button>
+        <button id="authSignOutButton" class="button outline" type="button" hidden>退出当前账号</button>
+        <button id="localModeButton" class="button ghost" type="button" hidden>本地离线调试模式</button>
+      </div>
+    </div>
+  </section>
+
+  <main id="workspaceShell" class="shell" hidden>
     <header class="topbar">
       <div>
         <p class="eyebrow">Teacher Income Workspace</p>
@@ -18,56 +33,105 @@
       </div>
       <div class="top-actions">
         <span id="statusBadge" class="badge">等待课时费 CSV</span>
-        <span class="badge muted">数据仅在浏览器本地处理</span>
+        <span id="syncBadge" class="badge info">云端同步</span>
+        <span id="userBadge" class="badge muted" hidden></span>
+        <button id="signOutButton" class="button ghost compact" type="button" hidden>退出登录</button>
       </div>
     </header>
 
-    <!-- ① 输入区 · 月度 CSV -->
+    <!-- ① 输入区 · 月度 CSV（2x2 宽卡，清晰展示长文件名与云端保存状态） -->
     <section class="zone panel">
       <div class="zone-head">
         <div>
           <p class="zone-step">Step 1 · 输入</p>
           <h2>月度输入</h2>
-          <p class="zone-desc">先下载模板确认列名，再上传本月 CSV</p>
+          <p class="zone-desc">上传的文件会自动保存，下次进入无需重新上传；仅在需要更新数据时替换对应文件</p>
         </div>
       </div>
       <div class="upload-row">
-        <div class="upload-slot">
-          <label class="upload-card primary" for="lessonFeeInput">
-            <strong>课时费 CSV</strong>
-            <span id="lessonFeeStatus">原始课表或老师视图导出的课时费 CSV。晚托班按值班时长计薪。</span>
-            <em class="upload-hint">点击选择文件，或拖入</em>
-            <input id="lessonFeeInput" type="file" accept=".csv,text/csv" />
-          </label>
-          <button type="button" class="button ghost" data-template="lessonFee">下载课时费模板</button>
-        </div>
-        <div class="upload-slot">
-          <label class="upload-card" for="taxSocialInput">
-            <strong>五险 + 个税 CSV</strong>
-            <span id="taxSocialStatus">需要包含：姓名、个税、个人五险、公司五险</span>
-            <em class="upload-hint">点击选择文件，或拖入</em>
-            <input id="taxSocialInput" type="file" accept=".csv,text/csv" />
-          </label>
-          <button type="button" class="button ghost" data-template="taxSocial">下载五险个税模板</button>
-        </div>
-        <div class="upload-slot">
-          <label class="upload-card" for="reimbursementInput">
-            <strong>补贴报销 CSV</strong>
-            <span id="reimbursementStatus">未上传时按 0 处理</span>
-            <em class="upload-hint">点击选择文件，或拖入</em>
-            <input id="reimbursementInput" type="file" accept=".csv,text/csv" />
-          </label>
-          <button type="button" class="button ghost" data-template="reimbursements">下载报销模板</button>
-        </div>
-        <div class="upload-slot">
-          <label class="upload-card" for="teacherScoresInput">
-            <strong>当月老师评分 CSV</strong>
-            <span id="teacherScoresStatus">请先上传课时费并选择工资月份</span>
-            <em class="upload-hint">每个月单独上传并参与当月排名</em>
-            <input id="teacherScoresInput" type="file" accept=".csv,text/csv" />
-          </label>
-          <button type="button" class="button ghost" data-template="teacherScores">下载当月评分模板</button>
-        </div>
+        <article class="upload-slot-card primary" data-upload-slot="lessonFee">
+          <div class="upload-card-head">
+            <div>
+              <strong>课时费 CSV</strong>
+              <span class="upload-scope-tag">通用课表 · 自动识别所有月份</span>
+            </div>
+            <span id="lessonFeeStateBadge" class="badge muted">未上传</span>
+          </div>
+          <div id="lessonFeeStatus" class="upload-file-body">
+            <p class="upload-empty-hint">原始课表或老师视图导出的课时费 CSV。晚托班按值班时长计薪。点击下方按钮选择文件，或直接拖入卡片。</p>
+          </div>
+          <div class="upload-card-actions">
+            <label class="button outline compact upload-trigger" for="lessonFeeInput">
+              <span data-upload-label="lessonFee">选择 CSV 文件</span>
+              <input id="lessonFeeInput" type="file" accept=".csv,text/csv" />
+            </label>
+            <button type="button" class="button ghost compact" data-remove-file="lessonFee" hidden>移除</button>
+            <button type="button" class="button ghost compact" data-template="lessonFee">下载课时费模板</button>
+          </div>
+        </article>
+
+        <article class="upload-slot-card" data-upload-slot="taxSocial">
+          <div class="upload-card-head">
+            <div>
+              <strong>五险 + 个税 CSV</strong>
+              <span id="taxSocialScopeTag" class="upload-scope-tag">按工资月份独立保存</span>
+            </div>
+            <span id="taxSocialStateBadge" class="badge muted">未上传</span>
+          </div>
+          <div id="taxSocialStatus" class="upload-file-body">
+            <p class="upload-empty-hint">需要包含：姓名、个税、个人五险、公司五险。点击下方按钮选择文件，或直接拖入卡片。</p>
+          </div>
+          <div class="upload-card-actions">
+            <label class="button outline compact upload-trigger" for="taxSocialInput">
+              <span data-upload-label="taxSocial">选择 CSV 文件</span>
+              <input id="taxSocialInput" type="file" accept=".csv,text/csv" />
+            </label>
+            <button type="button" class="button ghost compact" data-remove-file="taxSocial" hidden>移除</button>
+            <button type="button" class="button ghost compact" data-template="taxSocial">下载五险个税模板</button>
+          </div>
+        </article>
+
+        <article class="upload-slot-card" data-upload-slot="reimbursements">
+          <div class="upload-card-head">
+            <div>
+              <strong>补贴报销 CSV</strong>
+              <span id="reimbursementsScopeTag" class="upload-scope-tag">按工资月份独立保存</span>
+            </div>
+            <span id="reimbursementStateBadge" class="badge muted">未上传</span>
+          </div>
+          <div id="reimbursementStatus" class="upload-file-body">
+            <p class="upload-empty-hint">未上传时按 0 处理。点击下方按钮选择文件，或直接拖入卡片。</p>
+          </div>
+          <div class="upload-card-actions">
+            <label class="button outline compact upload-trigger" for="reimbursementInput">
+              <span data-upload-label="reimbursements">选择 CSV 文件</span>
+              <input id="reimbursementInput" type="file" accept=".csv,text/csv" />
+            </label>
+            <button type="button" class="button ghost compact" data-remove-file="reimbursements" hidden>移除</button>
+            <button type="button" class="button ghost compact" data-template="reimbursements">下载报销模板</button>
+          </div>
+        </article>
+
+        <article class="upload-slot-card" data-upload-slot="teacherScores">
+          <div class="upload-card-head">
+            <div>
+              <strong>当月老师评分 CSV</strong>
+              <span id="teacherScoresScopeTag" class="upload-scope-tag">按工资月份独立保存</span>
+            </div>
+            <span id="teacherScoresStateBadge" class="badge muted">未上传</span>
+          </div>
+          <div id="teacherScoresStatus" class="upload-file-body">
+            <p class="upload-empty-hint">请先上传课时费并选择工资月份。每个月单独上传并参与当月前 50% 排名。</p>
+          </div>
+          <div class="upload-card-actions">
+            <label class="button outline compact upload-trigger" for="teacherScoresInput">
+              <span data-upload-label="teacherScores">选择 CSV 文件</span>
+              <input id="teacherScoresInput" type="file" accept=".csv,text/csv" />
+            </label>
+            <button type="button" class="button ghost compact" data-remove-file="teacherScores" hidden>移除</button>
+            <button type="button" class="button ghost compact" data-template="teacherScores">下载当月评分模板</button>
+          </div>
+        </article>
       </div>
     </section>
 
@@ -83,34 +147,58 @@
           <button type="button" class="button ghost" data-template="baseSalaries">基础薪水模板</button>
           <button type="button" class="button ghost" data-template="studentOwnership">归属服务模板</button>
           <button type="button" class="button ghost" data-template="parameters">薪资参数模板</button>
+          <button id="exportConfigJsonButton" type="button" class="button ghost">导出配置备份</button>
+          <button id="importConfigJsonButton" type="button" class="button ghost">导入旧版配置</button>
+          <input id="importConfigJsonInput" type="file" accept="application/json,.json" hidden />
         </div>
       </div>
       <div id="masterCards" class="master-grid"></div>
     </section>
 
-    <!-- ③ 选项区 · 月份 / 老师 / 导出 -->
-    <section class="zone control-row">
-      <div class="control-fields">
-        <p class="zone-step">Step 3 · 输出</p>
-        <label>
-          <span>工资月份</span>
-          <div class="combobox">
-            <input id="monthSelect" class="combo-input" type="text" role="combobox" aria-expanded="false" autocomplete="off" placeholder="未上传课时费" disabled />
-            <div class="combo-list" hidden></div>
+    <!-- ③ 选项区 · 月份 / 老师 / 排序 / 排除 / 导出飞书表格 -->
+    <section class="zone control-panel">
+      <div class="control-row">
+        <div class="control-fields">
+          <p class="zone-step">Step 3 · 输出</p>
+          <label>
+            <span>工资月份</span>
+            <div class="combobox">
+              <input id="monthSelect" class="combo-input" type="text" role="combobox" aria-expanded="false" autocomplete="off" placeholder="未上传课时费" disabled />
+              <div class="combo-list" hidden></div>
+            </div>
+          </label>
+          <label>
+            <span>老师</span>
+            <div class="teacher-picker-group">
+              <div class="combobox wide">
+                <input id="teacherSelect" class="combo-input" type="text" role="combobox" aria-expanded="false" autocomplete="off" placeholder="未选择老师" disabled />
+                <div class="combo-list" hidden></div>
+              </div>
+              <div class="teacher-nav-group" role="group" aria-label="切换上下位老师">
+                <button id="prevTeacherButton" class="button outline icon-btn" type="button" title="上一位老师" disabled>‹</button>
+                <span id="teacherPositionBadge" class="teacher-pos">0/0</span>
+                <button id="nextTeacherButton" class="button outline icon-btn" type="button" title="下一位老师" disabled>›</button>
+              </div>
+            </div>
+          </label>
+          <div class="sort-segmented" role="group" aria-label="老师列表排序方式">
+            <button type="button" class="seg-btn" data-sort-mode="name">按姓名</button>
+            <button type="button" class="seg-btn" data-sort-mode="amount">按金额</button>
           </div>
-        </label>
-        <label>
-          <span>老师</span>
-          <div class="combobox wide">
-            <input id="teacherSelect" class="combo-input" type="text" role="combobox" aria-expanded="false" autocomplete="off" placeholder="未选择老师" disabled />
-            <div class="combo-list" hidden></div>
+          <div class="hide-controls">
+            <button id="hideCurrentTeacherButton" class="button outline compact" type="button" title="从表格与导出中排除当前老师" disabled>隐藏当前老师</button>
+            <button id="manageHiddenButton" class="button outline compact" type="button">排除配置</button>
           </div>
-        </label>
+        </div>
+        <div class="control-actions">
+          <button id="exportFeishuButton" class="button primary" type="button" disabled>导出到飞书表格</button>
+          <button id="exportAllButton" class="button outline compact" type="button" disabled>下载本月 Excel</button>
+          <button id="exportSelectedButton" class="button ghost compact" type="button" disabled>下载当前老师</button>
+        </div>
       </div>
-      <div class="control-actions">
-        <button id="exportSelectedButton" class="button outline" type="button">下载当前老师</button>
-        <button id="exportAllButton" class="button primary" type="button">下载本月汇总</button>
-      </div>
+
+      <!-- 飞书表格导出状态条 -->
+      <div id="feishuExportBar" class="feishu-export-bar" hidden></div>
     </section>
 
     <!-- ④ 收入详情 -->
@@ -125,7 +213,7 @@
           <strong id="totalCost">¥0.00</strong>
         </article>
         <article>
-          <span>老师数量</span>
+          <span>老师数量 <em id="hiddenCountNote" class="summary-subnote"></em></span>
           <strong id="teacherCount">0</strong>
         </article>
         <article>
@@ -141,6 +229,8 @@
   </main>
 
   <div id="drawerBackdrop" class="drawer-backdrop"></div>
+
+  <!-- 主数据编辑抽屉 -->
   <aside id="masterDrawer" class="drawer" aria-hidden="true">
     <div class="drawer-head">
       <div>
@@ -158,6 +248,28 @@
     <div id="drawerBody" class="drawer-body"></div>
   </aside>
 
+  <!-- 排除（隐藏）老师管理抽屉 -->
+  <aside id="hiddenDrawer" class="drawer narrow" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <h2>排除老师配置（Hide）</h2>
+        <p>被排除的老师不显示在筛选列表、不计入汇总卡片，且导出飞书表格与 Excel 时自动排除</p>
+      </div>
+      <div class="drawer-actions">
+        <button id="closeHiddenDrawerButton" class="button ghost" type="button">关闭</button>
+      </div>
+    </div>
+    <div class="hidden-drawer-toolbar">
+      <input id="hiddenSearchInput" class="search-input" type="search" placeholder="搜索老师姓名…" />
+      <div class="sort-segmented" role="group" aria-label="筛选老师状态">
+        <button type="button" class="seg-btn active" data-hidden-filter="all">全部</button>
+        <button type="button" class="seg-btn" data-hidden-filter="visible">参与导出</button>
+        <button type="button" class="seg-btn" data-hidden-filter="hidden">已排除</button>
+      </div>
+    </div>
+    <div id="hiddenDrawerBody" class="drawer-body"></div>
+  </aside>
+
   <dialog id="unsavedDialog" class="confirm-dialog">
     <form method="dialog">
       <h3>有未保存的修改</h3>
@@ -170,7 +282,7 @@
     </form>
   </dialog>
 
-  <script src="/assets/vendor/write-excel-file.min.js"></script>
-  <script type="module" src="/assets/app.js"></script>
+  <script src="./assets/vendor/write-excel-file.min.js"></script>
+  <script type="module" src="./assets/app.js"></script>
 </body>
 </html>

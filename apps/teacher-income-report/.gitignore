@@ -1,1 +1,7 @@
-.vercel
+dist/
+dist-functions/
+.env
+server.env
+cloudbaserc.local.json
+web/assets/vendor/cloudbase-sdk.mjs
+web/assets/runtime-config.js

@@ -13,7 +13,7 @@
 | 模块 | 目录 | 平台 | 线上 |
 |---|---|---|---|
 | 课时账单 | `apps/billing-report` | Vercel 静态 | jingshi-course-billing.vercel.app |
-| 老师收入 | `apps/teacher-income-report` | Vercel 静态 | jingshi-teacher-income.vercel.app |
+| 老师收入 | `apps/teacher-income-report` | CloudBase | /payroll/ |
 | 老师反馈 | `apps/teacher-feedback` | Vercel Python | jingshi-feedback-service.vercel.app |
 | 家长报告 | `apps/parent-report` | 本地生成 + Vercel PDF | — |
 | 反馈工作台、取消课程 | `apps/course-feedback-tracker` | CloudBase | /feedback/、/cancel/、/cancellations/ |
