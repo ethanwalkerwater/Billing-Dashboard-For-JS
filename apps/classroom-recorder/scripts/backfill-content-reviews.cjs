@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
-const { rest, processReview, TABLE, VERSION } = require("../functions/classroom-api/review/jobs.cjs");
-const { parseTranscript, hash } = require("../functions/classroom-api/review/analyze.cjs");
+const { rest, processReview, matchSourceTranscript, TABLE, VERSION } = require("../functions/classroom-api/review/jobs.cjs");
+const { parseTranscript } = require("../functions/classroom-api/review/analyze.cjs");
 async function main() {
   const mode = process.argv[2];
   assert.ok(["pilot", "all", "audit"].includes(mode));
@@ -43,8 +43,8 @@ async function main() {
       "lesson_id=eq." + eq + `&version=eq.${VERSION}&status=eq.done&select=source_hash,findings,usage`,
     );
     if (!records.length) throw Error("NOT_DONE");
-    const [source] = await rest("classroom_lessons", "_id=eq." + eq + "&select=transcript");
-    const report = records.find((r) => r.source_hash === hash(source.transcript));
+    const [source] = await rest("classroom_lessons", "_id=eq." + eq + "&select=transcript,generation");
+    const report = records.find((r) => matchSourceTranscript(source, r.source_hash));
     assert.ok(report);
     const lines = parseTranscript(source.transcript);
     assert.equal(report.usage.lines, lines.length);

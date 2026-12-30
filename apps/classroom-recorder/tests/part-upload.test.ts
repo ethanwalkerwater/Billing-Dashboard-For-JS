@@ -23,7 +23,7 @@ feishu();
 const me = { _id: "a".repeat(64), openId: "ou_me", name: "牛老师", scheduleName: "牛" };
 const token = issueSession(me as any, "key");
 const dir = `recA/p-${sha256("ou_me|dev1").slice(0, 16)}`;
-const mine = { _id: "recA", teacherOpenId: "ou_me", teacherName: "牛老师", course: "IG 物理", student: "小雨", stage: "recording", attempts: 0, lockedUntil: 0, startAt: 0, endAt: 0, updatedAt: 0, device: "dev1", partsAt: 1 };
+const mine = { studentIds: ["recStudent"], _id: "recA", teacherOpenId: "ou_me", teacherName: "牛老师", course: "IG 物理", student: "小雨", stage: "recording", attempts: 0, lockedUntil: 0, startAt: 0, endAt: 0, updatedAt: 0, device: "dev1", partsAt: 1 };
 
 const finish = { startedAt: "2026-11-22T08:00:00Z", endedAt: "2026-11-22T08:12:00Z",
   parts: [{ n: 0, bytes: 3 }, { n: 1, bytes: 3 }, { n: 2, bytes: 2 }], audio: { sha256: sha256("aaabbbcc"), bytes: 8 } };
@@ -48,7 +48,7 @@ function fakeCloud(row: Record<string, any> | undefined, stored: Record<number, 
       return Response.json({ objects: Object.entries(stored).map(([n, size]) => ({ name: `${prefix}${String(n).padStart(3, "0")}.mp3`, updated_at: new Date(0).toISOString(), metadata: { size } })) });
     }
     if (url.includes("tenant_access_token")) return Response.json({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/records/recA")) return Response.json({ code: 0, data: { record: { record_id: "recA", fields: { 老师: teachers } } } });
+    if (url.includes("/records/recA")) return Response.json({ code: 0, data: { record: { record_id: "recA", fields: { 老师: teachers, 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] } } } } });
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   }) as typeof fetch;
   return calls;

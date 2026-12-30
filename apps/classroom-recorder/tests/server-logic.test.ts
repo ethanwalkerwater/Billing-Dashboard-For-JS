@@ -43,8 +43,8 @@ test("课表记录 → Lesson：学生取自老师课程ID，下课时间优先�
 });
 
 test("数据库文档叠加：recording / processing / done，done 才给总结与报告链接（老师改过的优先）", () => {
-  const schedule = L.parseScheduleRecord(record({ 课程类型: "IG数学", 临时取消: "0h-70%" }))!;
-  const doc = (stage: L.Stage, extra: Partial<LessonDoc> = {}) => ({ stage, copied: false, ...extra }) as LessonDoc;
+  const schedule = L.parseScheduleRecord(record({ 学生: { link_record_ids: ["recStudent"] }, 课程类型: "IG数学", 临时取消: "0h-70%" }))!;
+  const doc = (stage: L.Stage, extra: Partial<LessonDoc> = {}) => ({ stage, student: schedule.student, studentIds: schedule.studentIds, copied: false, ...extra }) as LessonDoc;
   assert.equal(L.toLesson(schedule, doc("recording"), "").status, "recording");
   for (const stage of ["queued", "transcribing", "summarizing", "failed"] as const) assert.equal(L.toLesson(schedule, doc(stage), "").status, "processing");
   const done = L.toLesson(schedule, doc("done", { summary: "AI 版", editedSummary: "老师版", reportToken: "tok", copied: true, report: { topic: "二次函数" } as L.ClassReport }), "https://app/report.html");
@@ -81,15 +81,15 @@ test("课表老师多选：读成去空、去重、保序的数组；查课表�
 });
 
 test("合上的课共用一个「已复制」：谁复制了，课表上的老师都显示已复制，家长只发一次", () => {
-  const schedule = L.parseScheduleRecord(record({ 课程类型: "IG数学", 老师: ["王", "牛"] }))!;
-  const doc = { stage: "done", summary: "总结", teacherOpenId: "ou_wang", copied: true } as LessonDoc;
+  const schedule = L.parseScheduleRecord(record({ 学生: { link_record_ids: ["recStudent"] }, 课程类型: "IG数学", 老师: ["王", "牛"] }))!;
+  const doc = { student: schedule.student, studentIds: schedule.studentIds, stage: "done", summary: "总结", teacherOpenId: "ou_wang", copied: true } as LessonDoc;
   assert.equal(L.toLesson(schedule, doc, "", "ou_wang").copied, true);
   assert.equal(L.toLesson(schedule, doc, "", "ou_niu").copied, true, "另一位老师也看到已复制");
 });
 
 test("合上的课：另一位老师先录了，这位老师看到同一份，旧 App 不会再开第二份录音", () => {
-  const schedule = L.parseScheduleRecord(record({ 课程类型: "IG数学", 老师: ["王", "牛"], 上课地点: "滨江" }))!;
-  const doc = (stage: L.Stage, extra: Partial<LessonDoc> = {}) => ({ stage, copied: false, teacherOpenId: "ou_wang", teacherName: "王芳", ...extra }) as LessonDoc;
+  const schedule = L.parseScheduleRecord(record({ 学生: { link_record_ids: ["recStudent"] }, 课程类型: "IG数学", 老师: ["王", "牛"], 上课地点: "滨江" }))!;
+  const doc = (stage: L.Stage, extra: Partial<LessonDoc> = {}) => ({ stage, student: schedule.student, studentIds: schedule.studentIds, copied: false, teacherOpenId: "ou_wang", teacherName: "王芳", ...extra }) as LessonDoc;
   const rec = L.toLesson(schedule, doc("recording"), "https://app/report.html", "ou_niu");
   assert.deepEqual({ status: rec.status, topic: rec.topic, recorded: rec.recorded }, { status: "processing", topic: "王芳老师正在录 · 滨江", recorded: undefined },
     "还在录时报整理中：已装的 App 不自动开录、手动开录也被拦");
@@ -119,7 +119,7 @@ test("总结私信：没确认送达的只在第一次发送后 50 分钟内重�
   assert.equal(L.reportState({ report: { ...report, draft: true }, stage: "summarizing", attempts: 0 }), "pending");
   assert.equal(L.reportState({ report: { ...report, draft: true }, stage: "failed", attempts: 1 }), "pending", "还会重试");
   assert.equal(L.reportState({ report: { ...report, draft: true }, stage: "failed", attempts: 3 }), "failed");
-  const text = L.noticeText({ kind: "lesson", course: "IG数学", student: "小宇", summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }, "https://r");
+  const text = L.noticeText({ _id: "recExample", startAt: START, kind: "lesson", course: "IG数学", student: "小宇", summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }, "https://r");
   assert.equal(text, "小宇今天的课堂总结好了\n\n老师版\n\n完整报告：https://r?t=tok");
 });
 

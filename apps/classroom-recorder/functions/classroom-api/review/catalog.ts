@@ -1,6 +1,6 @@
 import { pg, eq, requireEnv, feishu, sha256 } from "../index";
 import { parseTeacher, TEACHER_FIELDS } from "../../../../teacher-birthday/src/domain/records";
-import { AUDIO_FILE, EARLY_FILE, AUDIO_KEEP_MS, type LessonDoc } from "../../../src/server/logic";
+import { isValidLessonAudioKey, AUDIO_KEEP_MS, type LessonDoc } from "../../../src/server/logic";
 import { isTeaching, monthOf, monthRange, type LessonRow } from "../../../src/server/workbench";
 import { parseTranscript } from "./analyze.cjs";
 
@@ -404,7 +404,7 @@ export function audioKey(row: Pick<LessonDoc, "_id" | "kind" | "startAt" | "merg
     return fail(404, "没有找到这节试点课程");
   if (row.audioDeletedAt || row.startAt + AUDIO_KEEP_MS <= now) return fail(410, "原音已过期");
   const key = row.mergedFileId;
-  if (key !== row._id + "/" + AUDIO_FILE && key !== row._id + "/" + EARLY_FILE) return fail(404, "这节课暂无可回听的原音");
+  if (!isValidLessonAudioKey(row._id, key)) return fail(404, "这节课暂无可回听的原音");
   return { key, expiresIn: Math.max(1, Math.min(300, Math.floor((row.startAt + AUDIO_KEEP_MS - now) / 1000))) };
 }
 const table = () => ({ appToken: requireEnv("TEACHER_APP_TOKEN"), tableId: requireEnv("TEACHER_TABLE_ID") });

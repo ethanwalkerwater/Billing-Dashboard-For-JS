@@ -9,25 +9,65 @@ import './styles.css';
 import { keepPages } from '../web/offline';
 import * as snapshot from '../web/snapshot';
 import { createRisksController, type RiskDetail, type RiskListRow, type RisksBootPrefetch } from './risks';
+import {
+  buildAudioSignPayload,
+  DEFAULT_CAPS,
+  IOS_HELP_HTML,
+  MANUAL_ICON,
+  displayState,
+  downloadAudioHref,
+  effectiveNeedsUploadCount,
+  formatEta,
+  formatMB,
+  formatPlanHours,
+  friendlyApiError,
+  inspectAudioFile,
+  isIosUa,
+  openConfirmUploadDialog,
+  openDangerConfirmDialog,
+  openReselectResumeDialog,
+  openRollbackDialog,
+  originalLabel,
+  renderBadge,
+  renderEmptyCard,
+  renderListAction,
+  renderPlayerCard,
+  renderPreviewReportCard,
+  renderProgressCard,
+  renderSrcTag,
+  renderSyncFoot,
+  renderTopAlert,
+  renderUnrecordedBox,
+  renderWaitingCard,
+  renderWebviewBanner,
+  shanghaiTimeRange,
+  truncateFileNameKeepExt,
+  UploadTrayController,
+  waitingForUpload,
+  type ActiveManualUpload,
+  type Archive,
+  type AudioSignRes,
+  type Detail,
+  type LessonsPage,
+  type Row,
+  type Stage,
+  type Stats,
+  type VersionPreview,
+} from './manual';
+import {
+  computeHead64Hash,
+  IncrementalSha256,
+  isCheckpointCommitReady,
+  isOtherTabUploading,
+  ManualUploadEngine,
+  matchesCheckpoint,
+  readCheckpoint,
+  removeCheckpoint,
+  type ApiErrorLike,
+  type LocalUploadJob,
+  type UploadCheckpoint,
+} from './upload';
 
-type Stage = 'recording' | 'queued' | 'transcribing' | 'summarizing' | 'done' | 'failed' | 'empty';
-/** 课堂时间档案（logic.ts Archive）；时间是录音里的秒 */
-interface Stats { first: number; last: number; learn: number; brk: number; chat: number; share: number }
-interface Archive {
-  segments: Array<{ start: number; end: number; kind: string; title: string; detail: string }>; moments: unknown[]; stats: Stats;
-  /** 合并反馈的各节：秒数 t 的真实时刻 = clock0 + t × 1000 */
-  parts?: Array<{ lessonId: string; start: number; end: number; clock0: number; plan: number }>;
-}
-interface Row { audioDeletedAt?: number | null; _id: string; student: string; course: string; kind?: 'lesson' | 'adhoc' | 'meeting' | 'merged'; teacherName: string; startAt: number; endAt: number; audioSec?: number | null; stage: Stage; attempts: number; promptVersion: number | null; stats?: Stats | null }
-interface Detail extends Row {
-  missingFinish?: boolean; error?: string; transcript?: string; transcriptEdited?: boolean; summary?: string; editedSummary?: string;
-  mins: number; gapMinutes?: number; fileName: string; audioUrl: string | null; audioDeletedAt?: number | null; reportUrl: string | null;
-  archive?: Archive | null; recStart: number; updatedAt?: number; asrTaskId?: number | null;
-  /** 只用到腾讯兜底的提交状态：started 且没有任务号 = 提交结果不明，等管理员核对 */
-  diar?: { tencentSubmit?: string } | null;
-  /** 合并反馈由哪几节合并 */
-  sourceLessons?: Array<{ _id: string; startAt: number; endAt: number }>;
-}
 interface Prompts { rules: string; parent: string; report: string; meeting: string }
 interface Version extends Prompts { version: number; createdAt: number; createdBy: string }
 interface Result { parentSummary: string; reportData: unknown }
@@ -41,19 +81,19 @@ const KEY_NAMES: Record<keyof Prompts, string> = { parent: '家长总结', repor
 const UPLOAD_CHUNK = 1_000_000;
 
 const ICON = {
-  lessons: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>',
-  risks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="m10 8.5 5 3.5-5 3.5z"/></svg>',
-  prompts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
-  dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>',
-  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
-  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
-  hist: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>',
-  open: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
-  chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m7 10 5 5 5-5"/></svg>',
-  people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
-  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
-  style: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
-  spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
+  lessons: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4"/></svg>',
+  risks: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="m10 8.5 5 3.5-5 3.5z"/></svg>',
+  prompts: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  dl: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/></svg>',
+  copy: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>',
+  search: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+  hist: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>',
+  open: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
+  chev: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m7 10 5 5 5-5"/></svg>',
+  people: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>',
+  edit: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  style: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
+  spark: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
 };
 
 const app = document.getElementById('app')!;
@@ -123,6 +163,7 @@ function showLogin() {
     <a class="btn pri" href="${loginHref}">用飞书登录</a></div></div>`;
 }
 function logout(clearHash = true) {
+  uploads.onLogout();
   risks.reset();
   keepView(null);
   if (store.get(TOKEN_KEY) === token) store.del(TOKEN_KEY); // 别的标签页可能已经换人登录，不动他的
@@ -133,8 +174,13 @@ function logout(clearHash = true) {
 }
 
 async function apiRaw<T = any>(path: string, init: RequestInit = {}): Promise<{ body: T; etag: string; unchanged: boolean }> {
-  const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(init.headers as Record<string, string>) };
-  if (viewAs) headers['x-view-as'] = viewAs.openId;
+  const extraHeaders = (init.headers as Record<string, string>) || {};
+  const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...extraHeaders };
+  if (Object.prototype.hasOwnProperty.call(extraHeaders, 'x-view-as')) {
+    if (!extraHeaders['x-view-as']) delete headers['x-view-as'];
+  } else if (viewAs) {
+    headers['x-view-as'] = viewAs.openId;
+  }
   if (typeof init.body === 'string') headers['content-type'] = 'application/json';
   const response = await fetch(API + path, { ...init, headers });
   const body = await response.json().catch(() => ({}));
@@ -142,7 +188,7 @@ async function apiRaw<T = any>(path: string, init: RequestInit = {}): Promise<{ 
     if (token) logout(false); // 登录失效保留当前合规 hash，重新登录后回到原课程
     throw new Error('登录已失效，请重新登录');
   }
-  if (!response.ok) throw Object.assign(new Error(body.message || `请求失败（${response.status}）`), { code: body.error as string | undefined, status: response.status });
+  if (!response.ok) throw Object.assign(new Error(body.message || `请求失败（${response.status}）`), { code: body.error as string | undefined, status: response.status, body });
   return { body: body as T, etag: response.headers.get('etag') ?? '', unchanged: response.headers.get('x-unchanged') === '1' };
 }
 async function api<T = any>(path: string, init: RequestInit = {}): Promise<T> {
@@ -200,10 +246,17 @@ function keepView(next: typeof viewAs) {
   try { if (next) sessionStorage.setItem('classroom-admin-view', JSON.stringify(next)); else sessionStorage.removeItem('classroom-admin-view'); } catch { /* 隐私模式：只在这一页有效 */ }
 }
 function setView(next: typeof viewAs) {
+  if (uploads.hasLive() && !confirm('还有录音在上传，切换视角不会中断上传，继续？')) {
+    const sel = $<HTMLSelectElement>('#viewAs');
+    if (sel) sel.value = viewAs?.openId ?? '';
+    const rsel = $<HTMLSelectElement>('#riskViewAs');
+    if (rsel) rsel.value = viewAs?.openId ?? '';
+    return;
+  }
   risks.reset();
   keepView(next);
   isAdmin = realAdmin && !viewAs;
-  Object.assign(list, { rows: [], q: '', stage: '', kind: '', teacher: '', student: '' });
+  Object.assign(list, { rows: [], page: null, q: '', stage: '', kind: '', teacher: '', student: '' });
   shell(myName);
   if (location.hash.startsWith('#/risks')) {
     if (location.hash !== '#/risks') history.replaceState(null, '', `${location.pathname}#/risks`);
@@ -219,7 +272,7 @@ function shell(name: string) {
   app.innerHTML = `<div class="app">
     <aside>
       <div class="brand"><div class="logo">菁</div><span>菁仕课堂后台</span></div>
-      <a class="nav" href="#/lessons" data-nav="lessons">${ICON.lessons}课程</a>
+      <a class="nav" href="#/lessons" data-nav="lessons">${ICON.lessons}课程<span class="cnt" id="navCnt" title="待上传录音的课程数"></span></a>
       <a class="nav" href="#/risks" data-nav="risks">${ICON.risks}课堂回看</a>
       <a class="nav" href="#/styles" data-nav="styles">${ICON.style}总结风格</a>
       ${isAdmin ? `<a class="nav" href="#/prompts" data-nav="prompts">${ICON.prompts}提示词</a>
@@ -229,6 +282,7 @@ function shell(name: string) {
     </aside>
     <main id="main"></main></div>`;
   main = $('#main');
+  updateNavCounts();
 }
 
 const risks = createRisksController({
@@ -246,8 +300,145 @@ const risks = createRisksController({
   isCurrentRoute: (seq) => Boolean(token) && seq === routeSeq,
 });
 
+// ---------- 手动上传引擎、全局文件选择器与托盘 ----------
+
+const manualPicker = document.createElement('input');
+manualPicker.type = 'file';
+manualPicker.id = 'manualPicker';
+manualPicker.hidden = true;
+document.body.append(manualPicker);
+
+interface PickContext {
+  lessonId: string;
+  isReplace: boolean;
+  staysOnList: boolean;
+  resumeCheckpoint?: UploadCheckpoint | null;
+  abandonOldUid?: string;
+}
+let pickCtx: PickContext | null = null;
+let currentRouteDetailId: string | null = null;
+
+const uploads = new ManualUploadEngine({
+  api,
+  getToken: () => token,
+  getViewAs: () => viewAs?.openId ?? '',
+  baseTitle: '菁仕课堂后台',
+  onCommitted: (lessonId, upload) => {
+    toast('录音已上传 ✓ 现在可以关掉页面，好了飞书会通知你');
+    void snapshot.drop(keyOf(`/admin/lessons/${lessonId}`));
+    void snapshot.drop(keyOf('/admin/lessons?'));
+    void snapshot.drop(keyOf('/admin/boot?lessons=1'));
+    if (detail && detail._id === lessonId && currentRouteDetailId === lessonId) {
+      detail.activeManualUpload = upload;
+      if (!dirty()) paintLesson(detail);
+      else refreshDetailProgressSlot();
+    } else if ($('#rows')) {
+      void loadLessons().catch(() => { /* 忽略列表静默刷新失败 */ });
+    }
+  },
+  onServerRejected: (lessonId, err) => {
+    toast(friendlyApiError(err));
+    if (currentRouteDetailId === lessonId) {
+      void reopen(lessonId, { expectedRouteSeq: routeSeq }).catch(() => { /* 忽略 */ });
+    } else {
+      void snapshot.drop(keyOf(`/admin/lessons/${lessonId}`));
+      if ($('#rows')) void loadLessons().catch(() => { /* 忽略 */ });
+    }
+  },
+  onToast: (msg) => toast(msg),
+});
+
+const tray = new UploadTrayController({
+  onResume: (lessonId) => void handleResumeAction(lessonId),
+});
+
+function patchListRowProgress(job: LocalUploadJob): boolean {
+  const tr = document.querySelector<HTMLElement>(`#rows tr[data-id="${CSS.escape(job.lessonId)}"]`);
+  const card = document.querySelector<HTMLElement>(`#mList .m-card[data-id="${CSS.escape(job.lessonId)}"]`);
+  const expectedKey = job.status === 'committing' ? 'local-committing' : 'local-uploading';
+  if (tr && tr.dataset.stateKey !== expectedKey) return false;
+  if (card && card.dataset.stateKey !== expectedKey) return false;
+  if (!tr && !card) return true;
+  const text = job.status === 'committing' ? '正在确认…' : `上传中 ${job.pct}%`;
+  if (tr) {
+    const btxt = tr.querySelector<HTMLElement>('.badge-text');
+    if (btxt) btxt.textContent = text;
+    const bar = tr.querySelector<HTMLElement>('.inline-bar i');
+    if (bar) bar.style.width = `${job.pct}%`;
+    const prog = tr.querySelector<HTMLElement>('.inline-prog');
+    if (prog) prog.title = text;
+  }
+  if (card) {
+    const btxt = card.querySelector<HTMLElement>('.badge-text');
+    if (btxt) btxt.textContent = text;
+    const bar = card.querySelector<HTMLElement>('.m-prog-bar');
+    if (bar) bar.style.width = `${job.pct}%`;
+  }
+  return true;
+}
+
+function patchDetailProgressCard(job: LocalUploadJob): boolean {
+  const card = document.querySelector<HTMLElement>('#manualProgressSlot .proc-card');
+  if (!card || card.dataset.progState !== job.status) return false;
+  const badgeText = document.querySelector<HTMLElement>('#detailBadgeSlot .badge-text');
+  if (badgeText) badgeText.textContent = job.status === 'committing' ? '正在确认…' : `上传中 ${job.pct}%`;
+  const pctEl = card.querySelector<HTMLElement>('.prog-pct');
+  if (pctEl) pctEl.textContent = `${job.pct}%`;
+  const bar = card.querySelector<HTMLElement>('.bar-fg');
+  if (bar) bar.style.width = `${job.pct}%`;
+  const meta = card.querySelector<HTMLElement>('.prog-meta');
+  if (meta) {
+    if (job.status === 'uploading') {
+      meta.textContent = `已传 ${formatMB(job.displayedBytes ?? job.offset)} / ${formatMB(job.sizeBytes)} · ${formatEta(job.etaSec)}`;
+    } else if (job.status === 'retrying') {
+      meta.textContent = `网络不稳，${job.retryInSec} 秒后自动重试（第 ${job.retryCount}/3 次）`;
+    }
+  }
+  return true;
+}
+
+function listRowStateKey(r: Row, owner: string, ownerReady: boolean): string {
+  const job = uploads.getJob(r._id);
+  const other = isOtherTabUploading(r._id, owner, Boolean(job));
+  const cp = !job && r.activeManualUpload?.status === 'signing' ? readCheckpoint(r._id, owner) : null;
+  const st = displayState(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp });
+  const sub = st.key === 'interrupted'
+    ? (job?.file ? 'mem' : cp ? 'cp' : 'other')
+    : '';
+  return `${st.key}:${sub}`;
+}
+
+uploads.onProgress((job) => {
+  tray.patchProgress(uploads.getAllJobs(), currentRouteDetailId);
+  if ($('#rows')) {
+    if (!patchListRowProgress(job)) paintRows(list.rows, list.more, list.page);
+  } else if (detail && currentRouteDetailId === detail._id && detail._id === job.lessonId) {
+    if (!patchDetailProgressCard(job)) refreshDetailProgressSlot();
+  }
+});
+
+uploads.onChange(() => {
+  updateNavCounts();
+  tray.render(uploads.getAllJobs(), currentRouteDetailId);
+  if ($('#rows')) {
+    const owner = uploads.getOwnerSync();
+    const ownerReady = uploads.isOwnerReady();
+    let changed = false;
+    for (const r of list.rows) {
+      const tr = document.querySelector<HTMLElement>(`#rows tr[data-id="${CSS.escape(r._id)}"]`);
+      if (!tr || tr.dataset.stateSig !== listRowStateKey(r, owner, ownerReady)) {
+        changed = true;
+        break;
+      }
+    }
+    if (changed) paintRows(list.rows, list.more, list.page);
+  } else if (detail && currentRouteDetailId === detail._id) {
+    refreshDetailProgressSlot();
+  }
+});
+
 let routeSeq = 0;
-function route(first?: { rows: Row[]; more: boolean }, riskPrefetch?: RisksBootPrefetch) {
+function route(first?: { rows: Row[]; more: boolean; page?: LessonsPage | null }, riskPrefetch?: RisksBootPrefetch) {
   const mySeq = ++routeSeq;
   risks.teardownAudio();
   document.querySelector('.toast')?.remove(); // 撤销只对当前页面有效
@@ -255,8 +446,17 @@ function route(first?: { rows: Row[]; more: boolean }, riskPrefetch?: RisksBootP
   let [, page = 'lessons', id] = location.hash.match(/^#\/(lessons|risks|styles|prompts|admins)(?:\/(rec\w+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16}))?/) ?? [];
   const riskId = page === 'risks' && id && /^(?:rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})$/.test(id) ? id : undefined;
   if (!isAdmin && page !== 'lessons' && page !== 'risks' && page !== 'styles') page = 'lessons';
+  currentRouteDetailId = page === 'lessons' && id ? id : null;
+  if (!currentRouteDetailId) {
+    previewSlot = null;
+    previewDoc = null;
+    previewLoading = false;
+    versionStale = false;
+    lastDetailProgressSig = '';
+  }
   document.querySelectorAll('[data-nav]').forEach((a) => a.toggleAttribute('aria-current', false));
   document.querySelector(`[data-nav="${page}"]`)?.setAttribute('aria-current', 'page');
+  tray.render(uploads.getAllJobs(), currentRouteDetailId);
   const run = page === 'risks'
     ? risks.open(riskId, mySeq, riskPrefetch)
     : (page === 'styles' ? showStyles() : page === 'prompts' ? showPrompts() : page === 'admins' ? showAdmins() : id ? showLesson(id) : showLessons(first))
@@ -266,39 +466,163 @@ function route(first?: { rows: Row[]; more: boolean }, riskPrefetch?: RisksBootP
 
 /** 切视角横幅：每次整页重绘后补上 */
 function viewBanner() {
-  if (viewAs && !main.querySelector('.viewas')) main.insertAdjacentHTML('afterbegin', `<div class="viewas">正在以 <b>${esc(viewAs.name)}</b> 的视角查看，看到和能改的都和这位老师一样<button class="btn sm" id="viewExit">回到超级管理员</button></div>`);
+  if (viewAs && !main.querySelector('.viewas[data-viewas]')) {
+    main.insertAdjacentHTML('afterbegin', `<div class="viewas" data-viewas="1">正在以 <b>${esc(viewAs.name)}</b> 的视角查看，看到和能改的都和这位老师一样；上传的录音归属这位老师，并记录你为代传人<button class="btn sm" id="viewExit">回到超级管理员</button></div>`);
+  }
 }
 
 // ---------- 课程列表 ----------
 
 /** 表头筛选：空字符串 = 全部 */
-const list = { rows: [] as Row[], q: '', stage: '', kind: '', teacher: '', student: '', more: false, seq: 0 };
+const list = {
+  rows: [] as Row[],
+  page: null as LessonsPage | null,
+  q: '',
+  stage: '',
+  kind: '',
+  teacher: '',
+  student: '',
+  more: false,
+  seq: 0,
+};
 type FilterKey = 'stage' | 'kind' | 'teacher' | 'student';
 const FILTER_KEYS: FilterKey[] = ['teacher', 'student', 'kind', 'stage'];
-const STAGES = [['done', '已完成'], ['processing', '转写中'], ['recording', '录制中'], ['failed', '失败'], ['empty', '未计入']];
-const KINDS = [['lesson', '课程'], ['meeting', '会议'], ['merged', '合并反馈']];
+const STAGES: [string, string][] = [
+  ['needs-upload', '待上传'],
+  ['unrecorded', '未录音'],
+  ['waiting', '等待上传'],
+  ['processing', '处理中'],
+  ['done', '已完成'],
+  ['recording', '录制中'],
+  ['empty', '未计入'],
+  ['failed', '失败'],
+];
+const KINDS: [string, string][] = [['lesson', '课程'], ['meeting', '会议'], ['merged', '合并反馈']];
 
-const waitingForUpload = (row: Row) => row.stage === 'empty' && row.audioSec == null && !row.audioDeletedAt
-  || row.stage === 'recording' && row.kind === 'lesson' && Date.now() > row.endAt + 30 * 60_000;
+let autoSyncedSession = false;
+let scheduleSyncing = false;
+let scheduleCooldownUntil = 0;
+let scheduleCooldownTimer = 0;
 
-function status(row: Row): [string, string] {
-  if (row.stage === 'done') return ['已完成', 'b-ok'];
-  if (waitingForUpload(row)) return ['等待上传', 'b-warn'];
-  if (row.stage === 'recording') return ['录制中', 'b-warn'];
-  if (row.stage === 'empty') return ['未计入', 'b-plain'];
-  if (row.stage === 'failed') return row.attempts >= 3 ? ['失败', 'b-bad'] : ['重试中', 'b-warn'];
-  return [row.stage === 'summarizing' ? '生成中' : '转写中', 'b-info'];
+function scheduleCooldownSec(): number {
+  return Math.max(0, Math.ceil((scheduleCooldownUntil - Date.now()) / 1000));
 }
+
+function startScheduleCooldown(sec: number) {
+  scheduleCooldownUntil = Date.now() + sec * 1000;
+  clearInterval(scheduleCooldownTimer);
+  scheduleCooldownTimer = window.setInterval(() => {
+    const left = scheduleCooldownSec();
+    renderSyncFootSlot();
+    if (left <= 0) {
+      clearInterval(scheduleCooldownTimer);
+      scheduleCooldownTimer = 0;
+    }
+  }, 1000);
+  renderSyncFootSlot();
+}
+
+function renderSyncFootSlot() {
+  const el = $('#syncFoot');
+  if (!el) return;
+  el.innerHTML = renderSyncFoot(list.page, {
+    isAllAdmin: isAdmin,
+    syncing: scheduleSyncing,
+    cooldownSec: scheduleCooldownSec(),
+  });
+}
+
+async function triggerScheduleSync(force: boolean) {
+  if (scheduleSyncing) return;
+  scheduleSyncing = true;
+  renderSyncFootSlot();
+  try {
+    const res = await post<{ changed: boolean; syncedAt: number }>('/admin/schedule-sync', { force });
+    if (list.page) {
+      list.page = { ...list.page, syncedAt: res.syncedAt, stale: false };
+    }
+    if (force) toast(res.changed ? '已从飞书课表同步最新排课' : '课表没有变化');
+    if (res.changed) {
+      void snapshot.drop(keyOf('/admin/boot?lessons=1'));
+      void snapshot.drop(keyOf(lessonsQueryPath()));
+      if ($('#rows')) await loadLessons();
+    }
+  } catch (err) {
+    const apiErr = err as ApiErrorLike;
+    if (apiErr.code === 'RATE_LIMITED' || apiErr.status === 429) {
+      const retryAfter = Number(apiErr.body?.retryAfterSec) || 60;
+      if (list.page) {
+        const fallbackSyncedAt = Math.max(0, Date.now() - Math.max(0, 60 - retryAfter) * 1000);
+        const bodySyncedAt = Number(apiErr.body?.syncedAt);
+        const effectiveSyncedAt = Number.isFinite(bodySyncedAt) && Date.now() - bodySyncedAt < 3_600_000
+          ? bodySyncedAt
+          : fallbackSyncedAt;
+        list.page = { ...list.page, syncedAt: effectiveSyncedAt, stale: false };
+      }
+      toast(apiErr.message || '课表刚刚更新过，已是最新');
+      startScheduleCooldown(retryAfter);
+    } else if (force) {
+      toast(friendlyApiError(apiErr));
+    }
+  } finally {
+    scheduleSyncing = false;
+    renderSyncFootSlot();
+  }
+}
+
+function currentNeedsUploadCount(): number {
+  const base = list.page?.counts?.needsUpload ?? 0;
+  return effectiveNeedsUploadCount(base, uploads.getAllJobs(), list.rows);
+}
+
+function updateNavCounts() {
+  const n = currentNeedsUploadCount();
+  const navCnt = $('#navCnt');
+  if (navCnt) navCnt.textContent = n > 0 ? String(n) : '';
+  for (const id of ['#todoToggle', '#todoToggleM']) {
+    const btn = $<HTMLButtonElement>(id);
+    if (!btn) continue;
+    const on = list.stage === 'needs-upload';
+    btn.setAttribute('aria-pressed', String(on));
+    btn.classList.toggle('toggle-on', on);
+    btn.textContent = n > 0 ? `待上传 ${n}` : '待上传';
+  }
+}
+
 const badge = (row: Row) => {
-  const [text, cls] = status(row);
-  return `<span class="badge ${cls}"><i></i>${text}</span>`;
+  const job = uploads.getJob(row._id);
+  const owner = uploads.getOwnerSync();
+  const other = isOtherTabUploading(row._id, owner, Boolean(job));
+  const cp = !job && row.activeManualUpload?.status === 'signing' ? readCheckpoint(row._id, owner) : null;
+  return renderBadge(row, job, { otherTabUploading: other, ownerReady: uploads.isOwnerReady(), checkpoint: cp });
 };
-/** 有课堂时间档案：实际上课（第一句到最后一句）；否则实际录到的时长，合并录音前还不知道 */
-const duration = (r: Row) => (r.stats ? `${Math.round((r.kind === 'merged' ? r.stats.learn + r.stats.brk + r.stats.chat : r.stats.last - r.stats.first) / 60)} 分钟` // 合并反馈不算两节之间
-  : r.audioSec == null ? '—' : r.audioSec < 60 ? `${r.audioSec || '&lt;1'} 秒` : `${Math.round(r.audioSec / 60)} 分钟`);
-/** 学习时间占上课时间（不含课间）；不到 70% 标黄：家长报告不显示「比计划多」，时长只算学习时间 */
+
+/** 有课堂时间档案：实际上课（第一句到最后一句）；否则实际录到的时长，未录音/等待上传显示排课小时 */
+const duration = (r: Row) => (
+  r.stats
+    ? `${Math.round((r.kind === 'merged' ? r.stats.learn + r.stats.brk + r.stats.chat : r.stats.last - r.stats.first) / 60)} 分钟`
+    : r.audioSec != null
+      ? (r.audioSec < 60 ? `${r.audioSec || '&lt;1'} 秒` : `${Math.round(r.audioSec / 60)} 分钟`)
+      : (r.stage === 'unrecorded' || waitingForUpload(r))
+        ? `<span class="muted">${formatPlanHours(r.startAt, r.endAt)}</span>`
+        : '—'
+);
+/** 学习时间占上课时间（不含课间）；不到 70% 用琥珀黄 + ▼ 图标（色弱友好） */
 const LEARN_SHARE = 0.7;
-const share = (r: Row) => (r.stats ? `<span class="badge ${r.stats.share < LEARN_SHARE ? 'b-warn' : 'b-plain'}">${Math.round(r.stats.share * 100)}%</span>` : '<span class="muted">—</span>');
+const share = (r: Row) => (
+  r.stats
+    ? (r.stats.share < LEARN_SHARE
+      ? `<span class="badge b-warn" title="学习时间偏少（低于 70%）">▼ ${Math.round(r.stats.share * 100)}%</span>`
+      : `<span>${Math.round(r.stats.share * 100)}%</span>`)
+    : '<span class="muted">—</span>'
+);
+
+function lessonsQueryPath() {
+  const params = new URLSearchParams();
+  if (list.q) params.set('q', list.q);
+  for (const key of FILTER_KEYS) if (list[key]) params.set(key, list[key]);
+  return `/admin/lessons?${params}`;
+}
 
 async function loadLessons(append = false) {
   const seq = ++list.seq;
@@ -306,34 +630,117 @@ async function loadLessons(append = false) {
   if (list.q) params.set('q', list.q);
   for (const key of FILTER_KEYS) if (list[key]) params.set(key, list[key]);
   if (append && list.rows.length) {
-    params.set('before', String(list.rows.at(-1)!.startAt));
-    const { lessons } = await api<{ lessons: Row[] }>(`/admin/lessons?${params}`);
-    if (seq === list.seq) paintRows(list.rows.concat(lessons), lessons.length === 50);
+    if (list.page?.nextCursor) params.set('cursor', list.page.nextCursor);
+    else params.set('before', String(list.rows.at(-1)!.startAt));
+    const { lessons, page } = await api<{ lessons: Row[]; page?: LessonsPage }>(`/admin/lessons?${params}`);
+    if (seq === list.seq) {
+      const nextPage = page ?? list.page;
+      const more = page ? Boolean(page.nextCursor) : lessons.length === 50;
+      paintRows(list.rows.concat(lessons), more, nextPage);
+    }
     return;
   }
-  // 旧的一页先画出来，新的到之前不给「加载更多」，免得两页接不上；搜索框连续输入：只认最后一次
-  await show<{ lessons: Row[] }>(`/admin/lessons?${params}`, ({ lessons }, old) => { if (seq === list.seq) paintRows(lessons, !old && lessons.length === 50); }, (b) => b, () => {
-    if (seq === list.seq) { list.more = list.rows.length === 50; if ($('#more')) $('#more').hidden = !list.more; }
+  await show<{ lessons: Row[]; page?: LessonsPage }>(`/admin/lessons?${params}`, ({ lessons, page }, old) => {
+    if (seq === list.seq) {
+      const more = !old && (page ? Boolean(page.nextCursor) : lessons.length === 50);
+      paintRows(lessons, more, page ?? null);
+      if (!old && page?.stale && !autoSyncedSession) {
+        autoSyncedSession = true;
+        void triggerScheduleSync(false);
+      }
+    }
+  }, (b) => b, () => {
+    if (seq === list.seq) {
+      list.more = list.page ? Boolean(list.page.nextCursor) : list.rows.length === 50;
+      if ($('#more')) $('#more').hidden = !list.more;
+    }
   });
 }
 
-function paintRows(all: Row[], more: boolean) {
+function paintRows(all: Row[], more: boolean, page: LessonsPage | null = list.page) {
   list.rows = all;
   list.more = more;
+  list.page = page;
+  updateNavCounts();
+  renderSyncFootSlot();
+
+  const owner = uploads.getOwnerSync();
+  const ownerReady = uploads.isOwnerReady();
   const rows = $('#rows');
-  if (!rows) return;
-  rows.innerHTML = list.rows.map((r) => `<tr data-id="${esc(r._id)}">
-      <td class="mono">${when(r.startAt)}</td><td class="who">${esc(r.student || '—')}</td><td>${esc(r.course)}${kindTag(r)}</td>
-      <td>${r.kind === 'meeting' ? '会议' : r.kind === 'merged' ? '合并反馈' : '课程'}</td>${isAdmin ? `<td>${esc(r.teacherName)}</td>` : ''}<td class="mono muted">${duration(r)}</td><td class="mono">${share(r)}</td><td>${badge(r)}</td></tr>`).join('')
-    || `<tr><td colspan="${isAdmin ? 8 : 7}" class="empty">${list.q || FILTER_KEYS.some((key) => list[key]) ? '没有符合条件的课程' : '还没有录过课'}</td></tr>`;
-  $('#more').hidden = !list.more;
+  const colSpan = isAdmin ? 9 : 8;
+  const filtered = Boolean(list.q || FILTER_KEYS.some((key) => list[key]));
+  const onlyNeedsUpload = list.stage === 'needs-upload' && !list.q && !list.kind && !list.teacher && !list.student;
+  const emptyMsg = onlyNeedsUpload
+    ? '最近 30 天的录音都齐了 ✓'
+    : filtered
+      ? '没有符合条件的课程'
+      : (list.page ? '最近 30 天没有需要处理的课' : '还没有录过课');
+
+  if (rows) {
+    rows.innerHTML = list.rows.map((r) => {
+      const job = uploads.getJob(r._id);
+      const other = isOtherTabUploading(r._id, owner, Boolean(job));
+      const cp = !job && r.activeManualUpload?.status === 'signing' ? readCheckpoint(r._id, owner) : null;
+      const st = displayState(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp });
+      const sig = listRowStateKey(r, owner, ownerReady);
+      return `<tr data-id="${esc(r._id)}" data-state-key="${st.key}" data-state-sig="${sig}">
+        <td class="mono">${when(r.startAt)}</td>
+        <td class="who"><span class="wname" title="${esc(r.student || '—')}">${esc(r.student || '—')}</span></td>
+        <td class="course-cell"><span class="cname" title="${esc(r.course)}">${esc(r.course)}</span>${kindTag(r)}${renderSrcTag(r)}</td>
+        <td class="col-kind">${r.kind === 'meeting' ? '会议' : r.kind === 'merged' ? '合并反馈' : '课程'}</td>
+        ${isAdmin ? `<td class="col-teacher">${esc(r.teacherName)}</td>` : ''}
+        <td class="dur-cell muted">${duration(r)}</td>
+        <td class="mono col-share">${share(r)}</td>
+        <td>${renderBadge(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp })}</td>
+        <td class="act-cell">${renderListAction(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp })}</td>
+      </tr>`;
+    }).join('') || `<tr><td colspan="${colSpan}" class="empty">${emptyMsg}</td></tr>`;
+  }
+
+  const mList = $('#mList');
+  if (mList) {
+    mList.innerHTML = list.rows.map((r) => {
+      const job = uploads.getJob(r._id);
+      const other = isOtherTabUploading(r._id, owner, Boolean(job));
+      const cp = !job && r.activeManualUpload?.status === 'signing' ? readCheckpoint(r._id, owner) : null;
+      const st = displayState(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp });
+      const isUnrecCard = st.key === 'unrecorded';
+      const srcMeta = r.audioSource === 'manual' ? (r.uploadedByProxy ? ' · 管理员代传' : ' · 手动上传') : '';
+      const durMeta = r.stats
+        ? `${Math.round((r.kind === 'merged' ? r.stats.learn + r.stats.brk + r.stats.chat : r.stats.last - r.stats.first) / 60)} 分钟`
+        : r.audioSec != null
+          ? (r.audioSec < 60 ? `${r.audioSec || '<1'} 秒` : `${Math.round(r.audioSec / 60)} 分钟`)
+          : formatPlanHours(r.startAt, r.endAt);
+      const actHtml = renderListAction(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp });
+      const footHtml = (st.key === 'local-uploading' || st.key === 'local-committing') && job
+        ? `<div class="m-card-foot"><div style="flex:1"><div class="small muted">${st.key === 'local-committing' ? '文件已传完，正在确认…' : '保持屏幕亮着'}</div><div class="bar-bg" style="margin:6px 0 0"><div class="bar-fg m-prog-bar" style="width:${st.key === 'local-committing' ? 100 : job.pct}%"></div></div></div></div>`
+        : actHtml
+          ? `<div class="m-card-foot"><span class="small muted">${esc(durMeta)}</span><div>${actHtml}</div></div>`
+          : '';
+      const metaDur = footHtml ? '' : ` · ${durMeta}`;
+      return `<div class="m-card${isUnrecCard ? ' is-none' : ''}" data-id="${esc(r._id)}" data-state-key="${st.key}">
+        <div class="m-card-top">
+          <div style="min-width:0">
+            <div class="m-card-title">${esc([r.student, r.course].filter(Boolean).join(' · '))}</div>
+            <div class="m-card-meta">${when(r.startAt)}（${shanghaiTimeRange(r.startAt, r.endAt)}）${esc(metaDur)}${esc(srcMeta)}${isAdmin && r.teacherName ? ` · ${esc(r.teacherName)}` : ''}</div>
+          </div>
+          ${renderBadge(r, job, { otherTabUploading: other, ownerReady, checkpoint: cp })}
+        </div>
+        ${footHtml}
+      </div>`;
+    }).join('') || `<div class="card empty">${emptyMsg}</div>`;
+  }
+
+  const mSel = $<HTMLSelectElement>('#mStageSel');
+  if (mSel) mSel.value = list.stage;
+  if ($('#more')) $('#more').hidden = !list.more;
 }
 
 /** 表头里的筛选：原生下拉盖在列名上，选中后列名换成选中的值 */
-function filterTh(key: FilterKey, label: string, options: string[][]) {
+function filterTh(key: FilterKey, label: string, options: string[][], cls = '') {
   const value = list[key];
   const shown = options.find(([v]) => v === value)?.[1] ?? value;
-  return `<th><label class="thf${value ? ' on' : ''}"><span>${esc(value ? shown : label)}</span>${ICON.chev}
+  return `<th${cls ? ` class="${cls}"` : ''}><label class="thf${value ? ' on' : ''}"><span>${esc(value ? shown : label)}</span>${ICON.chev}
     <select data-filter="${key}" aria-label="筛选${label}"><option value="">全部${label}</option>
     ${options.map(([v, t]) => `<option value="${esc(v)}" ${v === value ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label></th>`;
 }
@@ -343,45 +750,154 @@ function renderHead() {
   const people = viewAs ? allPeople.filter((p) => p.teacherOpenId === viewAs!.openId) : allPeople;
   const uniq = (values: string[]) => [...new Set(values.filter(Boolean))].sort(zhSort).map((v) => [v, v]);
   const teachers = uniq(people.map((p) => p.teacherName).concat(list.teacher));
-  // 选了老师就只列这位老师的学生
   const students = uniq(people.filter((p) => !list.teacher || p.teacherName === list.teacher).map((p) => p.student).concat(list.student));
-  $('#thead').innerHTML = `<tr><th>上课时间</th>${filterTh('student', '学生', students)}<th>课程</th>${filterTh('kind', '类型', KINDS)}
-    ${isAdmin ? filterTh('teacher', '老师', teachers) : ''}<th>时长</th><th title="学习时间占上课时间（不含课间）">学习占比</th>${filterTh('stage', '状态', STAGES)}</tr>`;
+  $('#thead').innerHTML = `<tr><th>上课时间</th>${filterTh('student', '学生', students)}<th>课程</th>${filterTh('kind', '类型', KINDS, 'col-kind')}
+    ${isAdmin ? filterTh('teacher', '老师', teachers, 'col-teacher') : ''}<th>时长</th><th class="col-share" title="学习时间占上课时间（不含课间）">学习占比</th>${filterTh('stage', '状态', STAGES)}<th class="col-act"></th></tr>`;
 }
 
-async function showLessons(first?: { rows: Row[]; more: boolean }) {
+async function showLessons(first?: { rows: Row[]; more: boolean; page?: LessonsPage | null }) {
+  const initTodoN = first?.page
+    ? effectiveNeedsUploadCount(first.page.counts.needsUpload, uploads.getAllJobs(), first.rows)
+    : currentNeedsUploadCount();
+  const todoLabel = initTodoN > 0 ? `待上传 ${initTodoN}` : '待上传';
   main.innerHTML = `
+    ${renderWebviewBanner()}
     <div class="head"><h1>课程</h1>
-      <label class="input search" for="q">${ICON.search}<input id="q" placeholder="${isAdmin ? '学生、课程或老师' : '学生或课程'}" value="${esc(list.q)}" autocomplete="off"></label>
+      <div class="row">
+        <button type="button" class="btn sm desk-only${list.stage === 'needs-upload' ? ' toggle-on' : ''}" id="todoToggle" aria-pressed="${list.stage === 'needs-upload'}">${todoLabel}</button>
+        <label class="input search" for="q">${ICON.search}<input id="q" placeholder="${isAdmin ? '学生、课程或老师' : '学生或课程'}" value="${esc(list.q)}" autocomplete="off"></label>
+      </div>
     </div>
-    <div class="card tablewrap"><table>
+    <div class="m-filter">
+      <select id="mStageSel" class="input" aria-label="筛选状态" style="flex:1">
+        <option value="">全部状态</option>
+        ${STAGES.map(([v, t]) => `<option value="${esc(v)}" ${list.stage === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}
+      </select>
+      <button type="button" class="btn sm${list.stage === 'needs-upload' ? ' toggle-on' : ''}" id="todoToggleM" aria-pressed="${list.stage === 'needs-upload'}">${todoLabel}</button>
+    </div>
+    ${isIosUa() ? `<div class="ios-list-help" style="margin-bottom:10px">${IOS_HELP_HTML}</div>` : ''}
+    <div class="card tablewrap${isAdmin ? ' is-admin-tbl' : ''}"><table>
       <thead id="thead"></thead>
-      <tbody id="rows"><tr><td colspan="${isAdmin ? 8 : 7}" class="empty"><span class="spin"></span></td></tr></tbody></table></div>
-    <div class="more" id="more" hidden><button class="btn" id="loadMore">加载更多</button></div>`;
+      <tbody id="rows"><tr><td colspan="${isAdmin ? 9 : 8}" class="empty"><span class="spin"></span></td></tr></tbody></table></div>
+    <div class="m-list" id="mList"></div>
+    <div class="more" id="more" hidden><button class="btn" id="loadMore">加载更多</button></div>
+    <div id="syncFoot"></div>`;
   renderHead();
-  if (first) return void paintRows(first.rows, first.more); // 刚打开：第一页随 /admin/boot 一起到了
-  // 从某节课进来的老师：打开时没带名单，到列表页才要。取不到不影响列表，下拉里只剩「全部」
+  if (first) {
+    paintRows(first.rows, first.more, first.page ?? null);
+    if (first.page?.stale && !autoSyncedSession) {
+      autoSyncedSession = true;
+      void triggerScheduleSync(false);
+    }
+    return;
+  }
   if (needPeople) api<{ people: LessonPerson[] }>('/admin/people').then(({ people }) => { allPeople = people; needPeople = false; if ($('#thead')) renderHead(); }).catch(() => { /* 同上 */ });
   await loadLessons();
 }
 
 /** 随时录制的标记；课表里的课不标 */
-const kindTag = (r: Row) => (r.kind === 'meeting' ? ' <span class="badge">会议</span>' : r.kind === 'adhoc' ? ' <span class="badge">随时录制</span>' : r.kind === 'merged' ? ' <span class="badge">合并反馈</span>' : '');
+const kindTag = (r: Row) => (r.kind === 'meeting' ? ' <span class="badge b-plain">会议</span>' : r.kind === 'adhoc' ? ' <span class="badge b-plain">随时录制</span>' : r.kind === 'merged' ? ' <span class="badge b-plain">合并反馈</span>' : '');
 
 // ---------- 课程详情 ----------
 
 let detail: Detail | null = null;
 let detailTab = 'transcript';
+let previewSlot: 'original' | 'previous' | null = null;
+let previewDoc: VersionPreview | null = null;
+let previewLoading = false;
+let versionStale = false;
+let lastDetailFetchedAt = 0;
+let checkingUploadId = '';
+const isCheckingProgress = (uploadId: string) => Boolean(uploadId && checkingUploadId === uploadId);
+const checkCooldownUntil = new Map<string, number>();
+let checkCooldownTimer = 0;
+
+function checkCooldownSec(uploadId: string): number {
+  const until = checkCooldownUntil.get(uploadId) ?? 0;
+  return Math.max(0, Math.ceil((until - Date.now()) / 1000));
+}
+
+function patchCheckProgressButton(): boolean {
+  const btn = $<HTMLButtonElement>('#checkProgressBtn');
+  if (!btn || !detail || currentRouteDetailId !== detail._id) return false;
+  const uid = btn.dataset.uid || detail.activeManualUpload?.uploadId || '';
+  const cooldown = uid ? checkCooldownSec(uid) : 0;
+  const checking = isCheckingProgress(uid);
+  btn.disabled = checking || cooldown > 0;
+  btn.textContent = checking
+    ? '检查中…'
+    : cooldown > 0
+      ? `${cooldown} 秒后可再查`
+      : '检查进度';
+  return true;
+}
+
+function startCheckCooldown(uploadId: string, sec: number) {
+  checkCooldownUntil.set(uploadId, Date.now() + sec * 1000);
+  if (!checkCooldownTimer) {
+    checkCooldownTimer = window.setInterval(() => {
+      let any = false;
+      const now = Date.now();
+      for (const [k, until] of checkCooldownUntil) {
+        if (until > now) any = true;
+        else checkCooldownUntil.delete(k);
+      }
+      if (detail && currentRouteDetailId === detail._id) patchCheckProgressButton();
+      if (!any) {
+        clearInterval(checkCooldownTimer);
+        checkCooldownTimer = 0;
+      }
+    }, 1000);
+  }
+  if (detail && currentRouteDetailId === detail._id) {
+    if (!patchCheckProgressButton()) refreshDetailProgressSlot();
+  }
+}
+
+function enterVersionStale() {
+  versionStale = true;
+  if (!main.querySelector('#versionConflictAlert')) {
+    const alertHtml = `<div class="viewas" role="alert" id="versionConflictAlert">${MANUAL_ICON.warn}<span>这节课的录音刚被替换或撤回，你正在改的是旧版本，已经存不上了。</span><div class="row" style="margin-left:auto"><button type="button" class="btn sm" id="copyStaleDraft">${MANUAL_ICON.copy}复制我改的内容</button><button type="button" class="btn sm pri" id="loadNewVersion">载入新版本</button></div></div>`;
+    const head = main.querySelector('.head');
+    if (head) head.insertAdjacentHTML('afterend', alertHtml);
+    else main.insertAdjacentHTML('afterbegin', alertHtml);
+    toast('录音刚被替换或撤回，你改的是旧版本，存不上了');
+  }
+  const edSaveBtn = $<HTMLButtonElement>('#edSave');
+  if (edSaveBtn) {
+    edSaveBtn.disabled = true;
+    edSaveBtn.title = '旧版本不能保存';
+  }
+  const sumState = $('#sumState');
+  if (sumState) sumState.textContent = '旧版本，不能保存';
+  main
+    .querySelectorAll<HTMLButtonElement>('#replaceAudioBtn,#openRollbackBtn,#rollbackPreviewBtn,#removeManualBtn,[data-vpreview],#uploadAudioBtn')
+    .forEach((b) => {
+      b.disabled = true;
+      b.title = '请先点「载入新版本」';
+    });
+}
+
+function showSameVersionEditConflict() {
+  if (main.querySelector('#editConflictAlert')) return;
+  const html = `<div class="viewas" role="alert" id="editConflictAlert">${MANUAL_ICON.warn}<span>这节课刚在别处改过，你现在改的存不上。请先复制你改的内容，再刷新页面。</span><button type="button" class="btn sm" id="copyStaleDraft" style="margin-left:auto">${MANUAL_ICON.copy}复制我改的内容</button></div>`;
+  const head = main.querySelector('.head');
+  if (head) head.insertAdjacentHTML('afterend', html);
+  else main.insertAdjacentHTML('afterbegin', html);
+}
+
 /** 「[说话人 mm:ss-mm:ss] 文本」；说话人在后台可以改成任意名字（不含空格和方括号） */
 const LINE = /^\[(.+?) ((\d+):(\d{2})-\d+:\d{2})\] (.*)$/;
 const speakerClass = (who: string, names: string[]) =>
   who === '老师' ? 's1' : who === '学生' ? 's2' : /^说话人\d+$/.test(who) ? `s${who.slice(3)}` : `s${(names.indexOf(who) % 3) + 1}`;
+const sha256Sync = (text: string) => new IncrementalSha256().update(new TextEncoder().encode(text)).digestHex();
 
-/** 转写编辑：按行拆开，who 为空的是对不上格式的原样行 */
+/** 转写编辑：创建时永久绑定 { instanceId, id, audioVersion, baseHash }，保存一律用此基线 */
 interface TLine { who: string; time: string; at: number; text: string }
-let ed: { id: string; lines: TLine[]; undo: TLine[][]; dirty: boolean } | null = null;
-/** 家长总结 / 会议纪要编辑：整段文字，同样支持划词全部替换 */
-let sed: { id: string; text: string; undo: string[]; dirty: boolean } | null = null;
+let editorInstanceSeq = 0;
+let ed: { instanceId: number; id: string; audioVersion: number; baseHash: string; lines: TLine[]; undo: TLine[][]; dirty: boolean; rev: number } | null = null;
+/** 家长总结 / 会议纪要编辑：创建时永久绑定 { instanceId, id, audioVersion, baseHash } */
+let sed: { instanceId: number; id: string; audioVersion: number; baseHash: string; text: string; undo: string[]; dirty: boolean; rev: number } | null = null;
 const parseLines = (t: string): TLine[] => t.split('\n').map((line) => {
   const m = line.match(LINE);
   return m ? { who: m[1], time: m[2], at: Number(m[3]) * 60 + Number(m[4]), text: m[5] } : { who: '', time: '', at: 0, text: line };
@@ -389,99 +905,339 @@ const parseLines = (t: string): TLine[] => t.split('\n').map((line) => {
 const joinLines = (lines: TLine[]) => lines.map((l) => (l.who ? `[${l.who} ${l.time}] ${l.text}` : l.text)).join('\n');
 const speakerNames = (lines: TLine[]) => [...new Set(lines.map((l) => l.who).filter(Boolean))];
 
+function clearEditorState(id?: string) {
+  if (!id || ed?.id === id) ed = null;
+  if (!id || sed?.id === id) {
+    clearTimeout(sumTimer);
+    sed = null;
+  }
+  versionStale = false;
+}
+
 async function showLesson(id: string) {
-  main.innerHTML = `<div class="crumb"><a href="#/lessons">课程</a></div><div class="empty"><span class="spin"></span></div>`;
+  const keepExistingDom = detail?._id === id && Boolean(main.querySelector('.head')) && (Boolean(ed) || Boolean(sed?.dirty) || Boolean(sumSaving));
+  if (!keepExistingDom) {
+    main.innerHTML = `<div class="crumb"><a href="#/lessons">课程</a></div><div class="empty"><span class="spin"></span></div>`;
+  }
   if (ed?.id !== id) ed = null;
-  if (sed?.id !== id) sed = null;
+  if (sed?.id !== id) { clearTimeout(sumTimer); sed = null; }
+  if (detail?._id !== id) {
+    previewSlot = null;
+    previewDoc = null;
+    previewLoading = false;
+    versionStale = false;
+  }
   const seq = routeSeq;
   await sumSaving; // 离开时在存的总结先存完，免得读到改之前的
-  if (seq !== routeSeq) return;
+  if (seq !== routeSeq || currentRouteDetailId !== id) return;
   const before = saves;
-  let drawn = '';
+  let drawn = keepExistingDom && detail ? JSON.stringify(withoutLink(detail)) : '';
   await show<Detail>(`/admin/lessons/${id}`, (d, old) => {
     const latest = saves === before; // 读的路上存过：这份可能是存之前的
-    if (seq !== routeSeq) return latest; // 已经点到别处
+    if (seq !== routeSeq || currentRouteDetailId !== id) return latest; // 已经点到别处
+    if (!old) lastDetailFetchedAt = Date.now();
     const same = JSON.stringify(withoutLink(d));
-    if (drawn) {
-      const script = d.transcript !== detail!.transcript, words = summaryOf(d) !== summaryOf(detail!);
-      if (!latest || same === drawn || dirty() || (ed && !script)) { // 没变，或已经在改、刚存过：不动画面
-        linkAudio(d);
-        if (latest && ((ed?.dirty && script) || (sed?.dirty && words))) main.insertAdjacentHTML('afterbegin', '<div class="viewas" role="alert">这节课刚在别处改过，你现在改的存不上。请先复制你改的内容，再刷新页面</div>');
+
+    // 首帧、快照、前台刷新、reopen 一律先与当前编辑器版本基线比对（Opus P0-2 / Astra P0-2）
+    const activeEd = ed?.id === id ? ed : null;
+    const activeSed = sed?.id === id ? sed : null;
+    const nextVer = d.audioVersion ?? 0;
+    const edMismatch = activeEd != null && nextVer !== activeEd.audioVersion;
+    const sedMismatch = activeSed != null && nextVer !== activeSed.audioVersion;
+    if (edMismatch || sedMismatch) {
+      if (dirty() || Boolean(sumSaving)) {
+        // 脏稿 + 版本变化：绝不覆盖旧 DOM、绝不换录音、禁存并给复制按钮
+        enterVersionStale();
         return latest;
       }
-      ed = sed = null;
+      // 无未保存修改：直接清空编辑器并载入新版本
+      clearEditorState(id);
+      drawn = same;
+      paintLesson(d);
+      viewBanner();
+      toast('录音刚更新，已为你载入新版本');
+      return latest;
+    }
+
+    if (drawn && detail) {
+      const versionChanged = nextVer !== (detail.audioVersion ?? 0);
+      if (versionChanged && (dirty() || Boolean(sumSaving))) {
+        enterVersionStale();
+        return latest;
+      }
+      const script = d.transcript !== detail.transcript, words = summaryOf(d) !== summaryOf(detail);
+      if (!latest || same === drawn || dirty() || (ed && !script)) { // 没变，或已经在改、刚存过：不动画面与编辑器
+        linkAudio(d);
+        if (latest && !versionChanged) {
+          detail.activeManualUpload = d.activeManualUpload;
+          detail.studentIds = d.studentIds;
+          detail.lessonGeneration = d.lessonGeneration;
+          refreshDetailProgressSlot();
+        }
+        if (latest && ((ed?.dirty && script) || (sed?.dirty && words))) showSameVersionEditConflict();
+        return latest;
+      }
+      clearEditorState(id);
     }
     drawn = same;
     paintLesson(d);
     viewBanner();
     return latest;
-  }, withoutLink, (extra) => { if (seq === routeSeq && detail && extra.audioUrl) linkAudio({ ...detail, audioUrl: extra.audioUrl }); });
+  }, withoutLink, (extra) => {
+    lastDetailFetchedAt = Date.now();
+    if (seq === routeSeq && currentRouteDetailId === id && detail && extra.audioUrl && !versionStale && !previewSlot) linkAudio({ ...detail, audioUrl: extra.audioUrl });
+  });
 }
 /** 录音链接 6 小时过期，不存本机：空字符串 = 有录音、链接还没到 */
 const withoutLink = (d: Detail): Detail => ({ ...d, audioUrl: d.audioUrl && '' });
 /** 保存成功后同步本机那份，下次打开不会先闪一下改之前的内容 */
 const keepDetail = (d: Detail) => void snapshot.write(keyOf(`/admin/lessons/${d._id}`), withoutLink(d));
 const summaryOf = (d: Detail) => d.editedSummary || d.summary || '';
-/** 重新处理之后：上次的内容已经过时，直接等云端 */
-const reopen = (id: string) => snapshot.drop(keyOf(`/admin/lessons/${id}`)).then(() => showLesson(id));
-const mp3Of = (d: Detail) => `${d.audioUrl}&download=${encodeURIComponent(`${d.fileName}.mp3`)}`;
+/** 重新处理 / 撤回 / 移除之后：默认保留编辑态；严格校验 currentRouteDetailId && routeSeq 才重绘，切课后只清旧课快照绝不动新课 DOM 与编辑器（Astra R3 P1-1） */
+const reopen = (id: string, opts: { clearEditor?: boolean; expectedRouteSeq?: number } = {}) => {
+  const capturedSeq = opts.expectedRouteSeq ?? routeSeq;
+  const stillOnSameDetail = () => currentRouteDetailId === id && routeSeq === capturedSeq;
+  if (opts.clearEditor === true && stillOnSameDetail()) clearEditorState(id);
+  return snapshot.drop(keyOf(`/admin/lessons/${id}`)).then(() => {
+    if (!stillOnSameDetail()) return;
+    if (opts.clearEditor === true) clearEditorState(id);
+    return showLesson(id);
+  });
+};
+const mp3Of = (d: Detail) => downloadAudioHref(d.audioUrl!, d.fileName, d.audioExt || 'mp3');
 function linkAudio(d: Detail) {
-  detail!.audioUrl = d.audioUrl;
+  if (!detail) return;
+  detail.audioUrl = d.audioUrl;
   const audio = $<HTMLAudioElement>('#audio');
   if (!audio || !d.audioUrl || audio.hasAttribute('src')) return;
   audio.src = d.audioUrl;
-  $<HTMLAnchorElement>('#mp3').href = mp3Of(d);
+  const dl = $<HTMLAnchorElement>('#mp3');
+  if (dl) dl.href = mp3Of(d);
+}
+
+function isLockStatus(status: string | undefined): boolean {
+  return status === 'signing' || status === 'uploaded' || status === 'submitting' || status === 'transcribing' || status === 'summarizing';
+}
+
+let lastDetailProgressSig = '';
+
+function computeDetailProgressSig(
+  d: Detail,
+  job: LocalUploadJob | undefined,
+  cp: UploadCheckpoint | null,
+  other: boolean,
+  ownerReady: boolean,
+): string {
+  const active = d.activeManualUpload ?? null;
+  const cpMatched = cp && (!active || cp.uploadId === active.uploadId) ? cp : null;
+  const cpKey = cpMatched
+    ? `${cpMatched.uploadId}:${cpMatched.phase ?? ''}:${isCheckpointCommitReady(cpMatched) ? 1 : 0}:${cpMatched.offset}:${cpMatched.sizeBytes}:${cpMatched.uploadMode}`
+    : '';
+  const jobKey = job
+    ? `${job.uploadId}:${job.status}:${job.uploadMode}:${job.errorMessage}:${job.wakeLockActive ? 1 : 0}:${job.status === 'queued' ? uploads.activeTransferCount() : 0}`
+    : '';
+  const activeKey = active
+    ? `${active.uploadId}:${active.status}:${active.unsure ? 1 : 0}:${active.canResubmit ? 1 : 0}:${active.error}:${active.uploadMode}:${active.isReplace ? 1 : 0}`
+    : '';
+  return `${d._id}|${jobKey}|${activeKey}|${cpKey}|${other ? 1 : 0}|${ownerReady ? 1 : 0}`;
+}
+
+function refreshDetailProgressSlot() {
+  if (!detail || currentRouteDetailId !== detail._id) return;
+  const job = uploads.getJob(detail._id);
+  const owner = uploads.getOwnerSync();
+  const ownerReady = uploads.isOwnerReady();
+  const other = isOtherTabUploading(detail._id, owner, Boolean(job));
+  const cp = readCheckpoint(detail._id, owner);
+  const uid = job?.uploadId ?? detail.activeManualUpload?.uploadId ?? '';
+  const cooldown = uid ? checkCooldownSec(uid) : 0;
+  const sig = computeDetailProgressSig(detail, job, cp, other, ownerReady);
+  if (sig === lastDetailProgressSig) {
+    patchCheckProgressButton();
+    return;
+  }
+  lastDetailProgressSig = sig;
+  const badgeEl = $('#detailBadgeSlot');
+  if (badgeEl) badgeEl.innerHTML = renderBadge(detail, job, { otherTabUploading: other, ownerReady, checkpoint: cp });
+  const progEl = $('#manualProgressSlot');
+  if (progEl) {
+    progEl.innerHTML = renderProgressCard(detail, job, {
+      checkpoint: cp,
+      otherTabUploading: other,
+      ownerReady,
+      checkCooldownSec: cooldown,
+      checkingProgress: isCheckingProgress(uid),
+      activeUploadCount: uploads.activeTransferCount(),
+    });
+  }
+  const mediaSlot = $('#manualMediaSlot');
+  if (mediaSlot && (detail.stage === 'unrecorded' || waitingForUpload(detail))) {
+    const hasCard = Boolean(progEl?.innerHTML.trim());
+    mediaSlot.hidden = hasCard;
+  }
 }
 
 function paintLesson(d: Detail) {
   detail = d;
-  const done = d.stage === 'done';
-  if (!d.transcript && detailTab === 'transcript' && done) detailTab = 'summary';
+  const job = uploads.getJob(d._id);
+  const owner = uploads.getOwnerSync();
+  const ownerReady = uploads.isOwnerReady();
+  const other = isOtherTabUploading(d._id, owner, Boolean(job));
+  const cp = readCheckpoint(d._id, owner);
+  const active = d.activeManualUpload ?? null;
+  const hasLockTask = Boolean((job && job.status !== 'done') || isLockStatus(active?.status));
+  const hasFailedTask = Boolean(active?.status === 'failed' && !job);
+
+  const isPreview = Boolean(previewSlot && previewDoc);
+  const viewStage = isPreview ? previewDoc!.stage : d.stage;
+  const viewTranscript = isPreview ? previewDoc!.transcript : d.transcript;
+  const viewArchive = isPreview ? previewDoc!.archive : d.archive;
+  const done = viewStage === 'done';
+
+  if (!viewTranscript && detailTab === 'transcript' && done) detailTab = 'summary';
   if (!done && detailTab !== 'transcript') detailTab = 'transcript';
-  // 腾讯兜底提交结果不明（started、没有任务号；转写中的等 2 分钟，失败的提交已结束）：普通重试不处理，超级管理员到腾讯云核对后二选一
-  const unsure = d.diar?.tencentSubmit === 'started' && !d.asrTaskId && (d.stage === 'failed' || (d.stage === 'transcribing' && Date.now() - (d.updatedAt ?? 0) > 120_000));
-  const pending =
-    unsure ? `<div class="card panel" style="margin-bottom:16px">
-        <div class="err" style="margin-bottom:8px">转腾讯识别时提交结果不明，可能已收单。${isAdmin ? '请到腾讯云录音识别控制台按时间核对：' : '正在等管理员核对。'}</div>
-        ${isAdmin ? `<div class="row" style="gap:8px;flex-wrap:wrap">
-          <button class="btn sm" id="tencentResubmit">没收单，重新提交</button>
-          <input class="input" id="tencentTask" inputmode="numeric" placeholder="已收单：填任务号" style="width:160px">
-          <button class="btn sm" id="tencentLink">接回原任务</button></div>` : ''}</div>`
-    : d.stage === 'failed' ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between">
-        <span class="err">${esc(d.error || '处理失败')}</span><button class="btn sm" id="retry">重新处理</button></div></div>`
-    : waitingForUpload(d) ? `<div class="card empty">${esc(d.error || '还在等待录音')}。请让老师用上课的电脑联网打开菁仕课堂，传齐后自动生成总结。</div>`
-    : d.stage === 'recording' ? '<div class="card empty">正在上课录制，下课后自动转写</div>'
-    : d.stage === 'empty' ? '<div class="card empty">未识别到足够的课堂内容，没有生成总结</div>'
-    : !done && d.kind === 'merged' ? '<div class="card empty">正在生成合并反馈，通常 15 秒左右</div>'
-    : !done && !d.transcript ? '<div class="card empty">正在转写，通常下课后几分钟内完成</div>'
+
+  // 腾讯兜底提交结果不明（旧版主表流程）
+  const legacyUnsure = !active?.unsure && d.diar?.tencentSubmit === 'started' && !d.asrTaskId && (d.stage === 'failed' || (d.stage === 'transcribing' && Date.now() - (d.updatedAt ?? 0) > 120_000));
+  const uid = job?.uploadId ?? active?.uploadId ?? '';
+  const progressHtml = !isPreview
+    ? renderProgressCard(d, job, {
+        checkpoint: cp,
+        otherTabUploading: other,
+        ownerReady,
+        checkCooldownSec: uid ? checkCooldownSec(uid) : 0,
+        checkingProgress: isCheckingProgress(uid),
+        activeUploadCount: uploads.activeTransferCount(),
+      })
     : '';
-  const tabs = [['transcript', '转写', Boolean(d.transcript)], ['summary', d.kind === 'meeting' ? '会议纪要' : '家长总结', done], ['report', d.kind === 'meeting' ? '纪要网页' : '学情报告', done && Boolean(d.reportUrl)], ['archive', '时间档案', done && Boolean(d.archive)]]
-    .filter(([, , show]) => show);
+  const hasProgressCard = Boolean(progressHtml);
+
+  const topAlertHtml = renderTopAlert(d, {
+    previewSlot,
+    previewDoc,
+    hasLockTask,
+    localJob: job,
+  });
+
+  // 主媒体区：未录音 / 等待上传 / 播放器（含一体化底部信息条）
+  let mediaHtml = '';
+  let emptyBoxHtml = '';
+  if (!isPreview && d.stage === 'unrecorded') {
+    mediaHtml = `<div id="manualMediaSlot"${hasProgressCard ? ' hidden' : ''}>${renderUnrecordedBox(d)}</div>`;
+  } else if (!isPreview && waitingForUpload(d)) {
+    mediaHtml = `<div id="manualMediaSlot"${hasProgressCard ? ' hidden' : ''}>${renderWaitingCard(d, { isAdminView: isAdmin })}</div>`;
+  } else {
+    if (!isPreview && d.stage === 'empty' && !hasProgressCard && !hasFailedTask) {
+      emptyBoxHtml = renderEmptyCard(d);
+    }
+    mediaHtml = renderPlayerCard(d, {
+      previewSlot,
+      previewDoc,
+      previewLoading,
+      hasLockTask,
+      hasFailedTask,
+      hideReplaceBtn: Boolean(emptyBoxHtml),
+    });
+  }
+
+  const pending = isPreview ? '' : (
+    legacyUnsure ? `<div class="card panel" style="margin-bottom:16px">
+        <div class="alert-box warn" style="margin-bottom:${isAdmin ? '10px' : '0'}">${MANUAL_ICON.warn}<span>${isAdmin ? '转写提交结果不明，可能已进入腾讯云识别队列。请到腾讯云录音识别控制台按时间核对：' : '转写提交卡住了，正在等管理员核对，你不用重新上传，处理好后会飞书通知你。'}</span></div>
+        ${isAdmin ? `<div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn sm" id="tencentResubmit">未查到任务，重新提交</button>
+          <input class="input" id="tencentTask" inputmode="numeric" placeholder="已查到任务：填任务号" style="width:170px">
+          <button class="btn sm" id="tencentLink">接回原任务</button></div>` : ''}</div>`
+    : d.stage === 'failed' && !active ? `<div class="card panel" style="margin-bottom:16px"><div class="row" style="justify-content:space-between;gap:10px">
+        <div class="alert-box warn" style="flex:1;min-width:200px">${MANUAL_ICON.warn}<span>${esc(d.error || '处理失败')}</span></div><div class="row">${d.capabilities?.canUpload ? `<button class="btn sm pri" id="uploadAudioBtn">${MANUAL_ICON.up}上传音频</button>` : ''}<button class="btn sm" id="retry">重新处理</button></div></div></div>`
+    : d.stage === 'recording' && !waitingForUpload(d) ? '<div class="card empty">正在上课录制，下课后自动转写</div>'
+    : !done && d.kind === 'merged' ? '<div class="card empty">正在生成合并反馈，通常 15 秒左右</div>'
+    : !done && !d.transcript && d.stage !== 'unrecorded' && !waitingForUpload(d) && d.stage !== 'empty' && !hasProgressCard && !active ? '<div class="card empty">正在转写，通常下课后几分钟内完成</div>'
+    : ''
+  );
+
+  const hasReport = isPreview ? Boolean(previewDoc?.report) : Boolean(d.reportUrl);
+  const tabs = [
+    ['transcript', '转写', Boolean(viewTranscript)],
+    ['summary', d.kind === 'meeting' ? '会议纪要' : '家长总结', done],
+    ['report', d.kind === 'meeting' ? '纪要网页' : '学情报告', done && hasReport],
+    ['archive', '时间档案', done && Boolean(viewArchive)],
+  ].filter(([, , show]) => show);
+
+  const rawSec = isPreview ? previewDoc?.audioSec : d.audioSec;
+  const durLabel = rawSec != null
+    ? `·\u00a0${Math.round(rawSec / 60) || '<1'} 分钟`
+    : (d.stage === 'unrecorded' || waitingForUpload(d))
+      ? `·\u00a0${formatPlanHours(d.startAt, d.endAt)}`
+      : '';
+  const mergedLinks = d.mergedInto && d.mergedInto.length
+    ? ` · 已参与合并反馈（${d.mergedInto.map((m) => `<a href="#/lessons/${esc(m._id)}">${when(m.startAt)}</a>`).join('、')}）`
+    : '';
+
   main.innerHTML = `
+    ${renderWebviewBanner()}
     <div class="crumb"><a href="#/lessons">课程</a><span>/</span><span>${esc(d.student || d.course)}</span></div>
     <div class="head"><div><h1>${esc([d.student, d.course].filter(Boolean).join(' · '))}${kindTag(d)}</h1>
-      <div class="muted" style="margin-top:4px">${esc(d.teacherName)} · ${when(d.startAt)}${d.promptVersion != null && done ? ` · 提示词 ${d.promptVersion ? `v${d.promptVersion}` : '默认'}` : ''}${d.gapMinutes ? ` · 录音缺失约 ${d.gapMinutes} 分钟` : ''}</div>
+      <div class="muted" style="margin-top:4px">${esc(d.teacherName)} · ${when(d.startAt)}（${shanghaiTimeRange(d.startAt, d.endAt)}）${durLabel}${d.promptVersion != null && done && !isPreview ? ` · 提示词 ${d.promptVersion ? `v${d.promptVersion}` : '默认'}` : ''}${d.gapMinutes && !isPreview ? ` · 录音缺失约 ${d.gapMinutes} 分钟` : ''}${mergedLinks}</div>
       ${d.sourceLessons ? `<div class="muted" style="margin-top:4px">由 ${d.sourceLessons.length} 节合并：${d.sourceLessons.map((l) => `<a href="#/lessons/${esc(l._id)}">${when(l.startAt)}</a>`).join('、')}，单节课的总结和报告都保留</div>` : ''}</div>
-      ${badge(d)}</div>
-    ${d.audioUrl != null ? `<div class="card player"><audio id="audio" controls preload="metadata" ${d.audioUrl ? `src="${esc(d.audioUrl)}"` : ''}></audio>
-      <a class="btn sm" id="mp3" ${d.audioUrl ? `href="${esc(mp3Of(d))}"` : ''}>${ICON.dl}MP3</a></div>`
-      : d.audioDeletedAt ? '<div class="card empty" style="margin-bottom:16px">录音已超过 30 天自动删除，转写和总结仍保留</div>' : ''}
-    ${d.missingFinish && d.audioSec ? `<div class="card panel" style="margin-bottom:16px"><span class="badge b-warn">录音待核对</span> 未收到老师电脑的结束清单。云端处理了 ${Math.round(d.audioSec / 60)} 分钟，排课 ${Math.round((d.endAt - d.startAt) / 60_000)} 分钟。请先核对录音，再使用总结。</div>` : ''}
+      <span id="detailBadgeSlot">${renderBadge(d, job, { otherTabUploading: other, ownerReady, checkpoint: cp })}</span></div>
+    ${topAlertHtml}
+    <div id="manualProgressSlot">${progressHtml}</div>
+    ${mediaHtml}
+    ${emptyBoxHtml}
+    ${!isPreview && d.missingFinish && d.audioSec ? `<div class="card panel" style="margin-bottom:16px"><span class="badge b-warn">录音待核对</span> 未收到老师电脑的结束清单。云端处理了 ${Math.round(d.audioSec / 60)} 分钟，排课 ${Math.round((d.endAt - d.startAt) / 60_000)} 分钟。请先核对录音，再使用总结。</div>` : ''}
     ${pending}
     ${tabs.length ? `<div class="row" style="justify-content:space-between;margin-bottom:12px">
       <div class="tabs" role="tablist">${tabs.map(([k, t]) => `<button class="tab" role="tab" data-tab="${k}" aria-selected="${detailTab === k}">${t}</button>`).join('')}</div>
       <div class="row" id="tabact"></div></div><div id="tabbody"></div>` : ''}`;
+  lastDetailProgressSig = isPreview
+    ? ''
+    : computeDetailProgressSig(d, job, cp, other, ownerReady);
   $('#audio')?.addEventListener('timeupdate', highlight);
   if (tabs.length) renderTab();
+  if (versionStale) enterVersionStale();
 }
 
 function renderTab() {
   const d = detail!;
   document.querySelectorAll('[data-tab]').forEach((b) => b.setAttribute('aria-selected', String((b as HTMLElement).dataset.tab === detailTab)));
+
+  if (previewSlot && previewLoading) {
+    $('#tabact').innerHTML = '<span class="muted edhint">只读预览加载中…</span>';
+    $('#tabbody').innerHTML = '<div class="card empty"><span class="spin" aria-hidden="true"></span></div>';
+    return;
+  }
+
+  const isPreview = Boolean(previewSlot && previewDoc);
+  if (isPreview) {
+    const pv = previewDoc!;
+    if (detailTab === 'transcript') {
+      $('#tabact').innerHTML = `<span class="muted edhint">只读预览</span><button class="btn sm" id="dltxt">${ICON.dl}下载转写</button>`;
+      const lines = parseLines(pv.transcript ?? '');
+      const names = speakerNames(lines);
+      const cls = new Map(names.map((n, i) => [n, n === '老师' ? 's1' : n === '学生' ? 's2' : /^说话人\d+$/.test(n) ? `s${n.slice(3)}` : `s${(i % 3) + 1}`]));
+      $('#tabbody').innerHTML = `<div class="card panel"><div class="lines">${lines.map((l) => l.who
+        ? `<button class="line" data-at="${l.at}"><span class="t mono">${mmss(l.at)}</span><span class="s ${cls.get(l.who) ?? 's1'}">${esc(l.who)}</span><span>${esc(l.text)}</span></button>`
+        : `<div class="line" style="cursor:default"><span></span><span></span><span>${esc(l.text)}</span></div>`).join('')}</div></div>`;
+      indexHighlight();
+      highlight();
+    } else if (detailTab === 'summary') {
+      const txt = pv.editedSummary || pv.summary || '';
+      $('#tabact').innerHTML = `<span class="muted edhint">只读预览</span><button class="btn sm" id="copySummary">${ICON.copy}复制</button>`;
+      $('#tabbody').innerHTML = `<div class="card panel"><div class="summary">${esc(txt)}</div></div>`;
+    } else if (detailTab === 'archive') {
+      $('#tabact').innerHTML = '<span class="muted edhint">只读预览 · 历史版本时间档案</span>';
+      $('#tabbody').innerHTML = archiveView({ ...d, archive: pv.archive });
+    } else {
+      $('#tabact').innerHTML = '<span class="muted edhint">只读预览</span>';
+      $('#tabbody').innerHTML = renderPreviewReportCard(pv.report, pv);
+    }
+    return;
+  }
+
   if (detailTab === 'transcript' && ed) {
     $('#tabact').innerHTML = `<span class="muted edhint">选中文字可全部替换，点说话人可改名</span>
       ${ed.undo.length ? '<button class="btn sm ghost" id="edUndo">撤销</button>' : ''}<button class="btn sm" id="edCancel">取消</button>
-      <button class="btn sm pri" id="edSave" ${ed.dirty ? '' : 'disabled'}>保存</button>`;
+      <button class="btn sm pri" id="edSave" ${ed.dirty && !versionStale ? '' : 'disabled'}${versionStale ? ' title="旧版本不能保存"' : ''}>保存</button>`;
     const names = speakerNames(ed.lines);
     const box = document.querySelector('#tabbody .lines');
     const top = box?.scrollTop ?? 0;
@@ -492,7 +1248,7 @@ function renderTab() {
     indexHighlight();
     highlight();
   } else if (detailTab === 'transcript') {
-    $('#tabact').innerHTML = `${d.transcriptEdited ? '<span class="badge">改过</span>' : ''}<button class="btn sm" id="edStart">编辑</button><button class="btn sm" id="dltxt">${ICON.dl}下载转写</button>`;
+    $('#tabact').innerHTML = `${d.transcriptEdited ? '<span class="badge b-plain">改过</span>' : ''}<button class="btn sm" id="edStart">编辑</button><button class="btn sm" id="dltxt">${ICON.dl}下载转写</button>`;
     const lines = parseLines(d.transcript ?? '');
     const names = speakerNames(lines);
     const cls = new Map(names.map((n, i) => [n, n === '老师' ? 's1' : n === '学生' ? 's2' : /^说话人\d+$/.test(n) ? `s${n.slice(3)}` : `s${(i % 3) + 1}`]));
@@ -502,9 +1258,20 @@ function renderTab() {
     indexHighlight();
     highlight();
   } else if (detailTab === 'summary') {
-    // 总结本身就是可编辑的文字：直接改、选中即可全部替换，停手 1 秒自动保存（和 App 一样）
-    if (sed?.id !== d._id) sed = { id: d._id, text: d.editedSummary || d.summary || '', undo: [], dirty: false };
-    $('#tabact').innerHTML = `<span class="muted edhint" id="sumState">${d.editedSummary ? '老师改过 · ' : ''}直接修改，选中文字可全部替换</span>
+    if (sed?.id !== d._id) {
+      const initSummary = d.editedSummary || d.summary || '';
+      sed = {
+        instanceId: ++editorInstanceSeq,
+        id: d._id,
+        audioVersion: d.audioVersion ?? 0,
+        baseHash: sha256Sync(initSummary),
+        text: initSummary,
+        undo: [],
+        dirty: false,
+        rev: 0,
+      };
+    }
+    $('#tabact').innerHTML = `<span class="muted edhint" id="sumState">${versionStale ? '旧版本，不能保存' : `${d.editedSummary ? '老师改过 · ' : ''}直接修改，选中文字可全部替换`}</span>
       ${sed.undo.length ? '<button class="btn sm ghost" id="sumUndo">撤销替换</button>' : ''}<button class="btn sm" id="copySummary">${ICON.copy}复制</button>`;
     $('#tabbody').innerHTML = `<div class="card panel"><div class="summary sumed" contenteditable="plaintext-only" spellcheck="false" aria-label="${d.kind === 'meeting' ? '会议纪要' : '家长总结'}">${esc(sed.text)}</div></div>`;
   } else if (detailTab === 'archive') {
@@ -1198,7 +1965,8 @@ function place(x: number, y: number) {
 }
 function edited() {
   ed!.dirty = true;
-  $<HTMLButtonElement>('#edSave')?.removeAttribute('disabled');
+  ed!.rev++;
+  if (!versionStale) $<HTMLButtonElement>('#edSave')?.removeAttribute('disabled');
 }
 /** 批量操作前先存一份，供「撤销」 */
 function bulk(apply: () => void) {
@@ -1206,6 +1974,7 @@ function bulk(apply: () => void) {
   apply();
   ed!.undo.push(before);
   ed!.dirty = true;
+  ed!.rev++;
   renderTab();
 }
 
@@ -1273,6 +2042,7 @@ pop.addEventListener('submit', (e) => {
     sed.undo.push(sed.text);
     sed.text = sed.text.split(from).join(to);
     sed.dirty = true;
+    sed.rev++;
     renderTab();
     return queueSummarySave(0);
   }
@@ -1294,13 +2064,46 @@ async function sha256(text: string) {
 
 let saves = 0; // 开始存、存完各加一：和这中间重叠的读取可能是存之前的，不能盖回去
 async function saveTranscript() {
+  if (versionStale || !ed) return;
+  const activeEd = ed;
+  const snapInstanceId = activeEd.instanceId;
+  const snapId = activeEd.id;
+  const snapVersion = activeEd.audioVersion;
+  const snapBase = activeEd.baseHash;
+  const snapRev = activeEd.rev;
+  const transcript = joinLines(activeEd.lines);
+  const savedHash = sha256Sync(transcript);
   saves++;
-  const d = detail!;
-  const transcript = joinLines(ed!.lines);
-  await api(`/admin/lessons/${d._id}/transcript`, { method: 'PUT', body: JSON.stringify({ transcript, base: await sha256(d.transcript ?? '') }) });
+  try {
+    await api(`/admin/lessons/${snapId}/transcript`, {
+      method: 'PUT',
+      body: JSON.stringify({ transcript, base: snapBase, audioVersion: snapVersion }),
+    });
+  } catch (err) {
+    if ((err as ApiErrorLike).code === 'STALE') {
+      if (ed === activeEd && ed.instanceId === snapInstanceId && currentRouteDetailId === snapId) {
+        enterVersionStale();
+      }
+    }
+    throw err;
+  }
   saves++;
-  Object.assign(d, { transcript, transcriptEdited: true });
-  keepDetail(d);
+  if (detail && detail._id === snapId && (detail.audioVersion ?? 0) === snapVersion) {
+    Object.assign(detail, { transcript, transcriptEdited: true });
+    keepDetail(detail);
+  }
+  // Astra P1-1: 回包严格核对同一编辑器实例与同一草稿
+  if (ed !== activeEd || ed.instanceId !== snapInstanceId || currentRouteDetailId !== snapId) {
+    return;
+  }
+  if (activeEd.rev !== snapRev || joinLines(activeEd.lines) !== transcript) {
+    activeEd.baseHash = savedHash;
+    activeEd.dirty = true;
+    const saveBtn = $<HTMLButtonElement>('#edSave');
+    if (saveBtn && !versionStale) saveBtn.disabled = false;
+    toast('刚才的修改已保存，你新输入的内容仍保留');
+    return;
+  }
   ed = null;
   toast('转写已保存');
   renderTab();
@@ -1308,29 +2111,59 @@ async function saveTranscript() {
 let sumTimer = 0;
 let sumSaving: Promise<void> | null = null;
 function queueSummarySave(delay = 1000) {
+  if (versionStale) return;
   clearTimeout(sumTimer);
   sumTimer = window.setTimeout(() => void saveSummary(), delay);
 }
 async function saveSummary() {
+  if (versionStale) return;
   if (sumSaving) await sumSaving; // 一次只存一份，前一份存完再比较
-  if (!sed?.dirty) return;
-  const d = detail!;
-  const state = (t: string) => { const el = $('#sumState'); if (el) el.textContent = t; };
-  const text = sed.text.replace(/\r/g, '').trim();
+  if (!sed?.dirty || versionStale) return;
+  const activeSed = sed;
+  const snapInstanceId = activeSed.instanceId;
+  const snapId = activeSed.id;
+  const snapVersion = activeSed.audioVersion;
+  const snapBase = activeSed.baseHash;
+  const snapRev = activeSed.rev;
+  const isSameActive = () =>
+    sed === activeSed && sed.instanceId === snapInstanceId && currentRouteDetailId === snapId;
+  const state = (t: string) => {
+    if (!isSameActive()) return;
+    const el = $('#sumState');
+    if (el) el.textContent = t;
+  };
+  const text = activeSed.text.replace(/\r/g, '').trim();
   if (!text) return state('总结不能为空，内容没有保存');
-  sed.dirty = false;
+  activeSed.dirty = false;
   saves++;
   state('保存中…');
   sumSaving = (async () => {
     try {
-      await api(`/admin/lessons/${d._id}/summary`, { method: 'PUT', body: JSON.stringify({ text, base: await sha256(d.editedSummary || d.summary || '') }) });
+      await api(`/admin/lessons/${snapId}/summary`, {
+        method: 'PUT',
+        body: JSON.stringify({ text, base: snapBase, audioVersion: snapVersion }),
+      });
       saves++;
-      d.editedSummary = text;
-      keepDetail(d);
-      state(d.kind === 'meeting' ? '已保存' : '已保存 · 老师在 App 里看到的也是这一版');
+      activeSed.baseHash = sha256Sync(text);
+      if (detail && detail._id === snapId && (detail.audioVersion ?? 0) === snapVersion) {
+        detail.editedSummary = text;
+        keepDetail(detail);
+      }
+      if (!isSameActive()) return;
+      if (activeSed.rev !== snapRev || activeSed.text.replace(/\r/g, '').trim() !== text) {
+        // 保存期间用户又输入了新字：仅推进已保存基线，绝不丢弃新输入，排期续存
+        activeSed.dirty = true;
+        state('有新修改，正在保存…');
+        queueSummarySave(500);
+        return;
+      }
+      state(detail?.kind === 'meeting' ? '已保存' : '已保存 · 老师在 App 里看到的也是这一版');
     } catch (e) {
-      if (sed) sed.dirty = true;
-      state((e as Error).message);
+      if (isSameActive()) {
+        activeSed.dirty = true;
+        if ((e as ApiErrorLike).code === 'STALE') enterVersionStale();
+        else state((e as Error).message);
+      }
     }
   })();
   await sumSaving;
@@ -1338,21 +2171,685 @@ async function saveSummary() {
 }
 const dirty = () => Boolean(ed?.dirty || sed?.dirty);
 const leaveEditor = () => {
-  if (sed?.dirty) { clearTimeout(sumTimer); void saveSummary(); } // 总结是自动保存的，离开前把最后几个字存掉
+  if (sed?.dirty && !versionStale) { clearTimeout(sumTimer); void saveSummary(); } // 总结是自动保存的，离开前把最后几个字存掉
   return !ed?.dirty || confirm('转写还没保存，确定放弃这些修改？');
 };
-window.addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });
+window.addEventListener('beforeunload', (e) => { if (dirty() || uploads.hasLive()) e.preventDefault(); });
+
+// ---------- 手动上传交互流程 ----------
+
+function openPickerFor(ctx: PickContext) {
+  pickCtx = ctx;
+  manualPicker.value = '';
+  manualPicker.click(); // 必须在同一用户手势同步触发（iOS Safari）
+}
+
+async function handleResumeAction(lessonId: string) {
+  const local = uploads.getJob(lessonId);
+  if (local && local.status === 'commit-failed') {
+    await uploads.retryCommit(lessonId);
+    return;
+  }
+  if (local && local.status === 'interrupted' && local.file) {
+    const isPut = local.uploadMode === 'put';
+    const pct = local.pct;
+    uploads.resume(lessonId);
+    toast(isPut ? '已开始重新上传' : `已从 ${pct}% 接着传`);
+    return;
+  }
+  const owner = uploads.isOwnerReady() ? uploads.getOwnerSync() : await uploads.ensureOwner();
+  const cp = readCheckpoint(lessonId, owner);
+  const rowMeta = list.rows.find((r) => r._id === lessonId) ?? (detail?._id === lessonId ? detail : null);
+  if (cp && isCheckpointCommitReady(cp)) {
+    await uploads.retryCommit(lessonId, { student: rowMeta?.student, course: rowMeta?.course });
+    return;
+  }
+  if (cp) {
+    // Opus P1-3：先弹说明 dialog，主按钮同步 click 手势内打开文件选择器
+    openReselectResumeDialog({
+      cp,
+      onPickFile: () =>
+        openPickerFor({
+          lessonId,
+          isReplace: Boolean(cp.isReplace),
+          staysOnList: !currentRouteDetailId,
+          resumeCheckpoint: cp,
+        }),
+    });
+    return;
+  }
+  // 本机无断点记录（换了设备），跳转详情页或打开「放弃旧进度并重传」确认
+  if (currentRouteDetailId !== lessonId) {
+    location.hash = `#/lessons/${lessonId}`;
+  } else if (detail?.activeManualUpload?.uploadId) {
+    promptAbandonAndReupload(lessonId, detail.activeManualUpload.uploadId, Boolean(detail.activeManualUpload.isReplace));
+  } else {
+    openPickerFor({ lessonId, isReplace: Boolean(detail?.activeManualUpload?.isReplace), staysOnList: false });
+  }
+}
+
+function promptAbandonAndReupload(lessonId: string, oldUploadId: string, isReplace: boolean) {
+  const dlg = document.createElement('dialog');
+  dlg.className = 'manual-dialog';
+  dlg.innerHTML = `<div class="body">
+    <div class="modal-head">
+      <h2>放弃旧进度并重新上传？</h2>
+      <button type="button" class="btn sm ghost" data-close aria-label="关闭">${MANUAL_ICON.x}</button>
+    </div>
+    <div class="modal-desc">将先取消之前未完成的上传任务，再重新选择文件并创建新的上传。</div>
+    <div class="modal-foot">
+      <button type="button" class="btn sm" data-close>先不放弃</button>
+      <button type="button" class="btn sm pri" id="abandonPickBtn" autofocus>放弃并选文件</button>
+    </div>
+  </div>`;
+  document.body.append(dlg);
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close('cancel'); });
+  dlg.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => dlg.close('cancel')));
+  dlg.querySelector('#abandonPickBtn')?.addEventListener('click', () => {
+    dlg.close('pick');
+    openPickerFor({ lessonId, isReplace, staysOnList: false, abandonOldUid: oldUploadId });
+  });
+  dlg.showModal();
+}
+
+function mountLoadingDialog(message: string): HTMLDialogElement {
+  const loadingDlg = document.createElement('dialog');
+  loadingDlg.className = 'manual-dialog';
+  loadingDlg.innerHTML = `<div class="empty" style="padding:28px"><span class="spin" aria-hidden="true"></span><div class="small muted" style="margin-top:8px">${esc(message)}</div></div>`;
+  document.body.append(loadingDlg);
+  loadingDlg.showModal();
+  return loadingDlg;
+}
+
+async function ensureLessonForConfirm(lessonId: string): Promise<Detail> {
+  if (detail && detail._id === lessonId) return detail;
+  return api<Detail>(`/admin/lessons/${lessonId}`);
+}
+
+async function submitAudioSign(
+  lesson: Detail,
+  inspected: Awaited<ReturnType<typeof inspectAudioFile>>,
+  isReplace: boolean,
+  takeoverApp: boolean,
+  staysOnList: boolean,
+) {
+  const lockedViewAs = viewAs?.openId ?? '';
+  const capturedSeq = routeSeq;
+  try {
+    const signPayload = buildAudioSignPayload({ lesson, inspected, isReplace, takeoverApp });
+    const sign = await api<AudioSignRes>(`/admin/lessons/${lesson._id}/audio-sign`, {
+      method: 'POST',
+      headers: { 'x-view-as': lockedViewAs },
+      body: JSON.stringify(signPayload),
+    });
+    const job = await uploads.start({
+      lessonId: lesson._id,
+      student: lesson.student,
+      course: lesson.course,
+      file: inspected.file,
+      ext: inspected.ext,
+      head64Hash: inspected.head64Hash,
+      isReplace,
+      sign,
+      viewAs: lockedViewAs,
+    });
+    if (detail && detail._id === lesson._id && currentRouteDetailId === lesson._id && routeSeq === capturedSeq) {
+      detail.activeManualUpload = sign.upload;
+      if (!staysOnList) paintLesson(detail);
+    }
+    if (job.status === 'queued') {
+      const ahead = Math.max(1, uploads.activeSigningCount() - 1);
+      toast(`已加入队列，前面还有 ${ahead} 个`);
+    } else {
+      toast(inspected.sizeBytes > 20 * 1024 * 1024 ? '已开始上传（大文件：可以先处理别的课，进度在右下角）' : '已开始上传');
+    }
+    void snapshot.drop(keyOf(`/admin/lessons/${lesson._id}`));
+    void snapshot.drop(keyOf('/admin/boot?lessons=1'));
+  } catch (err) {
+    const apiErr = err as ApiErrorLike;
+    if (apiErr.code === 'TAKEOVER_REQUIRED') {
+      openConfirmUploadForLesson(lesson, inspected, isReplace, true, staysOnList);
+      return;
+    }
+    if (apiErr.code === 'UPLOAD_BUSY' && apiErr.body?.mine && apiErr.body?.upload?.uploadId) {
+      const busyUid = String(apiErr.body.upload.uploadId);
+      openDangerConfirmDialog({
+        title: '你上次的上传还没完成',
+        body: '要放弃上次未完成的上传，改为上传这个新文件吗？',
+        confirmLabel: '放弃上次，改传这个',
+        cancelLabel: '继续上次',
+        onCancel: () => void handleResumeAction(lesson._id),
+        onConfirm: async () => {
+          await uploads.cancel(lesson._id, busyUid);
+          await submitAudioSign(lesson, inspected, isReplace, takeoverApp, staysOnList);
+        },
+      });
+      return;
+    }
+    toast(friendlyApiError(apiErr));
+    if (apiErr.code === 'STALE' || apiErr.code === 'UPLOAD_BUSY' || apiErr.code === 'STUDENT_CHANGED') {
+      if (currentRouteDetailId === lesson._id && routeSeq === capturedSeq) {
+        void reopen(lesson._id, { expectedRouteSeq: capturedSeq });
+      } else {
+        void snapshot.drop(keyOf(`/admin/lessons/${lesson._id}`));
+        if ($('#rows')) void loadLessons();
+      }
+    }
+  }
+}
+
+function openConfirmUploadForLesson(
+  lesson: Detail,
+  inspected: Awaited<ReturnType<typeof inspectAudioFile>>,
+  isReplace: boolean,
+  forceWaiting: boolean,
+  staysOnList: boolean,
+  oldUid?: string,
+) {
+  const isWaiting = forceWaiting || waitingForUpload(lesson);
+  const caps = lesson.capabilities ?? DEFAULT_CAPS;
+  const otherStudentNames = [...new Set(allPeople.map((p) => p.student).filter((s) => s && s !== lesson.student))];
+  openConfirmUploadDialog({
+    lesson: {
+      _id: lesson._id,
+      student: lesson.student,
+      course: lesson.course,
+      teacherName: lesson.teacherName,
+      startAt: lesson.startAt,
+      endAt: lesson.endAt,
+      planMins: lesson.planMins ?? Math.max(1, Math.round((lesson.endAt - lesson.startAt) / 60_000)),
+      stage: lesson.stage,
+      isWaiting,
+      share: lesson.stats?.share ?? null,
+      hasEditedSummary: Boolean(lesson.editedSummary),
+      mergedIntoCount: lesson.mergedInto?.length ?? 0,
+      capabilities: caps,
+    },
+    inspected,
+    isReplace,
+    myName,
+    otherStudentNames,
+    onRepick: () => openPickerFor({ lessonId: lesson._id, isReplace, staysOnList, abandonOldUid: oldUid }),
+    onConfirm: async () => {
+      if (oldUid) {
+        try {
+          await uploads.cancel(lesson._id, oldUid);
+        } catch (err) {
+          toast(friendlyApiError(err));
+          return;
+        }
+      }
+      await submitAudioSign(lesson, inspected, isReplace, isWaiting, staysOnList);
+    },
+  });
+}
+
+async function resumeMatchedFile(file: File, head64: string, cp: UploadCheckpoint, ctx: PickContext) {
+  const row = list.rows.find((r) => r._id === ctx.lessonId) ?? detail;
+  const pct = cp.sizeBytes > 0 ? Math.min(99, Math.round((cp.offset / cp.sizeBytes) * 100)) : 0;
+  const safeName = truncateFileNameKeepExt(file.name, 120);
+  await uploads.resumeFromCheckpoint({
+    lessonId: ctx.lessonId,
+    student: row?.student ?? '',
+    course: row?.course ?? '',
+    file,
+    ext: safeName.includes('.') ? safeName.split('.').pop()!.toLowerCase() : 'm4a',
+    head64Hash: head64,
+    checkpoint: cp,
+    isReplace: Boolean(cp.isReplace ?? ctx.isReplace),
+  });
+  toast(cp.uploadMode === 'put' ? '已开始重新上传' : `已从 ${pct}% 接着传`);
+}
+
+function promptDifferentFileThanCheckpoint(file: File, cp: UploadCheckpoint, ctx: PickContext) {
+  const pct = cp.sizeBytes > 0 ? Math.min(99, Math.round((cp.offset / cp.sizeBytes) * 100)) : 0;
+  openDangerConfirmDialog({
+    title: '这不是刚才那个文件',
+    body: `刚才是「${cp.fileName}」（已传 ${pct}%），这次选的是「${file.name}」。要放弃原来的进度、改传这个吗？`,
+    confirmLabel: '放弃原进度，改传这个',
+    cancelLabel: '重选刚才的文件',
+    onCancel: () => openPickerFor({ ...ctx }),
+    onConfirm: async () => {
+      const [inspected, lesson] = await Promise.all([
+        inspectAudioFile(file),
+        ensureLessonForConfirm(ctx.lessonId),
+      ]);
+      // 不在这里 cancel 旧任务，延后到核对弹窗主按钮才取消，避免核对弹窗点取消丢断点
+      queueMicrotask(() => {
+        openConfirmUploadForLesson(lesson, inspected, ctx.isReplace, false, ctx.staysOnList, cp.uploadId);
+      });
+    },
+  });
+}
+
+manualPicker.addEventListener('change', async () => {
+  const file = manualPicker.files?.[0];
+  manualPicker.value = '';
+  const ctx = pickCtx;
+  pickCtx = null;
+  if (!file || !ctx) return;
+
+  const loadingDlg = mountLoadingDialog('正在读取文件…');
+  const closeLoading = () => {
+    if (loadingDlg.isConnected) {
+      loadingDlg.close();
+      loadingDlg.remove();
+    }
+  };
+  try {
+    const owner = await uploads.ensureOwner();
+    const existingLocal = uploads.getJob(ctx.lessonId);
+    const localCp = ctx.resumeCheckpoint ?? readCheckpoint(ctx.lessonId, owner);
+    const knownRow = list.rows.find((r) => r._id === ctx.lessonId) ?? (detail?._id === ctx.lessonId ? detail : null);
+    const knownSigningUid =
+      existingLocal?.status === 'interrupted'
+        ? existingLocal.uploadId
+        : knownRow?.activeManualUpload?.status === 'signing'
+          ? knownRow.activeManualUpload.uploadId
+          : '';
+
+    // 1. 显式续传（点「继续上传/重选文件续传」）或本地已有匹配的断点 + 已知 signing/interrupted 任务
+    if (!ctx.abandonOldUid && localCp && (ctx.resumeCheckpoint || (knownSigningUid && localCp.uploadId === knownSigningUid))) {
+      const head64 = await computeHead64Hash(file);
+      closeLoading();
+      if (matchesCheckpoint(localCp, file, head64)) {
+        await resumeMatchedFile(file, head64, localCp, ctx);
+        return;
+      }
+      promptDifferentFileThanCheckpoint(file, localCp, ctx);
+      return;
+    }
+
+    const [inspected, lesson] = await Promise.all([
+      inspectAudioFile(file),
+      ensureLessonForConfirm(ctx.lessonId),
+    ]);
+    closeLoading();
+    const activeSigning = lesson.activeManualUpload?.status === 'signing' ? lesson.activeManualUpload.uploadId : '';
+    const oldUid = ctx.abandonOldUid || (existingLocal?.status === 'interrupted' ? existingLocal.uploadId : activeSigning);
+
+    // 2. 从「上传音频」进入、拉取详情后才发现服务端有本人 signing 断点：先比对是否同一文件
+    if (!ctx.abandonOldUid && oldUid && localCp && localCp.uploadId === oldUid) {
+      if (matchesCheckpoint(localCp, file, inspected.head64Hash)) {
+        await resumeMatchedFile(file, inspected.head64Hash, localCp, ctx);
+        return;
+      }
+      promptDifferentFileThanCheckpoint(file, localCp, { ...ctx, resumeCheckpoint: localCp });
+      return;
+    }
+
+    openConfirmUploadForLesson(lesson, inspected, ctx.isReplace, false, ctx.staysOnList, oldUid || undefined);
+  } catch (err) {
+    closeLoading();
+    toast(friendlyApiError(err));
+  }
+});
+
+async function openVersionPreview(slot: 'original' | 'previous') {
+  if (!detail) return;
+  if (!leaveEditor()) return;
+  const capturedSeq = routeSeq;
+  ed = null;
+  sed = null;
+  previewSlot = slot;
+  previewDoc = null;
+  previewLoading = true;
+  paintLesson(detail);
+  const id = detail._id;
+  try {
+    const pv = await api<VersionPreview>(`/admin/lessons/${id}/version-preview?slot=${slot}`);
+    if (currentRouteDetailId !== id || routeSeq !== capturedSeq || previewSlot !== slot) return;
+    previewDoc = pv;
+    previewLoading = false;
+    paintLesson(detail);
+  } catch (err) {
+    toast(friendlyApiError(err));
+    if (detail && currentRouteDetailId === id && routeSeq === capturedSeq) {
+      previewSlot = null;
+      previewDoc = null;
+      previewLoading = false;
+      paintLesson(detail);
+    }
+  }
+}
+
+async function handleCheckProgress(uploadId: string) {
+  if (!detail || isCheckingProgress(uploadId)) return;
+  const id = detail._id;
+  const capturedSeq = routeSeq;
+  checkingUploadId = uploadId;
+  if (!patchCheckProgressButton()) refreshDetailProgressSlot();
+  try {
+    const res = await post<{ upload: ActiveManualUpload }>(`/admin/lessons/${id}/audio-check`, { uploadId });
+    startCheckCooldown(uploadId, 30);
+    if (res.upload.status === 'published') {
+      toast('已经生成好了');
+      await reopen(id, { clearEditor: false, expectedRouteSeq: capturedSeq });
+      return;
+    }
+    if (res.upload.status === 'failed' || res.upload.status === 'cancelled') {
+      await reopen(id, { clearEditor: false, expectedRouteSeq: capturedSeq });
+      return;
+    }
+    if (detail && detail._id === id && currentRouteDetailId === id && routeSeq === capturedSeq) {
+      detail.activeManualUpload = res.upload;
+      refreshDetailProgressSlot();
+    } else {
+      void snapshot.drop(keyOf(`/admin/lessons/${id}`));
+    }
+    toast(res.upload.status === 'summarizing' ? '还在生成总结，好了会飞书通知你' : '还在转文字，好了会飞书通知你');
+  } catch (err) {
+    const apiErr = err as ApiErrorLike;
+    if (apiErr.code === 'RATE_LIMITED' || apiErr.status === 429) {
+      const sec = Number(apiErr.body?.retryAfterSec) || 30;
+      startCheckCooldown(uploadId, sec);
+      toast(`刚检查过，${sec} 秒后再试`);
+    } else {
+      toast(friendlyApiError(apiErr));
+    }
+  } finally {
+    if (checkingUploadId === uploadId) checkingUploadId = '';
+    if (detail && detail._id === id && currentRouteDetailId === id && routeSeq === capturedSeq) {
+      patchCheckProgressButton();
+    }
+  }
+}
+
+// 零轮询（§0.4）：切回前台 ≥ 60s 且详情有处理中的在途任务时，刷新一次详情
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !token || !detail || currentRouteDetailId !== detail._id) return;
+  const st = detail.activeManualUpload?.status;
+  if (!st || !['uploaded', 'submitting', 'transcribing', 'summarizing'].includes(st)) return;
+  if (Date.now() - lastDetailFetchedAt < 60_000) return;
+  lastDetailFetchedAt = Date.now();
+  void showLesson(detail._id).catch(() => { /* 忽略 */ });
+});
 
 // ---------- 事件 ----------
 
 let searchTimer = 0;
 document.addEventListener('click', (event) => {
   const target = event.target as HTMLElement;
-  const el = target.closest<HTMLElement>('button,tr[data-id]');
+  // 先于 tr[data-id] / .m-card[data-id] 命中列表操作按钮，防止触发行跳转
+  const listUpBtn = target.closest<HTMLElement>('[data-up]');
+  if (listUpBtn) {
+    event.stopPropagation();
+    openPickerFor({
+      lessonId: listUpBtn.dataset.up!,
+      isReplace: listUpBtn.dataset.replace === '1',
+      staysOnList: true,
+    });
+    return;
+  }
+  const listResumeBtn = target.closest<HTMLElement>('[data-resume]');
+  if (listResumeBtn) {
+    event.stopPropagation();
+    void handleResumeAction(listResumeBtn.dataset.resume!);
+    return;
+  }
+  const listProgBtn = target.closest<HTMLElement>('[data-progress]');
+  if (listProgBtn) {
+    event.stopPropagation();
+    location.hash = `#/lessons/${listProgBtn.dataset.progress!}`;
+    return;
+  }
+
+  const el = target.closest<HTMLElement>('button,tr[data-id],.m-card[data-id]');
   if (!el) return;
   const { dataset: ds, id } = el;
-  if (id === 'logout') return logout(true);
+  if (id === 'logout') {
+    const unfinished = uploads.unfinishedCount();
+    if (unfinished > 0) {
+      return openDangerConfirmDialog({
+        title: '确定退出登录？',
+        body: `还有 ${unfinished} 个录音没传完，退出会中断上传。断点会保留，重新登录后可以接着传。`,
+        confirmLabel: '退出登录',
+        cancelLabel: '留下继续传',
+        onConfirm: () => logout(true),
+      });
+    }
+    return logout(true);
+  }
   if (id === 'viewExit') return setView(null);
+  if (id === 'copyPageLink') return void copy(location.href, '链接，请粘贴到 Safari / 系统浏览器打开');
+  if (id === 'reloginSchedule') return logout(false);
+  if (id === 'syncScheduleBtn') return void triggerScheduleSync(true);
+  if (id === 'reloadListBtn') return void loadLessons().catch((e: Error) => toast(e.message));
+  if (id === 'todoToggle' || id === 'todoToggleM') {
+    list.stage = list.stage === 'needs-upload' ? '' : 'needs-upload';
+    renderHead();
+    updateNavCounts();
+    return void loadLessons().catch((e: Error) => toast(e.message));
+  }
+  // 详情页手动上传与版本操作
+  if (id === 'uploadAudioBtn' && detail) {
+    if (!leaveEditor()) return;
+    return openPickerFor({ lessonId: detail._id, isReplace: false, staysOnList: false });
+  }
+  if (id === 'replaceAudioBtn' && detail) {
+    if (!leaveEditor()) return;
+    return openPickerFor({ lessonId: detail._id, isReplace: true, staysOnList: false });
+  }
+  if (id === 'resumeLocalBtn' && detail) {
+    return void handleResumeAction(detail._id);
+  }
+  if (id === 'resumeCheckpointBtn' && detail) {
+    return void handleResumeAction(detail._id);
+  }
+  if (id === 'abandonAndReuploadBtn' && detail) {
+    const boundUid = ds.uid || detail.activeManualUpload?.uploadId || '';
+    const isRep = Boolean(detail.activeManualUpload?.isReplace);
+    return promptAbandonAndReupload(detail._id, boundUid, isRep);
+  }
+  if (id === 'repickInterruptedBtn' && detail) {
+    const isRep = Boolean(uploads.getJob(detail._id)?.isReplace ?? detail.activeManualUpload?.isReplace);
+    return openPickerFor({ lessonId: detail._id, isReplace: isRep, staysOnList: false });
+  }
+  if (id === 'retryCommitBtn' && detail) {
+    return void uploads.retryCommit(detail._id, { student: detail.student, course: detail.course });
+  }
+  if (id === 'cancelUploadBtn' && detail) {
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundUid = ds.uid || uploads.getJob(boundId)?.uploadId || '';
+    const job = uploads.getJob(boundId);
+    const pct = job?.pct ?? 0;
+    const sentSize = job ? formatMB(job.displayedBytes ?? job.offset) : '0 KB';
+    const totalSize = job ? formatMB(job.sizeBytes) : '0 KB';
+    return openDangerConfirmDialog({
+      title: '取消上传？',
+      body: `已传 ${pct}%（${sentSize} / ${totalSize}），取消后这次上传进度会清除。`,
+      confirmLabel: '取消上传',
+      cancelLabel: '继续上传',
+      onConfirm: async () => {
+        const cur = uploads.getJob(boundId);
+        if (cur && boundUid && cur.uploadId !== boundUid) {
+          toast('任务状态已变化，无需取消');
+          return;
+        }
+        await uploads.cancel(boundId, boundUid);
+        toast('已取消上传');
+        void reopen(boundId, { expectedRouteSeq: capturedSeq });
+      },
+    });
+  }
+  if (id === 'discardInterruptedBtn' && detail) {
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundUid = ds.uid || uploads.getJob(boundId)?.uploadId || detail.activeManualUpload?.uploadId || '';
+    const pct = ds.pct || '0';
+    return openDangerConfirmDialog({
+      title: '放弃没传完的上传？',
+      body: `已保存的 ${pct}% 断点会清除，之后需要重新选文件上传。`,
+      confirmLabel: '放弃',
+      cancelLabel: '保留断点',
+      onConfirm: async () => {
+        await uploads.cancel(boundId, boundUid);
+        toast('已取消上传');
+        void reopen(boundId, { expectedRouteSeq: capturedSeq });
+      },
+    });
+  }
+  if (id === 'abortReplaceBtn' && detail) {
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundUid = ds.uid || detail.activeManualUpload?.uploadId || '';
+    return openDangerConfirmDialog({
+      title: '放弃这次替换？',
+      body: '放弃后会停止处理新上传的录音，原版本录音、总结和家长链接保持不变。',
+      confirmLabel: '放弃替换',
+      cancelLabel: '继续等待',
+      onConfirm: async () => {
+        try {
+          await post(`/admin/lessons/${boundId}/audio-cancel`, { uploadId: boundUid });
+          removeCheckpoint(boundId, boundUid);
+          toast('已放弃替换，原版本保持不变');
+          void reopen(boundId, { expectedRouteSeq: capturedSeq });
+        } catch (err) {
+          const apiErr = err as ApiErrorLike;
+          if (apiErr.code === 'ALREADY_PUBLISHED') {
+            toast('新版已生成并发布，可以用「撤回」恢复原来的版本');
+            void reopen(boundId, { clearEditor: false, expectedRouteSeq: capturedSeq });
+            return;
+          }
+          throw err;
+        }
+      },
+    });
+  }
+  if (id === 'keepOriginalBtn' && detail) {
+    const btn = el as HTMLButtonElement;
+    if (btn.disabled) return;
+    const origText = btn.textContent || '保留原版本';
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundUid = ds.uid || detail.activeManualUpload?.uploadId || '';
+    return void post(`/admin/lessons/${boundId}/audio-cancel`, { uploadId: boundUid })
+      .then(() => { toast('已保留原版本，家长链接没有受影响'); return reopen(boundId, { expectedRouteSeq: capturedSeq }); })
+      .catch((e: Error) => {
+        btn.disabled = false;
+        btn.textContent = origText;
+        toast(friendlyApiError(e));
+      });
+  }
+  if (id === 'dismissFailedUploadBtn' && detail) {
+    const btn = el as HTMLButtonElement;
+    if (btn.disabled) return;
+    const origText = btn.textContent || '放弃这次上传';
+    btn.disabled = true;
+    btn.textContent = '处理中…';
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundUid = ds.uid || detail.activeManualUpload?.uploadId || '';
+    const wasUnrecorded = detail.hasRow === false;
+    return void post(`/admin/lessons/${boundId}/audio-cancel`, { uploadId: boundUid })
+      .then(() => { toast(wasUnrecorded ? '已移除，恢复为未录音' : '已放弃这次上传'); return reopen(boundId, { expectedRouteSeq: capturedSeq }); })
+      .catch((e: Error) => {
+        btn.disabled = false;
+        btn.textContent = origText;
+        toast(friendlyApiError(e));
+      });
+  }
+  if (id === 'checkProgressBtn' && detail) {
+    const boundUid = ds.uid || detail.activeManualUpload?.uploadId || '';
+    if (boundUid) return void handleCheckProgress(boundUid);
+    return;
+  }
+  if ((id === 'manualResubmitBtn' || id === 'manualAttachTaskBtn') && detail) {
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundUid = ds.uid || detail.activeManualUpload?.uploadId || '';
+    if (id === 'manualResubmitBtn') {
+      if (!confirm('确认腾讯云里没有这节课的任务？已有任务再提交会重复扣费。')) return;
+      return void post(`/admin/lessons/${boundId}/audio-check`, { uploadId: boundUid, action: 'resubmit' })
+        .then(() => { toast('已重新提交腾讯识别'); return reopen(boundId, { expectedRouteSeq: capturedSeq }); })
+        .catch((e: Error) => toast(friendlyApiError(e)));
+    }
+    const raw = (document.querySelector<HTMLInputElement>('#manualAttachTaskInput')?.value ?? '').trim();
+    if (!/^\d+$/.test(raw)) return void toast('请填腾讯云录音识别的任务号（数字）');
+    return void post(`/admin/lessons/${boundId}/audio-check`, { uploadId: boundUid, action: 'attachTask', taskId: Number(raw) })
+      .then(() => { toast('已接回原任务，几分钟内出结果'); return reopen(boundId, { expectedRouteSeq: capturedSeq }); })
+      .catch((e: Error) => toast(friendlyApiError(e)));
+  }
+  if (ds.vpreview && detail) {
+    return void openVersionPreview(ds.vpreview as 'original' | 'previous');
+  }
+  if (id === 'exitVersionPreview' && detail) {
+    previewSlot = null;
+    previewDoc = null;
+    previewLoading = false;
+    return void paintLesson(detail);
+  }
+  if ((id === 'openRollbackBtn' || id === 'rollbackPreviewBtn') && detail) {
+    if (!leaveEditor()) return;
+    const d = detail;
+    const capturedSeq = routeSeq;
+    return openRollbackDialog({
+      detail: d,
+      initialSlot: previewSlot,
+      onRollback: async (slot, expectedEditHash, expectedAudioVersion, expectedTargetVersion) => {
+        await post(`/admin/lessons/${d._id}/audio-rollback`, {
+          slot,
+          expectedEditHash,
+          expectedAudioVersion,
+          expectedTargetVersion,
+        });
+        const label = slot === 'original' ? originalLabel(d.versions?.original) : '上一版';
+        if (currentRouteDetailId === d._id && routeSeq === capturedSeq) {
+          previewSlot = null;
+          previewDoc = null;
+        }
+        toast(`已切换为「${label}」（刚退出的版本仍可随时恢复）`);
+        await reopen(d._id, { clearEditor: true, expectedRouteSeq: capturedSeq });
+      },
+      onRefresh: () => void reopen(d._id, { clearEditor: true, expectedRouteSeq: capturedSeq }),
+    });
+  }
+  if (id === 'removeManualBtn' && detail) {
+    if (!leaveEditor()) return;
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    const boundHash = detail.editHash ?? '';
+    const boundAudioVersion = detail.audioVersion ?? 0;
+    return openDangerConfirmDialog({
+      title: '移除这次手动上传？',
+      body: '移除后这节课恢复为「未录音」，对应的转写、家长总结和学情报告会删除，家长链接失效；已发给老师的飞书消息不会撤回。',
+      confirmLabel: '确认移除',
+      cancelLabel: '保留',
+      onConfirm: async () => {
+        await post(`/admin/lessons/${boundId}/audio-remove`, {
+          expectedEditHash: boundHash,
+          expectedAudioVersion: boundAudioVersion,
+        });
+        toast('已移除手动上传，恢复为未录音');
+        await reopen(boundId, { clearEditor: true, expectedRouteSeq: capturedSeq });
+      },
+    });
+  }
+  if (id === 'copyStaleDraft') {
+    const parts: string[] = [];
+    if (ed?.dirty) parts.push(`【转写】\n${joinLines(ed.lines)}`);
+    if (sed?.dirty) parts.push(`【${detail?.kind === 'meeting' ? '会议纪要' : '家长总结'}】\n${sed.text}`);
+    const txt = parts.length > 1
+      ? parts.join('\n\n---\n\n')
+      : ed?.dirty
+        ? joinLines(ed.lines)
+        : sed?.dirty
+          ? sed.text
+          : ed
+            ? joinLines(ed.lines)
+            : (sed?.text ?? '');
+    return void copy(txt, '你改的内容');
+  }
+  if (id === 'loadNewVersion' && detail) {
+    const boundId = detail._id;
+    const capturedSeq = routeSeq;
+    if (dirty() && !confirm('放弃你在旧版本上的修改，载入新版本？')) return;
+    return void reopen(boundId, { clearEditor: true, expectedRouteSeq: capturedSeq });
+  }
   // 课程
   if (ds.id) return void (location.hash = `#/lessons/${ds.id}`);
   if (id === 'loadMore') return void loadLessons(true).catch((e: Error) => toast(e.message));
@@ -1365,17 +2862,44 @@ document.addEventListener('click', (event) => {
     }
     return;
   }
-  if (id === 'edStart') return (ed = { id: detail!._id, lines: parseLines(detail!.transcript ?? ''), undo: [], dirty: false }), renderTab();
+  if (id === 'edStart' && !previewSlot) {
+    const initTx = detail!.transcript ?? '';
+    ed = {
+      instanceId: ++editorInstanceSeq,
+      id: detail!._id,
+      audioVersion: detail!.audioVersion ?? 0,
+      baseHash: sha256Sync(initTx),
+      lines: parseLines(initTx),
+      undo: [],
+      dirty: false,
+      rev: 0,
+    };
+    return renderTab();
+  }
   if (id === 'edCancel') return void (leaveEditor() && ((ed = null), hidePop(), renderTab()));
-  if (id === 'edUndo' && ed?.undo.length) return (ed.lines = ed.undo.pop()!), (ed.dirty = true), renderTab();
+  if (id === 'edUndo' && ed?.undo.length) return (ed.lines = ed.undo.pop()!), (ed.dirty = true), (ed.rev++), renderTab();
   if (id === 'edSave') {
-    (el as HTMLButtonElement).disabled = true;
-    return void saveTranscript().catch((e: Error) => { toast(e.message); (el as HTMLButtonElement).disabled = false; });
+    if (versionStale || !ed) return;
+    const saveBtn = el as HTMLButtonElement;
+    const snapEd = ed;
+    saveBtn.disabled = true;
+    return void saveTranscript().catch((e: Error) => {
+      toast(friendlyApiError(e));
+      if (ed === snapEd && !versionStale) saveBtn.disabled = false;
+    });
   }
   if (ds.who && ed) return renameForm(Number(ds.who), el);
-  if (id === 'sumUndo' && sed?.undo.length) return (sed.text = sed.undo.pop()!), (sed.dirty = true), renderTab(), queueSummarySave(0);
-  if (id === 'dltxt') return download(new Blob([detail!.transcript ?? ''], { type: 'text/plain;charset=utf-8' }), `${detail!.fileName}_转写.txt`);
-  if (id === 'copySummary') return void copy(sed?.text || detail!.editedSummary || detail!.summary || '', detail!.kind === 'meeting' ? '会议纪要' : '家长总结');
+  if (id === 'sumUndo' && sed?.undo.length) return (sed.text = sed.undo.pop()!), (sed.dirty = true), (sed.rev++), renderTab(), queueSummarySave(0);
+  if (id === 'dltxt') {
+    const text = previewSlot && previewDoc ? (previewDoc.transcript ?? '') : (detail!.transcript ?? '');
+    return download(new Blob([text], { type: 'text/plain;charset=utf-8' }), `${detail!.fileName}_转写.txt`);
+  }
+  if (id === 'copySummary') {
+    const text = previewSlot && previewDoc
+      ? (previewDoc.editedSummary || previewDoc.summary || '')
+      : (sed?.text || detail!.editedSummary || detail!.summary || '');
+    return void copy(text, detail!.kind === 'meeting' ? '会议纪要' : '家长总结');
+  }
   if (ds.copy) return void copy(ds.copy, '报告链接');
   if (ds.admin) {
     if (!confirm(`把 ${ds.name} 设为超级管理员？他将能看到所有老师的录音和报告，并能修改提示词。`)) return;
@@ -1383,16 +2907,20 @@ document.addEventListener('click', (event) => {
   }
   if (ds.unadmin) return void api(`/admin/admins/${ds.unadmin}`, { method: 'DELETE' }).then(showAdmins).catch((e: Error) => toast(e.message));
   if (id === 'tencentResubmit' || id === 'tencentLink') {
+    const boundId = detail!._id;
+    const capturedSeq = routeSeq;
     const tencent = id === 'tencentResubmit' ? 'resubmit' : (document.querySelector<HTMLInputElement>('#tencentTask')?.value ?? '').trim();
     if (id === 'tencentLink' && !/^\d+$/.test(tencent)) return void toast('请填腾讯云录音识别的任务号（数字）');
-    if (id === 'tencentResubmit' && !confirm('确认腾讯云里没有这节课的任务？已收单再提交会重复扣费。')) return;
-    return void post(`/admin/lessons/${detail!._id}/retry`, { tencent })
-      .then(() => { toast(id === 'tencentResubmit' ? '已重新提交腾讯识别' : '已接回原任务，几分钟内出结果'); return reopen(detail!._id); })
+    if (id === 'tencentResubmit' && !confirm('确认腾讯云里没有这节课的任务？已有任务再提交会重复扣费。')) return;
+    return void post(`/admin/lessons/${boundId}/retry`, { tencent })
+      .then(() => { toast(id === 'tencentResubmit' ? '已重新提交腾讯识别' : '已接回原任务，几分钟内出结果'); return reopen(boundId, { expectedRouteSeq: capturedSeq }); })
       .catch((e: Error) => toast(e.message));
   }
   if (id === 'retry') {
-    return void post(`/admin/lessons/${detail!._id}/retry`, {})
-      .then(() => { toast('已重新开始处理，几分钟内出结果'); return reopen(detail!._id); })
+    const boundId = detail!._id;
+    const capturedSeq = routeSeq;
+    return void post(`/admin/lessons/${boundId}/retry`, {})
+      .then(() => { toast('已重新开始处理，几分钟内出结果'); return reopen(boundId, { expectedRouteSeq: capturedSeq }); })
       .catch((e: Error) => toast(e.message));
   }
   // 总结风格
@@ -1429,6 +2957,7 @@ document.addEventListener('input', (event) => {
   if (target.classList.contains('sumed') && sed) {
     sed.text = target.textContent ?? '';
     sed.dirty = true;
+    sed.rev++;
     queueSummarySave();
   }
   if (target.classList.contains('tx') && ed) {
@@ -1455,10 +2984,17 @@ document.addEventListener('change', (event) => {
     const t = teacherList.find((x) => x.openId === target.value);
     return setView(t ?? null);
   }
+  if (target.id === 'mStageSel') {
+    list.stage = target.value;
+    renderHead();
+    updateNavCounts();
+    loadLessons().catch((e: Error) => toast(e.message));
+  }
   const filter = target.dataset.filter as FilterKey | undefined;
   if (filter) {
     list[filter] = target.value;
     renderHead();
+    updateNavCounts();
     loadLessons().catch((e: Error) => toast(e.message));
   }
   if (target.id === 'srcLesson') pr.lessonId = target.value;
@@ -1508,17 +3044,23 @@ interface Boot {
   me: { name: string; role: 'admin' | 'teacher'; openId: string; expiresAt: number };
   people: LessonPerson[] | null;
   lessons: Row[] | null;
+  page?: LessonsPage | null;
   risks?: RiskListRow[] | null;
   riskDetail?: { id: string; status: number; data?: RiskDetail } | null;
 }
 
 /** 打开时一次拿齐：是谁、老师和学生名单、课程列表第一页或课堂回看首屏数据（直接打开某节课时不要列表） */
-function useBoot({ me, people: named, lessons, risks: bootRisks, riskDetail }: Boot, old: boolean) {
+function useBoot({ me, people: named, lessons, page: bootPage, risks: bootRisks, riskDetail }: Boot, old: boolean) {
   if (old && !(me.expiresAt > Date.now())) throw new Error('这次登录已经过期，上次的内容不能再看');
+  void uploads.ensureOwner().then(() => {
+    if ($('#rows')) paintRows(list.rows, list.more, list.page);
+    else if (detail && currentRouteDetailId === detail._id) refreshDetailProgressSlot();
+  });
   teacherListFailed = !named;
   if (named) needPeople = false;
   const people = named ?? allPeople; // 名单没取到：先用本机那份
-  const rows = lessons && { rows: lessons, more: !old && lessons.length === 50 };
+  const more = !old && (bootPage ? Boolean(bootPage.nextCursor) : (lessons?.length ?? 0) === 50);
+  const rows = lessons && { rows: lessons, more, page: bootPage ?? null };
   const teachers = [...new Map(people.filter((p) => p.teacherOpenId).map((p) => [p.teacherOpenId, p.teacherName])).entries()]
     .map(([openId, name]) => ({ openId, name })).sort((a, b) => zhSort(a.name, b.name));
   const who = JSON.stringify(me);
@@ -1541,14 +3083,20 @@ function useBoot({ me, people: named, lessons, risks: bootRisks, riskDetail }: B
   if (names && $('#riskViewAs')) $('#riskViewAs').innerHTML = viewOptions();
   if (!$('#rows')) return;
   if (names) renderHead();
-  if (rows && list.seq === 0) paintRows(rows.rows, rows.more); // 还没搜索、筛选、翻页过
+  if (rows && list.seq === 0) {
+    paintRows(rows.rows, rows.more, rows.page);
+    if (!old && rows.page?.stale && !autoSyncedSession) {
+      autoSyncedSession = true;
+      void triggerScheduleSync(false);
+    }
+  }
 }
 
 let shown = '';
 if (!/\/(index\.html)?$/.test(location.pathname)) { /* 少了末尾斜杠的正在跳转（admin/index.html），别白问一次 */ }
 else if (!token) showLogin();
 else {
-  snapshot.use(token, dirty);
+  snapshot.use(token, () => dirty() || uploads.hasLive());
   keepPages();
   const riskBootMatch = location.hash.match(/^#\/risks(?:\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}))?$/);
   if (riskBootMatch) {
@@ -1561,8 +3109,11 @@ else {
     });
   } else {
     const onList = !/^#\/(lessons\/.|risks|styles|prompts|admins)/.test(location.hash);
-    show<Boot>(`/admin/boot${onList ? '?lessons=1' : ''}`, useBoot, (b) => ({ me: b.me, people: b.people, lessons: b.lessons }), () => {
-      if (list.seq === 0 && $('#more')) { list.more = list.rows.length === 50; $('#more').hidden = !list.more; }
+    show<Boot>(`/admin/boot${onList ? '?lessons=1' : ''}`, useBoot, (b) => ({ me: b.me, people: b.people, lessons: b.lessons, page: b.page ?? null }), () => {
+      if (list.seq === 0 && $('#more')) {
+        list.more = list.page ? Boolean(list.page.nextCursor) : list.rows.length === 50;
+        $('#more').hidden = !list.more;
+      }
     }).catch((error: Error) => {
       if (token) app.innerHTML = `<div class="login"><div class="card err">${esc(error.message)}</div></div>`;
     });
