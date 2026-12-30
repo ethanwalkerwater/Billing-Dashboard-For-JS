@@ -335,16 +335,17 @@ test("没开 step-5（线上现状）：DeepSeek 抽档案请求出错当场重�
   assert.ok(!p.some((x) => x.stage === "failed" || "attempts" in x));
 });
 
-test("合并反馈补档冲突（抽档案期间老师改了转写）：不写回，重读源课按新转写再抽一次，本次报告用新转写的档案", async () => {
+test("合并反馈补档期间改了转写，停止生成并等待重选，不反复跑模型", async () => {
   const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, updatedAt: 5, ...extra });
   const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
   const fixed = "[老师 00:00-00:05] 改过的转写，按新的来。";
   const calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(base.transcript) } })], backfillConflict: { transcript: fixed, archive: null } });
   await main({ action: "tick", lessonId: merged._id });
   const extracts = ai(calls).filter((c) => c.body!.includes("切成环节"));
-  assert.equal(extracts.length, 2, "旧转写抽一次，冲突后按新转写再抽一次");
-  assert.ok(extracts[1].body!.includes("改过的转写"));
-  assert.ok(patches(calls).some((x) => x.stage === "done"));
+  assert.equal(extracts.length, 1);
+  assert.equal(ai(calls).length, 1);
+  assert.ok(patches(calls).some(x => x.stage === "failed" && x.error === "SOURCES_CHANGED" && x.attempts === L.MAX_ATTEMPTS));
+  assert.ok(!patches(calls).some(x => x.stage === "done"));
 });
 
 test("总结模型：step-5 已成功、只是记模型名写库失败 → 不当成 step-5 失败，不再花一次 DeepSeek", async () => {

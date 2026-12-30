@@ -27,7 +27,7 @@ if (fs.existsSync(envFile)) {
   }
 }
 
-const { parseTranscript, batches, verifyForTeacher, isTeacherCandidate, hash } = require(
+const { parseTranscript, batches, verifyForTeacher, isTeacherCandidate } = require(
   path.join(appRoot, "functions/classroom-api/review/analyze.cjs"),
 );
 const { rest, matchSourceTranscript, TABLE } = require(
@@ -48,7 +48,7 @@ async function main() {
   for (let offset = 0; ; offset += 500) {
     const page = await rest(
       "classroom_lessons",
-      `startAt=gt.${since}&audioDeletedAt=is.null&kind=in.(lesson,adhoc)&select=_id,student,teacherName,transcript,rawTranscript&order=startAt.desc&limit=500&offset=${offset}`,
+      `startAt=gt.${since}&audioDeletedAt=is.null&kind=in.(lesson,adhoc)&select=_id,generation,student,teacherName,transcript,rawTranscript&order=startAt.desc&limit=500&offset=${offset}`,
     );
     lessons.push(...page);
     if (page.length < 500) break;
@@ -98,7 +98,7 @@ async function main() {
         }
 
         const matched = matchSourceTranscript(doc, review.source_hash);
-        if (!matched || hash(matched) !== review.source_hash) {
+        if (!matched) {
           console.warn("[skip-hash-mismatch]", review.lesson_id, review.source_hash);
           stats.skippedHash++;
           continue;

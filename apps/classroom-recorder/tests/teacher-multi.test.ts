@@ -30,13 +30,13 @@ const req = async (method: string, path: string, body?: unknown): Promise<any> =
 test("App 课表：contains 查回来本地再确认；合上的课另一位老师在录，给同一份、报整理中", async () => {
   calls.length = 0;
   const at = Date.now() + 3_600_000;
-  const rec = (record_id: string, 老师: unknown) => ({ record_id, fields: { 老师, 上课时间: at, 下课时间: at + 3_600_000, 课程类型: "IG数学", 老师课程ID: "10:00-11:00｜小雨｜IG数学｜1v1" } });
+  const rec = (record_id: string, 老师: unknown) => ({ record_id, fields: { 老师, 上课时间: at, 下课时间: at + 3_600_000, 课程类型: "IG数学", 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜IG数学｜1v1" } });
   handler = (url, method) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
     if (url.includes("/records/search")) return feishu({ items: [rec("recA", ["王", "牛"]), rec("recB", ["牛二"]), rec("recC", "牛"), rec("recD", null)], has_more: false });
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_lessons") && method === "GET") {
-      return ok(url.includes("_id=in.") ? [{ _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", stage: "recording", attempts: 0 }] : []);
+      return ok(url.includes("_id=in.") ? [{ _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", student: "小雨", studentIds: ["recStudent"], stage: "recording", attempts: 0 }] : []);
     }
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   };
@@ -56,13 +56,13 @@ test("App 课表：contains 查回来本地再确认；合上的课另一位老�
 
 test("合并反馈：合上的课另一位老师录的也能合，课表上没有我的不行", async () => {
   const sources = [
-    { _id: "recA", teacherOpenId: "ou_wang", student: "小雨", course: "IG数学", kind: "lesson", stage: "done", startAt: Date.now() - 3_600_000, endAt: Date.now() },
-    { _id: "recB", teacherOpenId: "ou_niu", student: "小雨", course: "IG数学", kind: "lesson", stage: "done", startAt: Date.now() - 7_200_000, endAt: Date.now() - 3_600_000 },
+    { _id: "recA", teacherOpenId: "ou_wang", student: "小雨", studentIds: ["recStudent"], course: "IG数学", kind: "lesson", stage: "done", startAt: Date.now() - 3_600_000, endAt: Date.now() },
+    { _id: "recB", teacherOpenId: "ou_niu", student: "小雨", studentIds: ["recStudent"], course: "IG数学", kind: "lesson", stage: "done", startAt: Date.now() - 7_200_000, endAt: Date.now() - 3_600_000 },
   ];
   let teachers: unknown = ["王", "牛"];
   handler = (url, method) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers, 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜英语" } } });
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_lessons") && method === "GET") return ok(url.includes("_id=in.") ? sources : url.includes("select=stage") ? [{ stage: "summarizing" }] : []);
     if (url.includes("classroom_lessons") && method === "POST") return ok(null, 201);
@@ -84,11 +84,11 @@ test("合并反馈：合上的课另一位老师录的也能合，课表上没�
 });
 
 test("总结私信：合上的课课上列出的老师都收到（每人一个 uuid）；没账号的告诉管理员；没全部送达不记送达", async () => {
-  const doc = { _id: "recA", teacherOpenId: "ou_tang", teacherName: "唐老师", student: "小宇", course: "英语", kind: "lesson", startAt: 0, stage: "done", attempts: 0, summary: "总结", reportToken: "T".repeat(32), notify: null, notifiedAt: null };
+  const doc = { _id: "recA", teacherOpenId: "ou_tang", teacherName: "唐老师", student: "小宇", studentIds: ["recStudent"], course: "英语", kind: "lesson", startAt: 0, stage: "done", attempts: 0, summary: "总结", reportToken: "T".repeat(32), notify: null, notifiedAt: null };
   let failLi = false;
   const fake = (row: Record<string, unknown>) => (url: string, method: string, body?: string) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["唐", "李", "赵"] } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["唐", "李", "赵"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小宇｜英语" } } });
     if (url.includes("/tables/tt/records")) return feishu({ has_more: false, items: [
       { record_id: "t1", fields: { 姓名: "唐老师", 课表名: "唐", 飞书账号: [{ id: "ou_tang" }] } },
       { record_id: "t2", fields: { 姓名: "李老师", 课表名: "李", 飞书账号: [{ id: "ou_li" }] } },
@@ -134,11 +134,11 @@ test("总结私信：合上的课课上列出的老师都收到（每人一个 u
 });
 
 test("后台单节：合上的课课表上有这位老师也能看；管理员切到别人视角时不带自己的课表名", async () => {
-  const doc = { _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", kind: "lesson", student: "小雨", course: "IG数学", startAt: 0, endAt: 3_600_000, stage: "done", attempts: 0, mergedFileId: null, reportToken: null };
+  const doc = { _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", kind: "lesson", student: "小雨", studentIds: ["recStudent"], course: "IG数学", startAt: 0, endAt: 3_600_000, stage: "done", attempts: 0, mergedFileId: null, reportToken: null };
   let teachers: unknown = ["王", "牛"], who = { openId: "ou_niu", scheduleName: "牛" };
   handler = (url, method) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers, 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜英语" } } });
     if (url.includes("classroom_admin_sessions")) return ok([{ _id: sha256("tok"), name: "牛老师", expiresAt: Date.now() + 60_000, ...who }]);
     if (url.includes("classroom_admins")) return ok([]);
     if (url.includes("classroom_lessons") && method === "GET") return ok([doc]);
@@ -160,6 +160,7 @@ test("后台打开一次拿齐：老师只拿到自己的名单和课；管理�
   handler = (url, method) => {
     if (url.includes("classroom_admin_sessions")) return ok([{ _id: sha256("tok"), name: "本人", scheduleName: "牛", openId, expiresAt }]);
     if (url.includes("classroom_admins")) return ok([]);
+    if (url.endsWith("/rpc/admin_lessons_page")) return Response.json({ code: "PGRST202" }, { status: 404 });
     if (method === "GET" && /classroom_lesson_people|classroom_lessons/.test(url)) return ok([]);
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   };
@@ -199,8 +200,8 @@ test("内容摘要校验（x-etag）与学生档案单次状态查询：未变�
     if (url.includes("wb_students") || url.includes("wb_config") || url.includes("wb_marks") || url.includes("wb_todos") || url.includes("wb_grades") || url.includes("wb_monthly") || url.includes("wb_milestones") || url.includes("classroom_lesson_people")) return ok([]);
     if (url.includes("/object/sign/classroom/")) return ok({ fullSignedURL: `https://storage/audio?sign=${calls.length}` });
     if (method === "GET" && url.includes("classroom_lessons")) {
-      if (url.includes("_id=eq.recA")) return ok([{ _id: "recA", teacherOpenId: "ou_niu", teacherName: "牛", student: "小雨", course: "数学", kind: "lesson", startAt: now, endAt: now + 3_600_000, stage: "done", attempts: 0, mergedFileId: "recA/merged.mp3", transcript: "老师：好", summary, reportToken: null }]);
-      if (url.includes("_id=in.")) return ok([{ _id: "recL1001", kind: "lesson", stage: "done", attempts: 0, report: { topic: "函数", mastery: [{ name: "一次函数", status: "基本掌握", evidence: "ok" }] }, summary: "好", reportToken: null }]);
+      if (url.includes("_id=eq.recA")) return ok([{ _id: "recA", teacherOpenId: "ou_niu", teacherName: "牛", student: "小雨", studentIds: ["recStudent"], course: "数学", kind: "lesson", startAt: now, endAt: now + 3_600_000, stage: "done", attempts: 0, mergedFileId: "recA/merged.mp3", transcript: "老师：好", summary, reportToken: null }]);
+      if (url.includes("_id=in.")) return ok([{ _id: "recL1001", student: "小雨", studentIds: ["recStu01"], kind: "lesson", stage: "done", attempts: 0, report: { topic: "函数", mastery: [{ name: "一次函数", status: "基本掌握", evidence: "ok" }] }, summary: "好", reportToken: null }]);
       return ok([]);
     }
     throw new Error(`没有预料到的请求 ${method} ${url}`);
@@ -223,6 +224,7 @@ test("内容摘要校验（x-etag）与学生档案单次状态查询：未变�
   // /wb/boot 未变化忽略 now 差异，直接回 unchanged + 新 now
   const b1 = await call("/wb/boot");
   assert.ok(b1.headers.etag);
+  assert.ok(calls.some(c => c.url.includes("limit=20000") && c.url.includes("stage=not.in.(empty,removed)")));
   const b2 = await call("/wb/boot", { "x-etag": b1.headers.etag });
   assert.equal(b2.headers["x-unchanged"], "1");
   assert.equal(JSON.parse(b2.body).unchanged, true);
@@ -233,7 +235,7 @@ test("内容摘要校验（x-etag）与学生档案单次状态查询：未变�
   const p1 = await call("/wb/students/recStu01");
   const lessonQueries = calls.map((c) => c.url).filter((u) => u.includes("/classroom_lessons?"));
   assert.equal(lessonQueries.length, 2, "只查本学生的 own + merged，不再全表扫 lessonStates");
-  assert.ok(lessonQueries.every((u) => !u.includes("limit=20000")));
+  assert.ok(lessonQueries.every((u) => !u.includes("limit=20000") && u.includes("stage=not.in.(empty,removed)")));
   assert.equal(JSON.parse(p1.body).lessons.rows[0][10], "g");
   const p2 = await call("/wb/students/recStu01", { "x-etag": p1.headers.etag });
   assert.equal(p2.headers["x-unchanged"], "1");
@@ -244,7 +246,7 @@ test("第一次碰到课表课：课表上有我才建档（两位 / 一位 / �
   let row: Record<string, unknown> | undefined, teachers: unknown, lost = false;
   handler = (url, method, body) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers, 上课时间: Date.now(), 课程类型: "IG数学", 老师课程ID: "10:00-11:00｜小雨｜IG数学｜1v1" } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers, 上课时间: Date.now(), 课程类型: "IG数学", 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜IG数学｜1v1" } } });
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_lessons") && method === "GET") return ok(url.includes("attempts=lt.") || !row ? [] : [row]);
     if (url.includes("classroom_lessons") && method === "POST") { row = { ...JSON.parse(body!)[0], ...(lost ? { teacherOpenId: "ou_wang" } : {}) }; return ok(null, 201); }
@@ -268,12 +270,13 @@ test("第一次碰到课表课：课表上有我才建档（两位 / 一位 / �
 });
 
 test("App 里改总结、标已复制：合上的课课表上的老师都能改同一份", async () => {
-  const row = { _id: "recA", teacherOpenId: "ou_wang", kind: "lesson", stage: "done" };
+  const row = { _id: "recA", teacherOpenId: "ou_wang", student: "小雨", studentIds: ["recStudent"], kind: "lesson", stage: "done" };
   let teachers: unknown = ["王", "牛"];
   const patches: string[] = [];
   handler = (url, method, body) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: teachers, 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜英语" } } });
+    if (url.includes("save_lesson_summary_guarded")) { patches.push(body!); return ok(true); }
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_lessons") && method === "GET") return ok([row]);
     if (url.includes("classroom_lessons") && method === "PATCH") { patches.push(body!); return ok([row]); } // 和线上 PostgREST 一样回写入的行
@@ -317,11 +320,11 @@ test("工作台：合上的课第二位老师也看得到课和学生；教务�
 });
 
 test("总结私信：读课表失败时先发录课老师、名单记待定，下一轮补上；按姓名也认人；没账号的提醒只在定名单那次发", async () => {
-  const base = { _id: "recA", teacherOpenId: "ou_tang", teacherName: "唐老师", student: "小宇", course: "英语", kind: "lesson", startAt: 0, stage: "done", attempts: 0, summary: "总结", reportToken: "T".repeat(32), notifiedAt: null };
+  const base = { _id: "recA", teacherOpenId: "ou_tang", teacherName: "唐老师", student: "小宇", studentIds: ["recStudent"], course: "英语", kind: "lesson", startAt: 0, stage: "done", attempts: 0, summary: "总结", reportToken: "T".repeat(32), notifiedAt: null };
   let scheduleDown = false, row: Record<string, unknown> = {}, winFill = true;
   handler = (url, method) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return scheduleDown ? ok({ code: 1254290, msg: "限流" }) : feishu({ record: { record_id: "recA", fields: { 老师: ["唐", "李", "赵"] } } });
+    if (url.includes("/tables/table/records/recA")) return scheduleDown ? ok({ code: 1254290, msg: "限流" }) : feishu({ record: { record_id: "recA", fields: { 老师: ["唐", "李", "赵"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小宇｜英语" } } });
     if (url.includes("/tables/tt/records")) return feishu({ has_more: false, items: [
       { record_id: "t1", fields: { 姓名: "唐老师", 课表名: "唐", 飞书账号: [{ id: "ou_tang" }] } },
       { record_id: "t2", fields: { 姓名: "李", 课表名: "小李", 飞书账号: [{ id: "ou_li" }] } }, // 课表上写的是姓名
@@ -364,10 +367,10 @@ test("总结私信：读课表失败时先发录课老师、名单记待定，�
 });
 
 test("总结私信：两个兜底同时首发，输的那个不再提醒管理员「没有飞书账号」", async () => {
-  const doc = { _id: "recA", teacherOpenId: "ou_tang", teacherName: "唐老师", student: "小宇", course: "英语", kind: "lesson", startAt: 0, stage: "done", attempts: 0, summary: "总结", reportToken: "T".repeat(32), notify: null, notifiedAt: null };
+  const doc = { _id: "recA", teacherOpenId: "ou_tang", teacherName: "唐老师", student: "小宇", studentIds: ["recStudent"], course: "英语", kind: "lesson", startAt: 0, stage: "done", attempts: 0, summary: "总结", reportToken: "T".repeat(32), notify: null, notifiedAt: null };
   handler = (url, method) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["唐", "赵"] } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["唐", "赵"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小宇｜英语" } } });
     if (url.includes("/tables/tt/records")) return feishu({ has_more: false, items: [{ record_id: "t3", fields: { 姓名: "赵老师", 课表名: "赵" } }] });
     if (url.includes("/im/v1/messages")) return feishu({});
     if (url.includes("classroom_lessons") && method === "GET") return ok(url.includes("notifiedAt=is.null") ? [doc] : [{ notify: { uuid: "cls-recA-bbbbbbbb", text: "正文", firstAt: Date.now() }, notifiedAt: null }]);
@@ -386,7 +389,12 @@ test("App 里改总结：带 base 时和后台一样对不上就 STALE；旧 App
   handler = (url, method, body) => {
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_lessons") && method === "GET") return ok([row]);
-    if (url.includes("classroom_lessons") && method === "PATCH") { patches.push(body!); return ok(null, 204); }
+    if (url.includes("save_lesson_summary_guarded")) {
+      const rpc = JSON.parse(body!);
+      if (rpc.p_require_base && rpc.p_expected_base !== sha256(row.editedSummary ?? row.summary)) return ok(false);
+      patches.push(body!);
+      return ok(true);
+    }
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   };
   assert.equal((await req("PUT", "/lessons/recA/summary", { text: "我改的", base: sha256("原总结") })).statusCode, 200);
@@ -401,11 +409,11 @@ test("App 里改总结：带 base 时和后台一样对不上就 STALE；旧 App
 
 test("合上的课对方那份一点录音都没收到、也没在传：第一块时接管给这位老师（条件写入只一人成功）；收到过录音或刚开始传的不抢", async () => {
   const now = Date.now();
-  const other = { _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", kind: "lesson", student: "小雨", course: "IG数学", startAt: now - 3_600_000, endAt: now, device: "devW", attempts: 0, lockedUntil: 0, createdAt: now - 3_600_000, updatedAt: now - 60_000 };
+  const other = { _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", kind: "lesson", student: "小雨", studentIds: ["recStudent"], course: "IG数学", startAt: now - 3_600_000, endAt: now, device: "devW", attempts: 0, lockedUntil: 0, createdAt: now - 3_600_000, updatedAt: now - 60_000 };
   let row: Record<string, unknown> = {}, blocks: unknown[] = [], segments: unknown[] = [], win = true;
   handler = (url, method, body) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["王", "牛"] } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["王", "牛"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜英语" } } });
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_segments")) return ok(segments);
     if (url.includes("/object/list/classroom")) return ok({ objects: blocks });
@@ -501,10 +509,10 @@ test("登录：老师信息「课表名」带首尾空格，App 和后台 / 工�
 
 test("接管也适用于整段直传：对方那份判了没录到，这位老师的 upload-url 接管后照常签到地址", async () => {
   const now = Date.now();
-  const row: Record<string, unknown> = { _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", kind: "lesson", student: "小雨", course: "IG数学", startAt: now - 3_600_000, endAt: now, device: "devW", attempts: 0, lockedUntil: 0, createdAt: now - 3_600_000, updatedAt: now - 60_000, stage: "empty", audioSec: 0, partsAt: null };
+  const row: Record<string, unknown> = { _id: "recA", teacherOpenId: "ou_wang", teacherName: "王芳", kind: "lesson", student: "小雨", studentIds: ["recStudent"], course: "IG数学", startAt: now - 3_600_000, endAt: now, device: "devW", attempts: 0, lockedUntil: 0, createdAt: now - 3_600_000, updatedAt: now - 60_000, stage: "empty", audioSec: 0, partsAt: null };
   handler = (url, method, body) => {
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["王", "牛"] } } });
+    if (url.includes("/tables/table/records/recA")) return feishu({ record: { record_id: "recA", fields: { 老师: ["王", "牛"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] }, 老师课程ID: "10:00-11:00｜小雨｜英语" } } });
     if (url.includes("classroom_sessions")) return ok([session]);
     if (url.includes("classroom_segments")) return ok([]);
     if (url.includes("classroom_lessons") && method === "GET") return ok([row]);

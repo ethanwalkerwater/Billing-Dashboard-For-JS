@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { AUDIO_KEEP_MS } from "./logic";
+import { AUDIO_KEEP_MS, isValidLessonAudioKey } from "./logic";
 
 /**
  * 老师端「课堂回看」纯逻辑（无 IO）：
@@ -75,10 +75,7 @@ export function riskAudioTtlSec(startAt: number, now: number): number {
   return Math.max(1, Math.min(3600, remain));
 }
 
-export function isPlayableAudioFile(lessonId: string, mergedFileId?: string | null): boolean {
-  if (!mergedFileId) return false;
-  return mergedFileId === `${lessonId}/merged.mp3` || mergedFileId === `${lessonId}/early.mp3`;
-}
+export const isPlayableAudioFile = isValidLessonAudioKey;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 

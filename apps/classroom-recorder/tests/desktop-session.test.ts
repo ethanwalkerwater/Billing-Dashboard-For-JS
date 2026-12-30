@@ -38,7 +38,7 @@ test("旧版照常读会话，新版首次升级；后台续期只读飞书，�
     }
     if (url.includes("/classroom_sessions")) return Response.json(sessionExists ? [teacher] : []);
     if (url.includes("/classroom_lessons")) {
-      return Response.json(url.includes("_id=in.") ? [{ _id: "recA", stage: "done", summary: "总结", reportToken: "report" }] : []);
+      return Response.json(url.includes("_id=in.") ? [{ _id: "recA", teacherOpenId: teacher.openId, student: "小雨", stage: "done", summary: "总结", reportToken: "report" }] : []);
     }
     throw new Error(`意外调用 ${url}`);
   });

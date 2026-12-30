@@ -27,6 +27,7 @@ import * as L from "../../src/server/logic";
 import * as D from "../../src/server/local-diar";
 import * as R from "../../src/server/risks";
 import type { LessonDoc, Stage } from "../../src/server/logic";
+import * as manual from "./manual-upload";
 import { formRoute, workbenchRoute } from "./workbench";
 import { issueSession, readSession, SESSION_RENEW_MS, type Session } from "./session";
 
@@ -78,16 +79,22 @@ export async function pgRpc<T = any>(fn: string, params: Record<string, unknown>
     body: JSON.stringify(params),
   });
   const text = await response.text();
-  if (!response.ok) throw new Error(`数据库 RPC ${fn} 失败：${response.status} ${text.slice(0, 300)}`);
+  if (!response.ok) {
+    let detail;
+    try { detail = JSON.parse(text); } catch { /* 网关也可能返回纯文本 */ }
+    throw Object.assign(new Error(`数据库 RPC ${fn} 失败：${response.status} ${text.slice(0, 300)}`), {
+      code: detail?.code, reason: String(detail?.message ?? (detail ? "" : text)).slice(0, 300), status: response.status,
+    });
+  }
   return (text ? JSON.parse(text) : null) as T;
 }
 /**
  * 录音存 PostgreSQL 环境的 Storage 桶 `classroom`（node-sdk 的 uploadFile 在 PG 环境报 STORAGE_NOT_SUPPORTED），
  * 接口同 tcb CLI 的 `storage objects`：/v1/storages/object/…，同样用 API Key 鉴权。对象名 = `{lessonId}/{文件}`。
  */
-const STORAGE = () => `https://${requireEnv("CLOUDBASE_ENV_ID")}.api.tcloudbasegateway.com/v1/storages`;
-const BUCKET = "classroom";
-const storageAuth = () => ({ authorization: `Bearer ${requireEnv("CLOUDBASE_API_KEY")}` });
+export const STORAGE = () => `https://${requireEnv("CLOUDBASE_ENV_ID")}.api.tcloudbasegateway.com/v1/storages`;
+export const BUCKET = "classroom";
+export const storageAuth = () => ({ authorization: `Bearer ${requireEnv("CLOUDBASE_API_KEY")}` });
 export async function putObject(name: string, bytes: Buffer, contentType = "audio/mpeg", signal?: AbortSignal): Promise<string> {
   const response = await fetch(`${STORAGE()}/object/${BUCKET}/${name}`, { method: "PUT", headers: { ...storageAuth(), "content-type": contentType }, body: new Uint8Array(bytes), signal });
   if (!response.ok) throw new Error(`存储录音失败：${response.status} ${(await response.text()).slice(0, 200)}`);
@@ -95,18 +102,19 @@ export async function putObject(name: string, bytes: Buffer, contentType = "audi
 }
 async function readObject(name: string, signal?: AbortSignal) {
   const response = await fetch(`${STORAGE()}/object/authenticated/${BUCKET}/${name}`, { headers: storageAuth(), signal });
-  if (!response.ok) throw new Error(`下载分段失败：${name} ${response.status}`);
+  if (!response.ok) throw Object.assign(new Error(`下载分段失败：${name} ${response.status}`), { status: response.status });
   return response;
 }
 export async function getObject(name: string): Promise<Buffer> {
   return Buffer.from(await (await readObject(name)).arrayBuffer());
 }
 
-async function* downloadParts(parts: string[]) {
+async function* downloadParts(parts: string[], signal?: AbortSignal) {
   for (let i = 0; i < parts.length; i += 10) {
     const controller = new AbortController();
     try {
-      const batch = await Promise.all(parts.slice(i, i + 10).map((name) => readObject(name, controller.signal)));
+      const cancel = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      const batch = await Promise.all(parts.slice(i, i + 10).map((name) => readObject(name, cancel)));
       for (const part of batch) {
         if (part.body) yield* Readable.fromWeb(part.body as NodeReadableStream);
       }
@@ -117,24 +125,24 @@ async function* downloadParts(parts: string[]) {
 }
 
 /** 按顺序流式写到临时文件，再按已知长度上传；下载和上传都保持背压。 */
-export async function concatObjects(name: string, parts: string[], contentType = "audio/mpeg", expectSha256?: string): Promise<number> {
+export async function concatObjects(name: string, parts: string[], contentType = "audio/mpeg", expectSha256?: string, signal?: AbortSignal): Promise<number> {
   const directory = await mkdtemp(join(tmpdir(), "classroom-audio-"));
   const file = join(directory, "audio");
   try {
-    await pipeline(downloadParts(parts), createWriteStream(file));
+    await pipeline(downloadParts(parts, signal), createWriteStream(file), { signal });
     const { size } = await stat(file);
     // 分块拼出来的必须和老师电脑上的整节一模一样，否则不交给转写
     if (expectSha256) {
       const hash = createHash("sha256");
-      for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+      for await (const chunk of createReadStream(file, { signal })) hash.update(chunk as Buffer);
       if (hash.digest("hex") !== expectSha256) throw new Error("拼好的录音和老师电脑上的校验值不一致");
     }
     // Node 20 fetch 在大文件流式 PUT 时仍会积累大量外部内存。
     const request = https.request(`${STORAGE()}/object/${BUCKET}/${name}`, {
-      method: "PUT", headers: { ...storageAuth(), "content-type": contentType, "content-length": String(size) },
+      method: "PUT", signal, headers: { ...storageAuth(), "content-type": contentType, "content-length": String(size) },
     });
     const reply = once(request, "response");
-    const [, [incoming]] = await Promise.all([pipeline(createReadStream(file), request), reply]);
+    const [, [incoming]] = await Promise.all([pipeline(createReadStream(file), request, { signal }), reply]);
     const response = incoming as IncomingMessage;
     const status = response.statusCode ?? 0;
     let message = "";
@@ -148,28 +156,33 @@ export async function concatObjects(name: string, parts: string[], contentType =
   }
 }
 /** 批量删除对象（接口每次最多 20 个），失败时由后续清理再试。 */
-async function removeObjects(names: string[]): Promise<boolean> {
+export async function removeObjects(names: string[], signal?: AbortSignal): Promise<boolean> {
   const batches = Array.from({ length: Math.ceil(names.length / 20) }, (_, i) => names.slice(i * 20, i * 20 + 20));
   const results = await Promise.allSettled(batches.map(async (prefixes) => {
-    const response = await fetch(`${STORAGE()}/object/${BUCKET}`, { method: "DELETE", headers: { ...storageAuth(), "content-type": "application/json" }, body: JSON.stringify({ prefixes }) });
+    const response = await fetch(`${STORAGE()}/object/${BUCKET}`, { method: "DELETE", signal, headers: { ...storageAuth(), "content-type": "application/json" }, body: JSON.stringify({ prefixes }) });
     if (!response.ok) throw new Error(`删除录音失败：${response.status} ${(await response.text()).slice(0, 200)}`);
   }));
   for (const result of results) if (result.status === "rejected") console.error(result.reason);
   return results.every((result) => result.status === "fulfilled");
 }
 /** 对象大小（字节），不存在返回 null；HEAD 不下载内容 */
-async function objectSize(name: string): Promise<number | null> {
-  const response = await fetch(`${STORAGE()}/object/authenticated/${BUCKET}/${name}`, { method: "HEAD", headers: storageAuth() });
-  if (response.status === 404) return null;
+export async function objectSize(name: string, signal?: AbortSignal): Promise<number | null> {
+  const response = await fetch(`${STORAGE()}/object/authenticated/${BUCKET}/${name}`, { method: "HEAD", headers: storageAuth(), signal });
+  if (response.status === 404 || response.status === 416) return null;
   if (!response.ok) throw new Error(`查询录音失败：${name} ${response.status}`);
   return Number(response.headers.get("content-length")) || null;
 }
-/** App 直传用的签名上传地址：服务端固定 60 秒有效，x-upsert 允许覆盖（重传、拖堂后再传） */
+/** 上传签名的有效期由 Storage 决定。App 保留默认 60 秒和覆盖重传。 */
+export async function uploadSignature(name: string, upsert: boolean) {
+  const response = await fetch(`${STORAGE()}/object/upload/sign/${BUCKET}/${name}`, { method: "POST", headers: { ...storageAuth(), "content-type": "application/json", "x-upsert": String(upsert) }, body: "{}" });
+  const body = (await response.json().catch(() => ({}))) as { fullUrl?: string; fullURL?: string; token?: string; code?: string; error?: string };
+  if (!response.ok) throw Object.assign(new Error(`获取上传地址失败：${response.status}`), { status: response.status, code: body.code ?? body.error });
+  return { url: body.fullUrl || body.fullURL, token: body.token };
+}
 async function uploadUrl(name: string): Promise<string> {
-  const response = await fetch(`${STORAGE()}/object/upload/sign/${BUCKET}/${name}`, { method: "POST", headers: { ...storageAuth(), "content-type": "application/json", "x-upsert": "true" }, body: "{}" });
-  const body = (await response.json().catch(() => ({}))) as { fullUrl?: string };
-  if (!response.ok || !body.fullUrl) throw new Error(`获取上传地址失败：${response.status}`);
-  return body.fullUrl;
+  const { url } = await uploadSignature(name, true);
+  if (!url) throw new Error("存储未返回上传地址");
+  return url;
 }
 /**
  * 分块上传（0.1.14 起）：每位老师每台电脑一个目录 `{id}/p-{key}/`。签名不查库，所以按目录隔开：
@@ -215,7 +228,7 @@ export const schedule = () => ({ appToken: requireEnv("SCHEDULE_APP_TOKEN"), tab
 type AsrClient = InstanceType<(typeof import("tencentcloud-sdk-nodejs-asr"))["asr"]["v20190614"]["Client"]>;
 let asrClient: AsrClient | undefined;
 /** 延迟加载腾讯云 SDK：普通读接口冷启动时不加载 600+ KB 的依赖 */
-const asrApi = async (): Promise<AsrClient> => {
+export const asrApi = async (): Promise<AsrClient> => {
   if (asrClient) return asrClient;
   const { asr } = await import("tencentcloud-sdk-nodejs-asr");
   return (asrClient = new asr.v20190614.Client({
@@ -228,13 +241,13 @@ const loadCommonClient = async () => (await import("tencentcloud-sdk-nodejs-comm
 
 export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const RECORDING_ID = /^(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})$/;
-const LEASE_MS = 6 * 60_000; // > 函数超时 300 s，进程被杀后 6 分钟自动释放
+export const LEASE_MS = 6 * 60_000; // > 函数超时 300 s，进程被杀后 6 分钟自动释放
 
 // ---------- HTTP helpers ----------
 
 export interface HttpEvent {
   httpMethod?: string; path?: string; headers?: Record<string, string>; queryStringParameters?: Record<string, string>;
-  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; run?: string; delay?: number; lessonId?: string; lessonIds?: unknown; notices?: boolean; reviews?: boolean; prompts?: L.Prompts;
+  body?: string; isBase64Encoded?: boolean; Type?: string; TriggerName?: string; action?: string; signature?: string; issuedAt?: number; run?: string; delay?: number; lessonId?: string; lessonIds?: unknown; manualUploadIds?: unknown; receipt?: { uploadId: string; nonce: string; taskId: number }; notices?: boolean; reviews?: boolean; prompts?: L.Prompts;
 }
 
 
@@ -347,7 +360,7 @@ async function feishuUser(code: string): Promise<{ openId: string; name: string 
   return { openId: info.data.open_id, name: info.data.name ?? "" };
 }
 
-const teacherTableOf = () => ({ appToken: requireEnv("TEACHER_APP_TOKEN"), tableId: requireEnv("TEACHER_TABLE_ID") });
+export const teacherTableOf = () => ({ appToken: requireEnv("TEACHER_APP_TOKEN"), tableId: requireEnv("TEACHER_TABLE_ID") });
 /** 「老师信息」表里认人；第一次登录、档案还没选飞书账号：按姓名认上后写回，以后都按飞书账号认 */
 async function findTeacher(openId: string, name: string) {
   const teacherTable = teacherTableOf();
@@ -415,12 +428,12 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
   // 这些课课表上都有这位老师：合上的课另一位老师先录了，也给他看同一份（见 L.toLesson）；四路查询并行，风险读取设短超时失败静默降级
   const [docs, adhoc, merged, riskRows] = await Promise.all([
     ids.length
-      ? pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
+      ? pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,student,studentIds,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
       : Promise.resolve([] as LessonDoc[]),
     pg<LessonDoc>("GET", LESSONS,
       `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec`),
     pg<LessonDoc>("GET", LESSONS,
-      `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`),
+      `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,studentIds,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`),
     pgRpc<Array<{ lesson_id: string; risk_count: number }>>(
       "teacher_risk_counts",
       { p_teacher: session.openId, p_since: riskSince },
@@ -430,12 +443,16 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
       return [] as Array<{ lesson_id: string; risk_count: number }>;
     }),
   ]);
-  const byId = new Map(docs.map((doc) => [doc._id, doc]));
+  const byId = new Map(docs.filter(d => d.stage !== "removed").map((doc) => [doc._id, doc]));
+  const scheduled = new Map(lessons.map(l => [l.id, l]));
   const riskById = new Map((Array.isArray(riskRows) ? riskRows : []).map((r) => [r.lesson_id, Number(r.risk_count) || 0]));
   return json(200, { lessons: [
     ...lessons.map((lesson) => L.toLesson(lesson, byId.get(lesson.id), base, session.openId, riskById.get(lesson.id) ?? 0)),
     ...adhoc.map((doc) => L.adhocLesson(doc, base, doc.kind === "adhoc" ? (riskById.get(doc._id) ?? 0) : 0)),
-    ...merged.map((doc) => L.mergedLesson(doc, base)),
+    ...merged.map((doc) => L.mergedLesson({ ...doc, sources: doc.sources?.filter(id => {
+      const current = scheduled.get(id), source = byId.get(id);
+      return !current || (source && L.sameStudent(source, current.studentIds) && L.sameStudent(doc, current.studentIds));
+    }) }, base)),
   ] });
 }
 
@@ -446,26 +463,48 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
  */
 async function ownLesson(id: string, session: Session, device = "", withSegments = true, diarHint = "", takeover = false): Promise<LessonDoc | string> {
   const existing = await getLesson(id, withSegments);
-  if (existing) {
-    if (existing.teacherOpenId === session.openId) return await claimDevice(existing, device);
-    if (!(await listedOn(existing, session.scheduleName))) return "NOT_YOUR_LESSON";
-    return takeover ? await takeOver(existing, session, device, diarHint) : "SHARED";
-  }
+  const removed = existing?.stage === "removed";
   const now = Date.now();
-  // 随时录制：不在课表里，第一次上传就按这位老师建档；主题、类型、真实起止时间等 finish 时再填
-  const lesson = L.isAdhocId(id)
+  const adhoc = L.isAdhocId(id);
+  const lesson = existing && !removed ? null : adhoc
     ? { student: "", course: "随时录制", location: "", startAt: now, endAt: now + L.ADHOC_MAX_MS, kind: "adhoc" as const }
     : await scheduledLesson(id, session);
   if (typeof lesson === "string") return lesson;
+  if (existing && !removed && existing.teacherOpenId !== session.openId && !(await listedOn(existing, session.scheduleName))) return "NOT_YOUR_LESSON";
+  if (existing?.activeManualUploadId) return "UPLOAD_BUSY";
+  if (existing?.audioSource === "manual" && existing.stage === "done") return "MANUAL_DONE";
+  if (!adhoc && (!existing || existing.audioVersion !== undefined)) {
+    const blocked = await pgRpc<string | null>("manual_desktop_guard", { p_lesson_id: id }).catch(error => {
+      if (existing) throw error;
+      return null; // 新建时 INSERT 触发器仍会检查
+    });
+    if (blocked) return blocked === "SHARED" ? "MANUAL_DONE" : blocked;
+  }
+  if (existing && !removed) {
+    if (existing.teacherOpenId === session.openId) return await claimDevice(existing, device);
+    return takeover ? await takeOver(existing, session, device, diarHint) : "SHARED";
+  }
+  if (!lesson) return "LESSON_NOT_FOUND";
+  if (removed && !takeover) return "REMOVED";
+  if (removed && (existing.teacherOpenId !== session.openId || !("studentIds" in lesson) ||
+      !L.sameStudent(existing, lesson.studentIds))) return "NOT_YOUR_LESSON";
   const { segments, ...row }: LessonDoc = {
     _id: id, teacherOpenId: session.openId, teacherName: session.name, kind: "lesson", ...lesson,
     stage: "recording", attempts: 0, lockedUntil: 0, segments: {}, copied: false, createdAt: now, updatedAt: now,
     diar: diarOf(session, diarHint, lesson.location),
   };
+  if (removed) {
+    // 仅首块、整段或旧版分段可重建。条件更新的触发器持有课程锁，迟到的 finish 不会复活旧任务。
+    const [reset] = await pg<LessonDoc>("PATCH", LESSONS, versionGuard(existing!) + "&stage=eq.removed&activeManualUploadId=is.null",
+      { ...row, generation: (existing.generation ?? 1) + 1, removedAt: null, device: device || null, partsAt: null, finalUploadAt: null, earlyAt: null, lastPublishIsReplace: null });
+    return reset ? { ...reset, segments: {} } : "UPLOAD_BUSY";
+  }
   // 并发上传同时建档：冲突时忽略，以已建好的那行为准
   await pg("POST", LESSONS, "on_conflict=_id", [row], "resolution=ignore-duplicates,return=minimal");
   const created = await getLesson(id, withSegments);
   if (!created) return "LESSON_NOT_FOUND";
+  if (created.activeManualUploadId) return "UPLOAD_BUSY";
+  if (created.audioSource === "manual" && created.stage === "done") return "MANUAL_DONE";
   if (created.teacherOpenId === session.openId) return await claimDevice(created, device);
   return L.isAdhocId(id) ? "NOT_YOUR_LESSON" : "SHARED"; // 课表课：scheduledLesson 刚确认过课上有你，同时开录输给了另一位老师
 }
@@ -502,18 +541,19 @@ async function takeOver(doc: LessonDoc, session: Session, device: string, diarHi
 }
 
 /** 课表上这节课的老师里有没有这个人（合上的课）；只在不是录课老师本人时才回查课表 */
-async function listedOn(doc: Pick<LessonDoc, "_id" | "kind">, scheduleName: string | null | undefined) {
+async function listedOn(doc: Pick<LessonDoc, "_id" | "kind" | "student" | "studentIds">, scheduleName: string | null | undefined) {
   if ((doc.kind ?? "lesson") !== "lesson" || !scheduleName) return false;
   const record = await feishu().getRecord({ ...schedule(), recordId: doc._id });
-  return Boolean(record && L.readTeachers(record.fields["老师"]).includes(scheduleName));
+  const current = record && L.parseScheduleRecord(record);
+  return !!current && !current.cancelled && current.teachers.includes(scheduleName) && L.sameStudent(doc, current.studentIds);
 }
 
 async function scheduledLesson(id: string, session: Session) {
   const record = await feishu().getRecord({ ...schedule(), recordId: id });
   const lesson = record ? L.parseScheduleRecord(record) : null;
-  if (!lesson) return "LESSON_NOT_FOUND";
+  if (!lesson || lesson.cancelled) return "LESSON_NOT_FOUND";
   if (!lesson.teachers.includes(session.scheduleName)) return "NOT_YOUR_LESSON";
-  return { student: lesson.student, course: lesson.course, location: lesson.location, startAt: lesson.startAt, endAt: lesson.endAt };
+  return { student: lesson.student, studentIds: lesson.studentIds, course: lesson.course, location: lesson.location, startAt: lesson.startAt, endAt: lesson.endAt };
 }
 
 /** 同一节课只收第一台上传的电脑：老师两台电脑都开着时，两边都会自动录，分段序号相同会互相覆盖 */
@@ -531,7 +571,9 @@ async function claimDevice(lesson: LessonDoc, device: string): Promise<LessonDoc
  * 403 会每小时重试、409 会显示「上传未完成，请联系教务」
  */
 const ownFail = (code: string) =>
-  code === "UPLOAD_BUSY" ? fail(503, code, "正在确认录音，请稍后重试")
+  code === "UPLOAD_BUSY" ? fail(503, code, "这节课正在从网页上传录音，稍后再传")
+  : code === "REMOVED" ? fail(409, code, "录音已移除，请从第一块重新上传")
+  : code === "MANUAL_DONE" ? json(200, { done: true, missing: [] })
   : code === "SHARED" ? json(200, { done: true, missing: [], ok: true })
   : code === "OTHER_DEVICE" ? fail(409, code, "这节课已经在另一台电脑上录制") : fail(code === "NOT_YOUR_LESSON" ? 403 : 404, code, "这节课不在你的课表里");
 
@@ -690,10 +732,18 @@ async function discardLesson(session: Session, id: string) {
     await pg("DELETE", LESSONS, `_id=${eq(id)}&teacherOpenId=${eq(session.openId)}&kind=eq.merged`, undefined, "return=minimal");
     return json(200, { ok: true });
   }
+  if (!L.isAdhocId(id)) {
+    const guard = await pgRpc("manual_desktop_guard", { p_lesson_id: id, p_discard_owner: session.openId });
+    return guard ? fail(409, "UPLOAD_BUSY", "这节课有网页上传的录音，不能在电脑上删除") : json(200, { ok: true });
+  }
   await pg("PATCH", LESSONS, `_id=${eq(id)}&teacherOpenId=${eq(session.openId)}&stage=neq.done`,
     { stage: "failed", attempts: L.MAX_ATTEMPTS, error: "老师在 App 里删除了这节课", updatedAt: Date.now() }, "return=minimal");
   return json(200, { ok: true });
 }
+
+// 与 manual_guard_merge 同步。已复制和通知时间不影响模型输入。
+const mergeInput = (r: LessonDoc) => [r.audioVersion ?? 0, r.teacherOpenId, r.student, r.studentIds ?? null,
+  sha256(r.editedSummary ?? r.summary ?? ""), sha256(r.transcript ?? ""), r.kind];
 
 /**
  * 老师选几节课合并一份反馈：最近 7 天、已出报告的课表课和随时录制（课程）；课表课只能是同一个学生，随时录制不限。编号由 App 生成；同一个编号再提交 = 「重新选课程」，覆盖重出。
@@ -703,7 +753,7 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   const raw = jsonBody(event).lessonIds;
   const ids = [...new Set(Array.isArray(raw) ? raw.map(String) : [])];
   if (ids.length < 2 || ids.length > L.MERGE_MAX || !ids.every((x) => /^rec[A-Za-z0-9]+$/.test(x) || L.isAdhocId(x))) return fail(400, "BAD_BODY", `请选 2–${L.MERGE_MAX} 节课`);
-  const rows = await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,student,course,kind,stage,startAt,endAt`);
+  const rows = await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,student,studentIds,course,kind,stage,startAt,endAt,audioVersion,transcript,summary,editedSummary`);
   const { from } = L.lessonWindow(Date.now());
   // 合上的课另一位老师录的也能合（课表上有你）；随时录制只能是自己的
   const mine = await Promise.all(rows.map((r) => r.teacherOpenId === session.openId || listedOn(r, session.scheduleName)));
@@ -711,7 +761,8 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
     return fail(400, "NOT_MERGEABLE", "只能合并最近 7 天已出报告的课，请刷新后重选");
   }
   const student = L.mergeStudent(rows);
-  if (student === null) return fail(400, "NOT_MERGEABLE", "课表里的课只能合并同一个学生的（随时录制的不限）");
+  const groups = new Set(rows.filter(r => (r.kind ?? "lesson") === "lesson").map(r => JSON.stringify(L.studentIds(r.studentIds))));
+  if (student === null || groups.has("[]") || groups.size > 1) return fail(400, "NOT_MERGEABLE", "课表里的课只能合并同一个学生的（随时录制的不限）");
   // App 等 150 秒：本请求里每次调大模型都在开始后 130 秒内结束，回包赶在 App 超时之前
   const started = Date.now();
   hardStop = Math.min(hardStop, started + 130_000);
@@ -729,12 +780,15 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   // 日期、时间跟最后一节：App 列表里排在它后面，最后一节还在「最近 7 天」里它就一直在
   const row = {
     _id: id, teacherOpenId: session.openId, teacherName: session.name, student, course: last.course, location: "", kind: "merged",
+    studentIds: rows.find(r => r.kind === "lesson" && r.studentIds?.length)?.studentIds ?? null,
+    sourceVersions: Object.fromEntries(rows.map(r => [r._id, mergeInput(r)])),
     sources: rows.map((r) => r._id), startAt: last.startAt, endAt: last.endAt,
     stage: "summarizing", attempts: 0, lockedUntil: 0, error: "", copied: false, editedSummary: null, rawReport: null,
   };
   if (existing) {
     // 同一组课重出：旧报告（report）留着，新报告完整写好前家长打开的仍是上一版
-    await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${now}`, { ...row, updatedAt: now }, "return=minimal");
+    if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${now}&select=_id`, { ...row, updatedAt: now })).length)
+      return fail(409, "BUSY", "这份合并反馈正在生成，请稍等");
   } else {
     try {
       await pg("POST", LESSONS, "", [{ ...row, reportToken: null, createdAt: now, updatedAt: now }], "return=minimal");
@@ -747,21 +801,31 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
     }
   }
   await processLesson(id, started + 100_000);
-  const [done] = await pg<{ stage: Stage }>("GET", LESSONS, `_id=${eq(id)}&select=stage`);
+  const [done] = await pg<{ stage: Stage; error: string }>("GET", LESSONS, `_id=${eq(id)}&select=stage,error`);
+  if (done?.error === "SOURCES_CHANGED") return fail(409, "SOURCES_CHANGED", "源课已变化，请刷新后重新选择");
   if (done?.stage === "failed") return fail(502, "GENERATE_FAILED", "合并反馈生成失败，30 分钟内会自动重试");
   return json(200, { ok: true });
 }
 
 /** 老师主动打开课后复核才读取。私有源音频签名只发给当前课程的老师。 */
 async function reviewAudio(session: Session, id: string) {
-  const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}&select=_id,teacherOpenId,kind,stage,finish,startAt,mergedFileId,audioDeletedAt,gapMinutes,device,finalUploadAt`);
-  if (!doc || doc.kind === "meeting" || (doc.teacherOpenId !== session.openId && !(await listedOn(doc, session.scheduleName)))) return fail(404, "NOT_FOUND", "找不到可复核的课程");
+  const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}&select=_id,teacherOpenId,student,studentIds,kind,stage,finish,startAt,mergedFileId,audioDeletedAt,gapMinutes,device,finalUploadAt,audioSource,audioVersion,audioExpiring`);
+  if (!doc || doc.stage === "removed" || doc.kind === "meeting" || (doc.teacherOpenId !== session.openId && !(await listedOn(doc, session.scheduleName)))) return fail(404, "NOT_FOUND", "找不到可复核的课程");
   if (doc.stage === "recording") return fail(409, "RECORDING", "请在结束录制后打开");
-  if (doc.audioDeletedAt || doc.startAt < Date.now() - L.AUDIO_KEEP_MS) return fail(410, "EXPIRED", "云端原录音已过保留期");
+  const ttl = () => Math.min(1800, Math.floor((doc.startAt + L.AUDIO_KEEP_MS - Date.now()) / 1000));
+  if (doc.audioDeletedAt || doc.audioExpiring || ttl() <= 0) return fail(410, "EXPIRED", "云端原录音已过保留期");
+  const sign = async (file: string) => {
+    const seconds = ttl();
+    if (seconds <= 0) throw new Error("AUDIO_EXPIRED");
+    return signedUrl(file, seconds);
+  };
+  const result = (urls: string[]) => json(200, { urls, audioVersion: doc.audioVersion ?? 0, audioSource: doc.audioSource ?? "app" });
+  if (doc.audioSource === "manual" && L.isValidLessonAudioKey(id, doc.mergedFileId))
+    return result([await sign(doc.mergedFileId)]);
   if (doc.gapMinutes || !doc.finish) return fail(409, "MISSING", "云端录音有缺段，请核对本机原文件");
-  if (doc.mergedFileId) return json(200, { urls: [await signedUrl(doc.mergedFileId, 1800)] });
+  if (L.isValidLessonAudioKey(id, doc.mergedFileId)) return result([await sign(doc.mergedFileId)]);
   if (doc.finish.audio && doc.finalUploadAt && await objectSize(`${id}/${L.AUDIO_FILE}`) === doc.finish.audio.bytes) {
-    return json(200, { urls: [await signedUrl(`${id}/${L.AUDIO_FILE}`, 1800)] });
+    return result([await sign(`${id}/${L.AUDIO_FILE}`)]);
   }
   if (doc.finish.parts?.length) {
     const dir = partDir(id, doc.teacherOpenId, doc.device ?? ""); // 块在录课老师的目录里（合上的课可能是另一位老师录的）
@@ -769,7 +833,7 @@ async function reviewAudio(session: Session, id: string) {
     const plan = L.planParts(doc.finish.parts, new Map([...stored].map(([n, p]) => [n, p.size])));
     if (plan.missing.length) return fail(409, "MISSING", "云端录音有缺块，可改用本机原录音");
     const ordered = plan.use.map(n => partName(dir, n));
-    return json(200, { urls: await reviewUrls(ordered) });
+    return result(await reviewUrls(ordered, sign));
   }
   const parts = await pg<{ seq: number; fileId: string; sha256: string }>("GET", SEGMENTS, `lessonId=${eq(id)}&select=seq,fileId,sha256&order=seq.asc`);
   const expected = doc.finish?.segments;
@@ -777,22 +841,33 @@ async function reviewAudio(session: Session, id: string) {
       || [...expected].sort((a, b) => a.seq - b.seq).some((seg, i) => seg.seq !== i + 1 || parts[i].sha256 !== seg.sha256)) {
     return fail(409, "MISSING", "原片段不齐，无法还原整段录音，可改用本机文件");
   }
-  return json(200, { urls: await reviewUrls(parts.map(p => p.fileId)) });
+  return result(await reviewUrls(parts.map(p => p.fileId), sign));
 }
 
-async function reviewUrls(files: string[]) {
+async function reviewUrls(files: string[], sign: (file: string) => Promise<string>) {
   const urls: string[] = [];
-  for (let i = 0; i < files.length; i += 8) urls.push(...await Promise.all(files.slice(i, i + 8).map(file => signedUrl(file, 1800))));
+  for (let i = 0; i < files.length; i += 8) urls.push(...await Promise.all(files.slice(i, i + 8).map(sign)));
   return urls;
 }
 
-async function ownedPatch(id: string, session: Session, patch: Record<string, unknown>, summaryBase?: unknown) {
+async function writeSummary(doc: LessonDoc, text: string, base: unknown, requireBase: boolean) {
+  if (requireBase && typeof base !== "string") return fail(409, "STALE", "请刷新总结后再改");
+  const saved = await pgRpc<boolean>("save_lesson_summary_guarded", {
+    p_lesson_id: doc._id, p_text: text, p_expected_audio_version: doc.audioVersion ?? 0,
+    p_expected_base: base ?? null, p_require_base: requireBase,
+  });
+  return saved ? json(200, { ok: true }) : fail(409, "STALE", "总结或录音刚被改过，请刷新后再改");
+}
+
+async function ownedPatch(id: string, session: Session, patch: Record<string, unknown>, summaryBase?: unknown, version?: unknown) {
   const lesson = await getRow<LessonDoc>(LESSONS, id);
   // 合上的课：课表上的老师改的、复制的都是同一份总结
-  if (!lesson || (lesson.teacherOpenId !== session.openId && !(await listedOn(lesson, session.scheduleName)))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课的录音");
+  if (!lesson || lesson.stage === "removed" || (lesson.teacherOpenId !== session.openId && !(await listedOn(lesson, session.scheduleName)))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课的录音");
   // 合上的课两个人可能同时改：App 带了 base 就和后台 saveSummary 一样核对；已装的 App 不带，照旧覆盖
-  if (summaryBase !== undefined && summaryBase !== sha256(lesson.editedSummary || lesson.summary || "")) return fail(409, "STALE", "总结刚被改过（可能是另一位老师改的），请刷新后再改");
-  await updateLesson(id, patch);
+  if (version !== undefined && version !== (lesson.audioVersion ?? 0)) return staleAudio();
+  if (typeof patch.editedSummary === "string") return writeSummary(lesson, patch.editedSummary, summaryBase, summaryBase !== undefined);
+  const saved = await pg("PATCH", LESSONS, versionGuard(lesson) + "&select=_id", { ...patch, updatedAt: Date.now() });
+  if (lesson.audioVersion !== undefined && !saved.length) return staleAudio();
   return json(200, { ok: true });
 }
 
@@ -832,7 +907,7 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
 type Chat = typeof chat;
 const STEP_CHAT = "https://api.stepfun.com/step_plan/v1/chat/completions";
 /** 剩余时间不够 DeepSeek 跑一步：已完成的进度都已写库，放锁后投一次 tick 交下一次调用续跑，不算失败 */
-class NeedMoreTime extends Error {}
+export class NeedMoreTime extends Error {}
 
 /** Step Plan 的 step-5（订阅额度）：单次 ≤ 90 s 且离本次调用结束至少留 20 s；非 200、空、被截断（length）都抛错，交回退闸改 DeepSeek */
 async function stepChat(messages: Array<{ role: string; content: string }>, jsonMode = false): Promise<string> {
@@ -856,12 +931,12 @@ async function stepChat(messages: Array<{ role: string; content: string }>, json
  * 并把闸写进课记录（deepseek / mixed），这节课后面几步都直接用 DeepSeek。只是本次时间不够的那一步临时用 DeepSeek，不关闸。
  * 剩余 < 40 s（DeepSeek 也不够）→ NeedMoreTime。
  */
-async function withSummaryModel<T>(doc: LessonDoc, run: (c: Chat) => Promise<T>): Promise<T> {
+export async function withSummaryModel<T>(doc: Pick<LessonDoc, "_id" | "summaryModel">, run: (c: Chat) => Promise<T>, isolated = false): Promise<T> {
   // 闸只是记录：写库失败只记日志，不能让已成功的 step-5 结果被当成失败再花一次 DeepSeek
   const mark = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
     if (doc.summaryModel === model) return;
     doc.summaryModel = model;
-    await updateLesson(doc._id, { summaryModel: model }).catch((error) => console.error("记总结模型失败", doc._id, error));
+    if (!isolated) await updateLesson(doc._id, { summaryModel: model }).catch((error) => console.error("记总结模型失败", doc._id, error));
   };
   const current = doc.summaryModel;
   if (process.env.SUMMARY_MODEL === "step-5" && current !== "deepseek" && current !== "mixed" && hardStop - Date.now() >= 130_000) {
@@ -886,7 +961,7 @@ async function withSummaryModel<T>(doc: LessonDoc, run: (c: Chat) => Promise<T>)
 }
 
 /** 让大模型判断哪个「说话人N」是老师，改成「老师 / 学生」；判断失败就保持原样，不影响出总结 */
-async function withRoles(transcript: string): Promise<string> {
+export async function withRoles(transcript: string): Promise<string> {
   if (L.speakerStats(transcript).size < 2) return transcript;
   try {
     return L.labelSpeakers(transcript, L.parseTeacher(await chat([{ role: "user", content: L.teacherPrompt(transcript) }], true), transcript));
@@ -906,10 +981,9 @@ async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Promp
 }
 
 /** 第一步：整节课 → 课堂时间档案 */
-async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat) {
+export async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat, audioSec = 0) {
   if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
-  const chunks = L.chunkTranscript(transcript, L.ARCHIVE_CHARS);
-  // ponytail: 输出上限 8000 token 够 3 小时内的课（实测 2 小时约 5000）；更长的课被截断会走重试再失败，到时把切段阈值调小
+  const chunks = L.splitTranscriptForArchive(transcript, audioSec);
   const extract = (retry = "") => Promise.all(chunks.map((chunk) => c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
   // step-5 的请求出错直接抛给回退闸（它会改 DeepSeek 重做）；DeepSeek 后面没有回退了，请求出错当场重发一次（剩余时间够的话）
   const raw = await extract().catch((error) => {
@@ -927,7 +1001,7 @@ async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = 
 }
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
-async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat = chat) {
+export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat = chat) {
   const out = await L.writeSummary(c, meta, archive, prompts);
   return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, c) };
 }
@@ -953,7 +1027,7 @@ function pausesOf(doc: Pick<LessonDoc, "finish" | "startAt" | "audioSec">): Arra
   if (!pauses.length || doc.audioSec == null || !(Math.abs(wall - doc.audioSec) <= 60)) return [];
   return pauses.map((p) => [(Date.parse(p.start) - recStartOf(doc)) / 1000, (Date.parse(p.end) - recStartOf(doc)) / 1000]);
 }
-const metaOf = (doc: LessonDoc): L.PromptMeta => ({
+export const metaOf = (doc: Pick<LessonDoc, "student" | "course" | "teacherName" | "startAt" | "endAt" | "kind">): L.PromptMeta => ({
   student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay: L.shMonthDay(doc.startAt),
   fullDate: L.shFullDate(doc.startAt),
   // 抬头的时间行只写真实上课时间：随时录制的是录音时间、没选学生的课不写，都交给 timeRangeOf 判
@@ -968,22 +1042,24 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
   const ids = doc.sources ?? [];
   const rows = ids.length
     // 不按老师筛：saveMerge 已确认每节都是合并老师自己录的或课表上有他（合上的课）
-    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,student,course,teacherName,startAt,endAt,stage,finish,transcript,archive,gapMinutes,audioSec,updatedAt`)
+    ? await pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,student,studentIds,teacherOpenId,kind,audioVersion,summary,editedSummary,course,teacherName,startAt,endAt,stage,finish,transcript,archive,gapMinutes,audioSec,updatedAt`)
     : [];
-  if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done")) throw new Error("要合并的课有的已经删除或还没出报告，请重新选课程");
+  if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done" ||
+      doc.sourceVersions && JSON.stringify(doc.sourceVersions[r._id]) !== JSON.stringify(mergeInput(r)))) throw new Error("SOURCES_CHANGED");
   rows.sort((a, b) => a.startAt - b.startAt);
   // 档案不能直接用就并发重抽：没有档案、按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告），
   // 或出总结后老师改过转写（档案还是按旧转写抽的，删掉的误识别作业还在里面）。
   // 只有原来没档案的写回源课；其余只在本次合并里用，不动已发出的那节课报告（时长、学习占比按它的档案算）
   await Promise.all(rows.filter((r) => !L.archiveUsable(r.archive, r.transcript)).map(async (row) => {
     const had = !!row.archive;
-    row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts), pausesOf(row));
-    // 写回是条件写（档案仍空、updatedAt 没变）。没写（原来有档案，或冲突）就重读一次：抽档案期间老师改了转写 → 按新转写再抽（只本次用）
-    const wrote = !had && (await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}&select=_id`, { archive: row.archive })).length > 0;
+    row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts, chat, row.audioSec ?? 0), pausesOf(row));
+    // 写回仅作缓存。源课转写若变动，本次合并作废，等待重新选择。
+    if (had) return;
+    const wrote = (await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}&select=_id`, { archive: row.archive })).length > 0;
     if (wrote) return;
     const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(row._id)}&select=transcript,archive`);
-    if (fresh && L.archiveUsable(fresh.archive, fresh.transcript)) row.archive = fresh.archive;
-    else if (fresh && fresh.transcript !== row.transcript) row.archive = L.applyPauses(await extractArchive(fresh.transcript ?? "", prompts), pausesOf(row));
+    if (!fresh || fresh.transcript !== row.transcript) throw new Error("SOURCES_CHANGED");
+    if (L.archiveUsable(fresh.archive, fresh.transcript)) row.archive = fresh.archive;
   }));
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
@@ -1039,7 +1115,7 @@ type StyleRow = { teacherOpenId: string; teacherName: string; parent: string; up
 const styleOf = async (openId: string) => (await pg<StyleRow>("GET", STYLES, `teacherOpenId=${eq(openId)}&limit=1`))[0] ?? null;
 
 /** 一节课实际用的提示词 = 线上版本 + 这位老师的总结风格（有的话） */
-async function lessonPrompts(openId: string) {
+export async function lessonPrompts(openId: string) {
   const [live, style] = await Promise.all([livePrompts(), styleOf(openId)]);
   return { prompts: L.withStyle(live, style), version: live.version, styleAt: style?.updatedAt ?? null };
 }
@@ -1057,13 +1133,13 @@ function withMeeting(row: PromptRow): PromptRow {
 const ASR_CALLBACK_URL = "https://jsjy.asia/api/asr-callback";
 
 /** Storage 里的整段录音 → 腾讯云录音识别（6 小时签名链接），转完经官网中转回调 /asr/callback 接着出总结 */
-async function submitAsr(doc: LessonDoc, fileID: string) {
+export async function submitAsr(doc: Pick<LessonDoc, "_id">, fileID: string, uploadId?: string, nonce?: string) {
   // 签名链接拿不到时腾讯还没收到请求：带错误码抛出，兜底路径按「明确拒单」可自动重提，不进人工核对
   const url = await signedUrl(fileID, 6 * 3600).catch((error) => { throw Object.assign(new Error(`录音签名链接失败：${(error as Error).message}`), { code: "SignedUrlFailed" }); });
   const task = await (await asrApi()).CreateRecTask({
-    EngineModelType: process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: url,
+    EngineModelType: uploadId ? "16k_zh_en_2.0" : process.env.ASR_ENGINE?.trim() || "16k_zh_en_2.0", ChannelNum: 1, SourceType: 0, Url: url,
     SpeakerDiarization: 1, SpeakerNumber: 0, ResTextFormat: 2, ConvertNumMode: 1,
-    CallbackUrl: `${ASR_CALLBACK_URL}?lesson=${encodeURIComponent(doc._id)}`,
+    CallbackUrl: `${ASR_CALLBACK_URL}?lesson=${encodeURIComponent(doc._id)}` + (uploadId ? `&upload=${uploadId}&nonce=${nonce}` : ""),
   });
   if (!task.Data?.TaskId) throw new Error("腾讯云录音识别任务提交失败");
   return { stage: "transcribing" as const, mergedFileId: fileID, asrTaskId: task.Data.TaskId };
@@ -1243,7 +1319,7 @@ const stepCond = (id: string, run: string) => `_id=${eq(id)}&stage=eq.transcribi
 const invokeCreds = () => !!(process.env.TENCENTCLOUD_SECRETID && process.env.TENCENTCLOUD_SECRETKEY && process.env.TENCENTCLOUD_SESSIONTOKEN);
 
 /** 异步调用本函数一次。ok = 已投出；failed = 明确没投出（没运行角色凭据、接口返回错误码）；unknown = 超时等，事件可能已投出 */
-async function invokeSelf(context: Record<string, unknown>): Promise<"ok" | "failed" | "unknown"> {
+export async function invokeSelf(context: Record<string, unknown>): Promise<"ok" | "failed" | "unknown"> {
   if (!invokeCreds()) return "failed";
   try {
     const CommonClient = await loadCommonClient();
@@ -1590,7 +1666,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
       const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
       // 档案抽完先单独写库：写总结失败或时间不够时，下一次从写总结续跑，不重抽（省约 25 s 和一次额度）
       if (!archive || doc.summary) {
-        archive = L.applyPauses(await withSummaryModel(doc, (c) => extractArchive(doc.transcript ?? "", prompts, c)), pausesOf(doc));
+        archive = L.applyPauses(await withSummaryModel(doc, (c) => extractArchive(doc.transcript ?? "", prompts, c, doc.audioSec ?? 0)), pausesOf(doc));
         await updateLesson(doc._id, { archive });
         doc.archive = archive;
       }
@@ -1626,11 +1702,13 @@ async function notifyTeacher(doc: LessonDoc, text: string) {
  * 合上的课：课上列出的其他老师的飞书账号（课表名 → 「老师信息」，对不上再按姓名 / 课表名唯一认，口径同登录）。只有一位老师时不读老师表。
  * missing = 老师信息里没有飞书账号的；null = 课表或老师表没读到（≠ 只有一位老师），调用方别把它当成定好的名单
  */
-async function coTeacherIds(doc: Pick<LessonDoc, "_id" | "kind" | "teacherOpenId">): Promise<{ ids: string[]; missing: string[] } | null> {
+async function coTeacherIds(doc: Pick<LessonDoc, "_id" | "kind" | "teacherOpenId" | "student" | "studentIds">): Promise<{ ids: string[]; missing: string[] } | null> {
   if ((doc.kind ?? "lesson") !== "lesson") return { ids: [], missing: [] };
   try {
     const record = await feishu().getRecord({ ...schedule(), recordId: doc._id });
-    const names = L.readTeachers(record?.fields["老师"]);
+    const current = record && L.parseScheduleRecord(record);
+    if (!current || current.cancelled || !L.sameStudent(doc, current.studentIds)) return { ids: [], missing: [] };
+    const names = current.teachers;
     if (names.length < 2) return { ids: [], missing: [] };
     const teachers = (await feishu().listAllRecords(teacherTableOf())).map(parseTeacher);
     const ids = names.map((name) => (teachers.find((t) => t.scheduleName === name) ?? L.teacherByName(teachers, name))?.openId ?? null);
@@ -1653,50 +1731,61 @@ const tellMissingAccounts = (doc: Pick<LessonDoc, "_id" | "course" | "student" |
  * 总结私信（每节一条）：第一次发送前把正文和 uuid 写库，之后的重发都用这一份（飞书同 uuid 1 小时内只出一条）。
  * 没确认送达的只在第一次发送后 50 分钟内重发，之后转管理员核对（见 L.noticeAction）。发不出去不影响出报告；没送达的由兜底（pendingNotices）补。
  */
-async function sendNotice(doc: LessonDoc) {
+export async function sendNotice(doc: LessonDoc) {
+  const version = doc.audioVersion ?? 0;
+  const guard = `_id=${eq(doc._id)}&audioVersion=eq.${version}`;
+  const fresh = async () => {
+    if (doc.audioVersion === undefined) return true;
+    const [current] = await pg("GET", LESSONS, guard + "&select=audioVersion,notifiedAt");
+    return current?.audioVersion === version && !current.notifiedAt;
+  };
   const action = L.noticeAction(doc, Date.now());
   if (action === "none" || !(doc.editedSummary || doc.summary)) return;
   if (action === "give-up") {
     // 转人工：管理员这条确认发出去了才算结束；没发出去留空，下一次兜底接着发（管理员可能收到两次，不会漏）
+    if (!await fresh()) return;
     const told = await notifyAdmins(`${doc.teacherName} 的「${[doc.course, doc.student].filter(Boolean).join(" · ")}」（${L.shMonthDay(doc.startAt)}）总结私信发了没能确认送达，请确认${doc.notify?.to === null || doc.notify?.to?.length ? "课上各位老师" : "老师"}是否收到。课程编号 ${doc._id}`);
     if (told) {
       doc.notifiedAt = Date.now();
-      await updateLesson(doc._id, { notifiedAt: doc.notifiedAt, notify: { ...doc.notify!, review: doc.notifiedAt } });
+      await pg("PATCH", LESSONS, guard + "&select=_id", { updatedAt: Date.now(), notifiedAt: doc.notifiedAt, notify: { ...doc.notify!, review: doc.notifiedAt } });
     }
     return;
   }
   if (!doc.notify) {
     // 条件写入：两个兜底同时首发时只有一个写成，另一个读出已落库的那份，两边同一个 uuid 和正文；合上的课其他老师（to）也在这时定下。
     // 课表没读到：录课老师照常发，名单记成待定（to: null），下一轮兜底再补
-    const co = await coTeacherIds(doc);
-    const mine = { uuid: `cls-${doc._id}-${randomBytes(4).toString("hex")}`, text: L.noticeText(doc, requireEnv("REPORT_BASE_URL")), firstAt: Date.now(), ...(!co ? { to: null } : co.ids.length ? { to: co.ids } : {}) };
-    const won = await pg("PATCH", LESSONS, `_id=${eq(doc._id)}&notify=is.null`, { notify: mine, updatedAt: Date.now() });
+    const co = doc.audioSource === "manual" ? { ids: [], missing: [] } : await coTeacherIds(doc);
+    const mine = { uuid: `cls-${doc._id}-${randomBytes(4).toString("hex")}`, text: L.noticeText(doc, doc.audioSource === "manual" ? adminUrl() : requireEnv("REPORT_BASE_URL")), firstAt: Date.now(), ...(!co ? { to: null } : co.ids.length ? { to: co.ids } : {}) };
+    const won = await pg("PATCH", LESSONS, `${guard}&notify=is.null`, { notify: mine, updatedAt: Date.now() });
+    if (!won.length && doc.audioVersion !== undefined) return;
     if (won.length && co) await tellMissingAccounts(doc, co.missing);
-    const row = won.length ? undefined : (await pg<LessonDoc>("GET", LESSONS, `_id=${eq(doc._id)}&select=notify,notifiedAt`))[0];
-    if (row?.notifiedAt) return;
-    doc.notify = row?.notify ?? mine;
+    const row = won.length ? undefined : (await pg<LessonDoc>("GET", LESSONS, `_id=${eq(doc._id)}&select=notify,notifiedAt,audioVersion`))[0];
+    if (!won.length && (!row?.notify || row.notifiedAt || (row.audioVersion ?? 0) !== version)) return;
+    doc.notify = won.length ? mine : row!.notify!;
   } else if (doc.notify.to === null) {
     // 上一轮名单没读到：补上。同 uuid 条件写入，两个兜底同时补只有一个写成（也只有它提醒管理员），另一个读已落库的名单
-    const co = await coTeacherIds(doc);
+    const co = doc.audioSource === "manual" ? { ids: [], missing: [] } : await coTeacherIds(doc);
     if (co) {
       const mine = { ...doc.notify, to: co.ids };
-      const won = await pg("PATCH", LESSONS, `_id=${eq(doc._id)}&notify->>uuid=eq.${encodeURIComponent(doc.notify.uuid)}&notify->>to=is.null`, { notify: mine, updatedAt: Date.now() });
+      const won = await pg("PATCH", LESSONS, `${guard}&notify->>uuid=eq.${encodeURIComponent(doc.notify.uuid)}&notify->>to=is.null`, { notify: mine, updatedAt: Date.now() });
+      if (!won.length && doc.audioVersion !== undefined) return;
       if (won.length) await tellMissingAccounts(doc, co.missing);
-      const row = won.length ? undefined : (await pg<LessonDoc>("GET", LESSONS, `_id=${eq(doc._id)}&select=notify,notifiedAt`))[0];
-      if (row?.notifiedAt) return;
-      doc.notify = row?.notify ?? mine;
+      const row = won.length ? undefined : (await pg<LessonDoc>("GET", LESSONS, `_id=${eq(doc._id)}&select=notify,notifiedAt,audioVersion`))[0];
+      if (!won.length && (!row?.notify || row.notifiedAt || (row.audioVersion ?? 0) !== version)) return;
+      doc.notify = won.length ? mine : row!.notify!;
     }
   }
   // 每人一个 uuid（同 uuid 只出一条）：重发时已送达的人不会收到第二条；全部送达才算发完
   const { uuid, text } = doc.notify, to = doc.notify.to ?? [];
   try {
+    if (!await fresh()) return;
     const sent = await Promise.allSettled([doc.teacherOpenId, ...to].map((receiveId, i) =>
       feishu().sendMessage({ receiveIdType: "open_id", receiveId, msgType: "text", content: { text }, uuid: i ? `${uuid}-${i}` : uuid })));
     const failed = sent.find((r): r is PromiseRejectedResult => r.status === "rejected");
     if (failed) throw failed.reason;
     if (doc.notify.to === null) return; // 名单还没补上：不算送达，下一轮兜底接着补
     doc.notifiedAt = Date.now();
-    await updateLesson(doc._id, { notifiedAt: doc.notifiedAt });
+    await pg("PATCH", LESSONS, guard + "&select=_id", { updatedAt: Date.now(), notifiedAt: doc.notifiedAt });
   } catch (error) {
     console.error("总结私信没能确认送达", doc._id, error instanceof Error ? error.message : error);
   }
@@ -1707,7 +1796,7 @@ function pendingNotices(now: number) {
   const terminal = `and(stage.eq.failed,attempts.gte.${L.MAX_ATTEMPTS})`;
   return pg<LessonDoc>("GET", LESSONS,
     `notifiedAt=is.null&summary=not.is.null&kind=in.(lesson,adhoc,meeting)&or=(stage.eq.done,${terminal})&updatedAt=gte.${now - L.DAY}&lockedUntil=lt.${now}` +
-      `&select=_id,teacherOpenId,teacherName,student,course,kind,startAt,stage,attempts,summary,editedSummary,reportToken,notify,notifiedAt&order=updatedAt.asc&limit=5`);
+      `&select=_id,teacherOpenId,teacherName,student,course,kind,startAt,stage,attempts,summary,editedSummary,reportToken,notify,notifiedAt,audioVersion,audioSource,reusedReportToken,studentIds&order=updatedAt.asc&limit=5`);
 }
 
 async function sendPendingNotices() {
@@ -1715,7 +1804,7 @@ async function sendPendingNotices() {
 }
 
 async function processLesson(id: string, deadline: number) {
-  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
+  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&activeManualUploadId=is.null&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
   if (!leased.length) return; // 另一个实例正在处理
   let doc = (await getLesson(id))!;
   let later = false;
@@ -1739,6 +1828,10 @@ async function processLesson(id: string, deadline: number) {
   } catch (error) {
     if (error instanceof NeedMoreTime) {
       later = true; // 不算失败：进度已写库，放锁后投 tick 续跑（在 finally 里，return 跳不过）
+      return;
+    }
+    if (doc.kind === "merged" && (error as Error).message.includes("SOURCES_CHANGED")) {
+      await updateLesson(id, { stage: "failed", failedStage: "summarizing", attempts: L.MAX_ATTEMPTS, error: "SOURCES_CHANGED" });
       return;
     }
     console.error("处理失败", id, error);
@@ -1771,6 +1864,14 @@ async function processLesson(id: string, deadline: number) {
 async function asrCallback(query: Record<string, string>) {
   const id = query.lesson ?? "";
   if (!RECORDING_ID.test(id)) return json(200, { code: 0, message: "成功" });
+  if (id.startsWith("rec") && await manual.callback(id, query.upload, Number(query.taskId ?? query.task_id), query.nonce).catch(error => {
+    if (query.upload) throw error;
+    console.warn("手动上传回调查询失败，仍检查桌面任务");
+    return false;
+  })) {
+    await piggyback(id);
+    return json(200, { code: 0, message: "成功" });
+  }
   for (let i = 0; i < 12; i++) {
     const doc = await getRow<LessonDoc>(LESSONS, id);
     if (!doc) break;
@@ -1785,19 +1886,44 @@ async function asrCallback(query: Record<string, string>) {
   return json(200, { code: 0, message: "成功" });
 }
 
-/** 录音保留 30 天：删分段和 merged.mp3，转写、总结、报告保留。每分钟最多处理 20 节，远大于每天新增的课数 */
-async function expireAudio() {
-  const rows = await pg<Pick<LessonDoc, "_id" | "mergedFileId" | "earlyAt" | "finalUploadAt" | "partsAt" | "teacherOpenId" | "device" | "diar">>("GET", LESSONS,
-    `audioDeletedAt=is.null&startAt=lt.${Date.now() - L.AUDIO_KEEP_MS}&stage=neq.recording&select=_id,mergedFileId,earlyAt,finalUploadAt,partsAt,teacherOpenId,device,diar&order=startAt.asc&limit=20`);
+/** 阶段 0 不依赖课程。阶段 1 登记引用并禁止撤回重绑。阶段 2 只核销成功删除的那批。 */
+export async function expireAudio() {
+  const now = Date.now();
+  await pgRpc("manual_expire_uploads", { p_now: now });
+  const rows = await pg<LessonDoc>("GET", LESSONS,
+    `audioDeletedAt=is.null&audioExpiring=eq.false&activeManualUploadId=is.null&startAt=lt.${now - L.AUDIO_KEEP_MS}` +
+    "&stage=not.in.(recording,queued,transcribing,removed)&select=_id,audioVersion,earlyAt,finalUploadAt,partsAt,teacherOpenId,device,diar&order=startAt.asc&limit=20");
   for (const row of rows) {
-    const names = new Set([...(row.mergedFileId ? [row.mergedFileId] : []), ...(await partFiles(row))]);
-    if (row.earlyAt) names.add(`${row._id}/${L.EARLY_FILE}`);
-    if (row.finalUploadAt) names.add(`${row._id}/${L.AUDIO_FILE}`);
-    if (row.diar?.timeline) names.add(row.diar.timeline.object);
-    if (row.diar?.mode === "local") names.add(resumeObject(row._id));
-    const segments = await pg<{ fileId: string }>("GET", SEGMENTS, `lessonId=${eq(row._id)}&select=fileId`);
-    for (const segment of segments) names.add(segment.fileId);
-    if (await removeObjects([...names])) await updateLesson(row._id, { mergedFileId: null, audioDeletedAt: Date.now() });
+    const files: string[] = [];
+    if (row.partsAt) {
+      const dir = partDir(row._id, row.teacherOpenId, row.device ?? "");
+      try {
+        for (const n of (await listParts(dir)).keys()) files.push(partName(dir, n));
+      } catch { continue; }
+    }
+    if (row.earlyAt) files.push(`${row._id}/${L.EARLY_FILE}`);
+    if (row.finalUploadAt) files.push(`${row._id}/${L.AUDIO_FILE}`);
+    if (row.diar?.mode === "local") files.push(resumeObject(row._id));
+    await pgRpc("manual_mark_audio", { p_lesson_id: row._id, p_version: row.audioVersion, p_now: now, p_files: files });
+  }
+  const batch = await pgRpc<{ lessonId: string; audioVersion: number | null; files: string[] }[]>("manual_garbage_batch", {});
+  for (const { lessonId, audioVersion, files } of batch) {
+    if (files.some(f => !f.startsWith(lessonId + "/") || !/^[\w./-]+$/.test(f) || f.includes(".."))) continue;
+    const objects: string[] = [];
+    try {
+      for (const key of files) {
+        if (/\/p-[0-9a-f]{16}\/$/.test(key)) {
+          const dir = key.slice(0, -1);
+          for (const n of (await listParts(dir)).keys()) objects.push(partName(dir, n));
+        } else objects.push(key);
+      }
+    } catch { continue; }
+    const batchArgs = { p_lesson_id: lessonId, p_version: audioVersion, p_files: files };
+    // 手动上传用唯一任务号，只有桌面路径会跨代复用。领取和删除共用的时限短于数据库排他期。
+    const deadline = AbortSignal.timeout(60_000);
+    if (files.some(key => !key.startsWith(lessonId + "/manual-") && !key.startsWith(lessonId + "/tmp-")) &&
+        !(await pgRpc<boolean>("manual_claim_audio", batchArgs, deadline))) continue;
+    if (await removeObjects([...new Set(objects)], deadline)) await pgRpc("manual_finish_audio", { ...batchArgs, p_now: now });
   }
 }
 
@@ -1831,7 +1957,7 @@ function pendingLessons(now: number, limit: number, exclude?: string) {
     ? `and(stage.eq.queued,or(finalUploadAt.not.is.null,updatedAt.lte.${now - L.MISSING_GRACE_MS}))`
     : "stage.eq.queued";
   return pg<{ _id: string }>("GET", LESSONS,
-    `attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS},or(asrTaskId.not.is.null,diar->>tencentSubmit.is.null,diar->>tencentSubmit.neq.started)),and(stage.eq.transcribing,diar->step->>run.not.is.null,diar->>fallback.is.null))` +
+    `activeManualUploadId=is.null&attempts=lt.${L.MAX_ATTEMPTS}&lockedUntil=lt.${now}&or=(${direct},${legacy},${parts},${queued},stage.in.(summarizing,failed),and(stage.eq.transcribing,updatedAt.lte.${now - CALLBACK_GRACE_MS},or(asrTaskId.not.is.null,diar->>tencentSubmit.is.null,diar->>tencentSubmit.neq.started)),and(stage.eq.transcribing,diar->step->>run.not.is.null,diar->>fallback.is.null))` +
       `&select=_id&order=updatedAt.asc&limit=${limit}${exclude ? `&_id=not.${eq(exclude)}` : ""}`,
     undefined, "return=representation", exclude ? AbortSignal.timeout(1200) : undefined);
 }
@@ -1840,7 +1966,7 @@ function reviewSignature(id: string, issuedAt: number) {
   return createHmac("sha256", requireEnv("CLOUDBASE_API_KEY")).update(`classroom-review/1/${issuedAt}/${id}`).digest("hex");
 }
 
-async function sendReview(id: string) {
+export async function sendReview(id: string) {
   try {
     const issuedAt = Date.now();
     const CommonClient = await loadCommonClient();
@@ -1895,13 +2021,14 @@ async function piggyback(exclude: string) {
     return;
   }
   try {
-    const [rows, notices, dms, dueReviews] = await Promise.all([
+    const [rows, notices, dms, dueReviews, manualUploadIds] = await Promise.all([
       pendingLessons(now, PIGGYBACK_BATCH, exclude),
       pendingNotices(now),
       pendingFallbackDms(now),
       hasDueReviews(now, exclude),
+      manual.pendingIds(now, PIGGYBACK_BATCH).catch(() => []),
     ]);
-    if (!rows.length && !notices.length && !dms.length && !dueReviews.length) return;
+    if (!rows.length && !notices.length && !dms.length && !dueReviews.length && !manualUploadIds.length) return;
     const CommonClient = await loadCommonClient();
     const client = new CommonClient("scf.tencentcloudapi.com", "2018-04-16", {
       region: "ap-shanghai", credential: { secretId, secretKey, token }, profile: { httpProfile: { reqTimeout: 2 } },
@@ -1910,6 +2037,7 @@ async function piggyback(exclude: string) {
       FunctionName: "classroom-api", Namespace: requireEnv("CLOUDBASE_ENV_ID"), InvocationType: "Event",
       ClientContext: JSON.stringify({
         action: "ride",
+        ...(manualUploadIds.length ? { manualUploadIds } : {}),
         lessonIds: rows.map(({ _id }) => _id),
         notices: notices.length > 0 || dms.length > 0,
         reviews: dueReviews.length > 0,
@@ -1922,7 +2050,7 @@ async function piggyback(exclude: string) {
 }
 
 async function processPending(ids: string[]) {
-  const deadline = Date.now() + 170_000;
+  const deadline = Math.min(hardStop, Date.now() + 170_000);
   for (const id of ids) {
     if (Date.now() >= deadline) break;
     await processLesson(id, deadline);
@@ -1932,6 +2060,9 @@ async function processPending(ids: string[]) {
 async function runPipeline(lessonId?: string) {
   if (lessonId) return processPending([lessonId]);
   await expireAudio().catch((error) => console.error("清理过期录音失败", error));
+  try {
+    await manual.processIds(await manual.pendingIds(Date.now(), 5), hardStop - 100_000);
+  } catch { console.warn("手动任务待下次兜底"); }
   const rows = await pendingLessons(Date.now(), 50);
   await processPending(rows.map(({ _id }) => _id));
   await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
@@ -1942,7 +2073,7 @@ async function runPipeline(lessonId?: string) {
 // 两种人：老师（「老师信息」表里有的）只看、只改自己的课和会议；超级管理员看全部、管提示词和管理员名单。
 // 超级管理员 = 环境变量 ADMIN_OPEN_IDS（创建者，后台里移不掉）+ classroom_admins 表（后台里增删）。角色每次请求现查，撤销立即生效。
 
-type AdminSession = { _id: string; openId: string; name: string; expiresAt: number; role: "admin" | "teacher"; scheduleName?: string | null;
+export type AdminSession = { _id: string; openId: string; name: string; expiresAt: number; role: "admin" | "teacher"; scheduleName?: string | null;
   /** 登录的本人；切到老师视角时上面几项是那位老师的 */
   self: { name: string; role: "admin" | "teacher"; openId: string; expiresAt: number } };
 const ADMIN_TTL_MS = 30 * L.DAY;
@@ -1952,7 +2083,7 @@ export const isAdmin = async (openId: string) =>
   adminOpenIds().includes(openId) || (await pg("GET", ADMINS, `openId=${eq(openId)}&select=openId`)).length > 0;
 const canSee = (admin: AdminSession, doc: { teacherOpenId: string }) => admin.role === "admin" || doc.teacherOpenId === admin.openId;
 /** 看、改某一节：再加上合上的课课表上有这位老师（别的老师录的那一份） */
-const canOpen = async (admin: AdminSession, doc: Pick<LessonDoc, "_id" | "kind" | "teacherOpenId">) =>
+export const canOpen = async (admin: AdminSession, doc: Pick<LessonDoc, "_id" | "kind" | "teacherOpenId" | "student" | "studentIds">) =>
   canSee(admin, doc) || (await listedOn(doc, admin.scheduleName));
 
 /** 私信后台管理员；发不出去只记日志，不影响主流程。返回有没有至少一位管理员收到 */
@@ -2076,7 +2207,7 @@ async function authenticateAdmin(event: HttpEvent): Promise<AdminSession | undef
   const viewAs = header(event, "x-view-as");
   // 课表名是管理员自己的，不带到别人的视角里
   const self = { name: session.name, role, openId: session.openId, expiresAt: session.expiresAt } as const;
-  if (role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(viewAs)) return { ...session, openId: viewAs, role: "teacher", scheduleName: null, self };
+  if (role === "admin" && /^ou_[A-Za-z0-9_-]{8,64}$/.test(viewAs)) return { ...session, openId: viewAs, role: "teacher", scheduleName: await manual.scheduleName(viewAs).catch(() => null), self };
   return { ...session, role, self };
 }
 
@@ -2092,8 +2223,8 @@ async function adminBoot(query: Record<string, string>, admin: AdminSession, eve
   const wantRiskId = typeof query.risk === "string" && R.RISK_LESSON_ID_RE.test(query.risk) ? query.risk : null;
   const [people, lessons, risks, directDetail] = await Promise.all([
     // 名单只有切视角（管理员）和列表页要用。取不到也能看课，网页上提示重新加载
-    admin.self.role === "admin" || query.lessons === "1" ? lessonPeople(admin.self).catch((error) => { console.error("老师和学生名单没取到", error); return null; }) : null,
-    query.lessons === "1" ? lessonRows({}, admin) : null,
+    admin.self.role === "admin" || query.lessons === "1" ? lessonPeople(admin.self.role === "admin" ? admin.self : admin).catch((error) => { console.error("老师和学生名单没取到", error); return null; }) : null,
+    query.lessons === "1" ? lessonRows(query, admin) : null,
     wantRisks ? fetchRiskLessons(admin) : null,
     wantRisks && wantRiskId ? fetchRiskDetail(wantRiskId, admin) : null,
   ]);
@@ -2107,12 +2238,23 @@ async function adminBoot(query: Record<string, string>, admin: AdminSession, eve
     }
     return json(200, { me: admin.self, people, lessons: null, risks, riskDetail });
   }
-  return jsonEtag(event, { me: admin.self, people, lessons });
+  return jsonEtag(event, { me: admin.self, people, lessons: lessons?.lessons ?? null, page: lessons?.page ?? null });
 }
 
-const adminLessons = async (query: Record<string, string>, admin: AdminSession, event: HttpEvent) => jsonEtag(event, { lessons: await lessonRows(query, admin) });
+const adminLessons = async (query: Record<string, string>, admin: AdminSession, event: HttpEvent) => jsonEtag(event, await lessonRows(query, admin));
 async function lessonRows(query: Record<string, string>, admin: AdminSession) {
-  const filters = ["select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
+  try {
+    return await manual.page(admin, query);
+  } catch (e) {
+    // 迁移切换期间，旧列表只能按原权限显示已录课程。
+    const { code, reason, status } = e as { code?: string; reason?: string; status?: number };
+    const missing = code === "PGRST202"
+      || (code === "42883" && (!reason || /function (?:public\.)?admin_lessons_page\b/i.test(reason)))
+      || (!code && /^Could not find the function(?: (?:public\.)?admin_lessons_page\b|$)/i.test(reason ?? ""));
+    if (!missing || query.cursor || (query.stage && !STAGE_FILTER[query.stage])) throw e;
+    console.warn("[classroom-api] admin_lessons_page unavailable, fallback", { code, status });
+  }
+  const filters = ["stage=neq.removed", "select=_id,student,course,kind,teacherName,startAt,endAt,audioSec,audioDeletedAt,stage,attempts,promptVersion,stats:archive->stats", "order=startAt.desc", "limit=50"];
   if (admin.role !== "admin") filters.push(`teacherOpenId=${eq(admin.openId)}`);
   if (STAGE_FILTER[query.stage]) filters.push(`stage=${STAGE_FILTER[query.stage]}`);
   if (query.kind === "meeting") filters.push("kind=eq.meeting");
@@ -2126,33 +2268,55 @@ async function lessonRows(query: Record<string, string>, admin: AdminSession) {
   // 只留文字和数字：PostgREST 的 or=(…) 里逗号、括号、星号都有含义
   const q = (query.q ?? "").replace(/[^\p{L}\p{N}-]/gu, "").slice(0, 20);
   if (q) filters.push(`or=(${["student", "course", "teacherName"].map((column) => `${column}.ilike.*${encodeURIComponent(q)}*`).join(",")})`);
-  return pg("GET", LESSONS, filters.join("&"));
+  return { lessons: await pg("GET", LESSONS, filters.join("&")), page: null };
 }
 
 /** 表头筛选的候选：上过课的「老师 × 学生」去重（视图 classroom_lesson_people） */
-function lessonPeople(admin: Pick<AdminSession, "role" | "openId">) {
+async function lessonPeople(admin: Pick<AdminSession, "role" | "openId" | "scheduleName">) {
   const mine = admin.role === "admin" ? "" : `&teacherOpenId=${eq(admin.openId)}`;
-  return pg("GET", "classroom_lesson_people", `select=teacherName,student,teacherOpenId${mine}&limit=5000`);
+  const [people, extra] = await Promise.all([
+    pg("GET", "classroom_lesson_people", `select=teacherName,student,teacherOpenId${mine}&limit=5000`),
+    manual.page(admin, {}, undefined, true).catch(() => []),
+  ]);
+  const byName = new Map(people.map(p => [p.teacherName, p.teacherOpenId]));
+  const seen = new Set(people.map(p => JSON.stringify([p.teacherName,p.student])));
+  for (const p of extra) if (!seen.has(JSON.stringify([p.teacherName,p.student]))) {
+    people.push({ ...p, teacherOpenId: admin.role === "teacher" ? admin.openId : p.teacherOpenId || byName.get(p.teacherName) || "" });
+  }
+  return people;
 }
 
 async function adminLesson(id: string, admin: AdminSession, event: HttpEvent) {
-  const [doc] = await pg<LessonDoc>("GET", LESSONS,
-    `_id=${eq(id)}&select=_id,teacherOpenId,student,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources`);
-  if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
+  const [row] = await pg<LessonDoc>("GET", LESSONS,
+    `_id=${eq(id)}&select=_id,teacherOpenId,student,studentIds,generation,course,kind,teacherName,startAt,endAt,updatedAt,stage,attempts,error,finish,diar,asrTaskId,mergedFileId,audioDeletedAt,transcript,summary,editedSummary,reportToken,promptVersion,styleAt,gapMinutes,audioSec,rawTranscript,archive,sources,report,audioSource,audioVersion,audioFileName,uploadedByOpenId,uploadedByName,activeManualUploadId,audioExpiring,sourceChangedAt,removedAt`);
+  const missing = () => fail(404, "LESSON_NOT_FOUND", "没有找到这节课（可能已取消或改期）");
+  const unrecorded = !row || row.stage === "removed";
+  let doc = row;
+  if (unrecorded) {
+    const single = await manual.unrecordedLesson(id, admin);
+    if (!single) return missing();
+    doc = { ...single, generation: row?.generation ?? 1, updatedAt: row?.updatedAt ?? 0, removedAt: row?.removedAt ?? null, error: "", transcript: "",
+      summary: "", editedSummary: "", archive: null, diar: null, asrTaskId: null, reportToken: null, styleAt: null, gapMinutes: null, sources: null } as unknown as LessonDoc;
+  }
+  const allowed = unrecorded || await canOpen(admin, doc);
+  if (!allowed) return missing();
   // 合并反馈：列出由哪几节合并，后台点过去看单节
-  const [sourceLessons, audioUrl] = await Promise.all([
+  const [sourceLessons, audioUrl, extra] = await Promise.all([
     doc.sources?.length
       ? pg<{ _id: string; startAt: number; endAt: number }>("GET", LESSONS, `_id=${inList(doc.sources)}&select=_id,startAt,endAt`).then((rows) => rows.sort((a, b) => a.startAt - b.startAt))
       : undefined,
-    doc.mergedFileId ? signedUrl(doc.mergedFileId, 6 * 3600) : null, // 存储同 Supabase：链接后加 &download=文件名 即按附件下载
+    manual.playback(id, doc.startAt, doc),
+    manual.detail(admin, doc, unrecorded, allowed),
   ]);
-  const { finish, mergedFileId, rawTranscript, teacherOpenId, ...rest } = doc;
+  const { finish, mergedFileId, rawTranscript, teacherOpenId, uploadedByOpenId, report, activeManualUploadId, audioExpiring, studentIds, generation, ...rest } = doc;
+  const planMins = Math.round((doc.endAt - doc.startAt) / 60000);
   const out = {
     ...rest,
-    missingFinish: doc.kind === "lesson" && !finish,
+    ...extra, hasRow: !!row, removedAt: row?.removedAt ?? null, planMins,
+    missingFinish: !unrecorded && doc.audioSource !== "manual" && doc.kind === "lesson" && !finish,
     transcriptEdited: rawTranscript != null,
     sourceLessons,
-    mins: L.reportData(doc).mins,
+    mins: unrecorded ? planMins : L.reportData(doc).mins,
     // 课堂时间档案页按真实时钟画：录音开始时刻 = App 上报的 startedAt
     recStart: Date.parse(finish?.startedAt ?? "") || doc.startAt,
     fileName: [doc.student, doc.course, L.shDate(doc.startAt)].filter(Boolean).join("_").replace(/[\\/:*?"<>|\s]/g, ""),
@@ -2166,15 +2330,18 @@ async function adminLesson(id: string, admin: AdminSession, event: HttpEvent) {
  * 后台改转写（错字、说话人改名）：整段覆盖。第一次改时把机器原文存进 rawTranscript，改坏了还能找回。
  * base = 打开编辑时那份转写的 sha256，别人先存过就拒绝，不悄悄覆盖。会议的发言占比按新名字重算。
  */
+const staleAudio = () => fail(409, "STALE", "录音刚被替换或撤回，你改的是旧版本，存不上");
+const versionGuard = (doc: LessonDoc) => `_id=${eq(doc._id)}` + (doc.audioVersion === undefined ? "" : `&audioVersion=eq.${doc.audioVersion}`);
 async function saveTranscript(event: HttpEvent, id: string, admin: AdminSession) {
   const body = jsonBody(event);
   const transcript = typeof body.transcript === "string" ? body.transcript.replace(/\r/g, "").trim() : "";
   if (!transcript || transcript.length > 300_000) return fail(400, "BAD_BODY", "转写不能为空，且不超过 30 万字");
   const doc = await getRow<LessonDoc>(LESSONS, id);
+  if (doc && body.audioVersion !== undefined && body.audioVersion !== (doc.audioVersion ?? 0) && await canOpen(admin,doc)) return staleAudio();
   if (!doc?.transcript || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "这节课还没有转写");
   if (body.base !== sha256(doc.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
   // 和出总结互斥：取课程租约，取不到就是正在生成（否则旧转写抽出的档案、总结会在改完之后写回）
-  if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return fail(409, "BUSY", "这节课正在生成总结，请过一两分钟再改");
+  if (!(await pg("PATCH", LESSONS, `${versionGuard(doc)}&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS })).length) return fail(409, "BUSY", "这节课正在生成总结，请过一两分钟再改");
   try {
     const [cur] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}`);
     if (!cur?.transcript || body.base !== sha256(cur.transcript)) return fail(409, "STALE", "转写刚被别人改过，请刷新后再改");
@@ -2182,9 +2349,10 @@ async function saveTranscript(event: HttpEvent, id: string, admin: AdminSession)
     if (cur.rawTranscript == null) patch.rawTranscript = cur.transcript;
     if (cur.archive && !cur.summary) patch.archive = null; // 写总结前失败的课：档案按旧转写抽的，重试时要重抽
     if (cur.kind === "meeting" && cur.report && "speakers" in cur.report) patch.report = { ...cur.report, speakers: L.meetingSpeakers(transcript) };
-    await updateLesson(id, patch);
+    const saved = await pg("PATCH", LESSONS, versionGuard(doc) + "&select=_id", { ...patch, updatedAt: Date.now() });
+    if (doc.audioVersion !== undefined && !saved.length) return staleAudio();
   } finally {
-    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+    await pg("PATCH", LESSONS, versionGuard(doc), { lockedUntil: 0 }, "return=minimal");
   }
   return json(200, { ok: true });
 }
@@ -2279,17 +2447,16 @@ async function saveSummary(event: HttpEvent, id: string, admin: AdminSession) {
   const body = jsonBody(event);
   const text = typeof body.text === "string" ? body.text.replace(/\r/g, "").trim() : "";
   if (!text || text.length > 5000) return fail(400, "BAD_BODY", "总结不能为空，且不超过 5000 字");
-  const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}&select=_id,kind,teacherOpenId,summary,editedSummary`);
+  const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(id)}&select=_id,kind,teacherOpenId,student,studentIds,summary,editedSummary,audioVersion,stage`);
   if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
-  if (body.base !== sha256(doc.editedSummary || doc.summary || "")) return fail(409, "STALE", "总结刚被改过（可能是老师在 App 里改的），请刷新后再改");
-  await updateLesson(id, { editedSummary: text });
-  return json(200, { ok: true });
+  if (doc.stage === "removed" || body.audioVersion !== undefined && body.audioVersion !== (doc.audioVersion ?? 0)) return staleAudio();
+  return writeSummary(doc, text, body.base, true);
 }
 
 /** 网页上改报告：先取可编辑的原始数据和版本号（rev = 报告 JSON 的 sha256），保存时版本对不上就拒绝 */
 async function reportForEdit(token: string, admin: AdminSession) {
   if (!/^[A-Za-z0-9_-]{32}$/.test(token)) return undefined;
-  const [doc] = await pg<LessonDoc>("GET", LESSONS, `reportToken=${eq(token)}&stage=eq.done&limit=1&select=_id,teacherOpenId,kind,startAt,report,rawReport,editedSummary`);
+  const [doc] = await pg<LessonDoc>("GET", LESSONS, `reportToken=${eq(token)}&stage=eq.done&limit=1&select=_id,teacherOpenId,student,studentIds,kind,startAt,report,rawReport,editedSummary,audioVersion`);
   return doc?.report && (await canOpen(admin, doc)) ? doc : undefined;
 }
 const reportRev = (report: unknown) => sha256(JSON.stringify(report));
@@ -2310,7 +2477,7 @@ async function saveReport(event: HttpEvent, token: string, admin: AdminSession) 
   if (doc.rawReport == null) patch.rawReport = doc.report; // 第一次改时留一份 AI 原稿
   // 会议纪要的文字版（App 里复制、飞书私信）由报告生成，跟着更新；老师在 App 里手改过的不动
   if (doc.kind === "meeting" && !doc.editedSummary) patch.summary = L.meetingText(report as L.MeetingReport, L.shMonthDay(doc.startAt));
-  await updateLesson(doc._id, patch);
+  if (!(await pg("PATCH", LESSONS, versionGuard(doc) + "&select=_id", { ...patch, updatedAt: Date.now() })).length) return staleAudio();
   const [raw] = await pg<ClockArchiveRow>("GET", LESSONS, `_id=${eq(doc._id)}&select=student,course,kind,teacherName,startAt,endAt,finish,report,archiveStats:archive->stats,archiveParts:archive->parts,gapMinutes,audioSec`);
   const fresh = withClockArchive(raw);
   return json(200, { ...L.reportData(fresh), rev: reportRev(fresh.report) });
@@ -2500,6 +2667,10 @@ async function asrStatus(taskId: number) {
 }
 
 async function adminRoute(method: string, path: string, event: HttpEvent, query: Record<string, string>, admin: AdminSession) {
+  if (method === "POST" && path === "/admin/schedule-sync") return manual.sync(event);
+  const audio = path.match(/^\/admin\/lessons\/(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16}|merged-[0-9a-f]{16})\/(version-preview|audio-(?:sign|part-sign|commit|cancel|check|rollback|remove))$/);
+  if (audio && method === (audio[2] === "version-preview" ? "GET" : "POST"))
+    return manual.route(audio[2].replace(/^audio-/, ""), audio[1], event, admin);
   if (method === "GET" && path === "/admin/me") return json(200, { name: admin.name, role: admin.role, openId: admin.openId });
   if (method === "GET" && path === "/admin/boot") return adminBoot(query, admin, event);
   if (method === "GET" && path === "/admin/lessons") return adminLessons(query, admin, event);
@@ -2514,16 +2685,23 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
   if (m && method === "PUT" && m[2] === "/transcript") return saveTranscript(event, m[1], admin);
   if (m && method === "PUT" && m[2] === "/summary") return saveSummary(event, m[1], admin);
   if (m && method === "POST" && m[2] === "/retry") {
-    const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(m[1])}&select=_id,kind,teacherOpenId`);
+    const [doc] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(m[1])}&stage=neq.removed&select=_id,kind,teacherOpenId,student,studentIds,activeManualUploadId,audioVersion`);
+    if (!doc && m[1].startsWith("rec")) {
+      const single = (await manual.page(admin, {}, m[1])).lessons[0];
+      if (single?.activeManualUpload && single.activeManualUpload.status !== "failed") return fail(409, "UPLOAD_BUSY", "这节课正在处理新录音");
+    }
     if (!doc || !(await canOpen(admin, doc))) return fail(404, "LESSON_NOT_FOUND", "没有找到这节课");
+    if (doc.activeManualUploadId) return fail(409, "UPLOAD_BUSY", "这节课正在处理新录音");
     // 腾讯兜底提交结果不明（started、没有任务号）：普通重试不动它（可能已收单，再提交会重复扣费），只有超级管理员到腾讯云核对后明确选一种：
     // resubmit = 确认没收单，下一步重提；数字 = 已收单，接回原任务号查结果。条件写入，重复点只生效一次
+    if (doc.audioVersion !== undefined && m[1].startsWith("rec") && await pgRpc("manual_busy", { p_lesson_id: m[1] }))
+      return fail(409, "UPLOAD_BUSY", "这节课正在处理新录音");
     const tencent = jsonBody(event).tencent;
     if (tencent !== undefined) {
       if (admin.role !== "admin") return fail(403, "FORBIDDEN", "只有超级管理员可以核对腾讯提交");
       const taskId = Number(tencent);
       if (tencent !== "resubmit" && !(Number.isSafeInteger(taskId) && taskId > 0)) return fail(400, "BAD_BODY", "请填腾讯云录音识别的任务号（数字）");
-      const unsure = `_id=${eq(m[1])}&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`;
+      const unsure = `${versionGuard(doc)}&activeManualUploadId=is.null&stage=in.(transcribing,failed)&asrTaskId=is.null&diar->>tencentSubmit=eq.started`;
       const [row] = await pg<Pick<LessonDoc, "diar" | "audioSec">>("GET", LESSONS, `${unsure}&select=diar,audioSec`);
       if (!row?.diar) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
       if (tencent !== "resubmit") {
@@ -2537,7 +2715,7 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
         : { diar: { ...row.diar, tencentSubmit: "ok" as const }, asrTaskId: taskId, stage: "transcribing" as const, attempts: 0 };
       if (!(await pg("PATCH", LESSONS, `${unsure}&select=_id`, { ...patch, updatedAt: Date.now() })).length) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
     }
-    await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed`, { attempts: 0 }, "return=minimal");
+    await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed&activeManualUploadId=is.null`, { attempts: 0 }, "return=minimal");
     // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
     if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);
     return json(200, { ok: true });
@@ -2572,6 +2750,11 @@ let hardStop = Date.now() + 280_000;
 export async function main(event: HttpEvent) {
   hardStop = Date.now() + 280_000;
   if (typeof event.httpMethod !== "string") {
+    if (event.action === "manualReceipt" && event.receipt) {
+      const { uploadId, nonce, taskId } = event.receipt;
+      await manual.saveReceipt(uploadId, nonce, taskId);
+      return { ok: true };
+    }
     if (event.action === "classroomReview") {
       const { lessonId, issuedAt, signature } = event;
       if (!lessonId || !RECORDING_ID.test(lessonId) || typeof issuedAt !== "number" || Math.abs(Date.now() - issuedAt) > 600_000 ||
@@ -2589,9 +2772,10 @@ export async function main(event: HttpEvent) {
       return await stepAsr(lessonId, run, delay);
     }
     if (event.action === "rebuild" && event.lessonId) return await rebuild(event.lessonId, readPrompts(event.prompts) ?? undefined);
-    if (event.action === "ride" && Array.isArray(event.lessonIds)) {
-      const ids = event.lessonIds.filter((id): id is string =>
+    if (event.action === "ride" && (Array.isArray(event.lessonIds) || Array.isArray(event.manualUploadIds))) {
+      const ids = (Array.isArray(event.lessonIds) ? event.lessonIds : []).filter((id): id is string =>
         typeof id === "string" && (RECORDING_ID.test(id) || L.isMergedId(id)));
+      await manual.processIds(event.manualUploadIds, hardStop - 40_000).catch(() => console.warn("手动任务待下次兜底"));
       await processPending([...new Set(ids)].slice(0, PIGGYBACK_BATCH));
       if (event.notices) {
         await sendPendingNotices().catch((error) => console.error("补发总结私信失败", error));
@@ -2643,6 +2827,9 @@ export async function main(event: HttpEvent) {
     }
     return response;
   } catch (error) {
+    if ((error as Error).message === "AUDIO_EXPIRED") return fail(410, "EXPIRED", "云端原录音已过保留期");
+    if ((error as Error).message?.includes("SOURCES_CHANGED")) return fail(409, "SOURCES_CHANGED", "源课已变化，请刷新后重新选择");
+    if ((error as Error).message?.includes("UPLOAD_BUSY")) return ownFail("UPLOAD_BUSY");
     console.error(error);
     return fail(500, "INTERNAL", "服务暂时不可用，请稍后重试");
   }
@@ -2676,9 +2863,9 @@ async function desktopRoute(method: string, path: string, event: HttpEvent, quer
       return response;
     }
     if (method === "PUT" && action === "summary") {
-      const { text, base } = jsonBody(event);
+      const { text, base, audioVersion } = jsonBody(event);
       if (typeof text !== "string" || !text.trim() || text.length > 5000) return fail(400, "BAD_BODY", "总结不能为空，且不超过 5000 字");
-      return await ownedPatch(id, session, { editedSummary: text }, base);
+      return await ownedPatch(id, session, { editedSummary: text }, base, audioVersion);
     }
     // 合上的课共用一个「已复制」：一位老师复制了，其他老师也看到已复制，家长只发一次（12-12 用户定）
     if (method === "POST" && action === "copied") return await ownedPatch(id, session, { copied: true });

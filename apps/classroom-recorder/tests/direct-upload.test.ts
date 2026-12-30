@@ -42,7 +42,7 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
     if (url.includes("/object/upload/sign/classroom/")) return ok({ fullUrl: `https://storage/${url.split("/upload/sign/classroom/")[1]}?token=t` });
     if (method === "HEAD") return opts.size == null ? ok(null, 404) : new Response(null, { status: 200, headers: { "content-length": String(opts.size) } });
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: opts.teachers ?? ["王"] } } } });
+    if (url.includes("/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: opts.teachers ?? ["王"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] } } } } });
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   }) as typeof fetch;
   return calls;
@@ -50,7 +50,7 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
 const call = (path: string, query: Record<string, string> = {}, body?: unknown) =>
   main({ httpMethod: "POST", path: `/classroom-api${path}`, queryStringParameters: query, headers: { authorization: "Bearer tok", "x-device": "dev1" }, body: body === undefined ? undefined : JSON.stringify(body) });
 const parse = (res: any) => ({ status: res.statusCode as number, body: JSON.parse(res.body) });
-const mine = { _id: "recA", teacherOpenId: "ou_me", stage: "recording", attempts: 0, lockedUntil: 0, endAt: 0, updatedAt: 0, device: "dev1" };
+const mine = { studentIds: ["recStudent"], _id: "recA", student: "示例学员", teacherOpenId: "ou_me", stage: "recording", attempts: 0, lockedUntil: 0, endAt: 0, updatedAt: 0, device: "dev1" };
 
 test("录课请求按实例节流查询待办，SCF 异步推进且不运行过期清理", async (t) => {
   Object.assign(process.env, { TENCENTCLOUD_SECRETID: "id", TENCENTCLOUD_SECRETKEY: "key", TENCENTCLOUD_SESSIONTOKEN: "token" });

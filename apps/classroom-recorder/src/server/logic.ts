@@ -43,11 +43,35 @@ export const EMPTY_MAX_CHARS = 100;
 export const CHUNK_CHARS = 12_000;
 /** 课堂时间档案一次交给模型的上限；线上最长的课约 6 万字，超过才切开 */
 export const ARCHIVE_CHARS = 120_000;
+export const MANUAL_MAX_BYTES = 180 * 1024 ** 2;
+export const MANUAL_PUT_BYTES = 20 * 1024 ** 2;
+export const MANUAL_TUS_CHUNK = 6 * 1024 ** 2;
+export const MANUAL_PART_BYTES = 8 * 1024 ** 2;
+export const MANUAL_MAX_SEC = 18_000;
+export const MANUAL_LONG_SEC = 10_800;
+export const MANUAL_ARCHIVE_CHARS = 40_000;
+
+export function isValidLessonAudioKey(lessonId: string, key?: string | null): key is string {
+  if (!key || !/^(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})$/.test(lessonId) || !key.startsWith(lessonId + "/")) return false;
+  const file = key.slice(lessonId.length + 1);
+  return file === AUDIO_FILE || file === EARLY_FILE ||
+    (lessonId.startsWith("rec") && /^manual-mu_[A-Za-z0-9_-]{22}\.(m4a|mp3|wav|aac|ogg|flac|amr|mp4|3gp)$/.test(file));
+}
+
+export function computeEditHash(doc: { transcript?: string | null; editedSummary?: string | null; report?: unknown }) {
+  return createHash("sha256").update([doc.transcript ?? "", doc.editedSummary ?? "", JSON.stringify(doc.report ?? null)].join("|")).digest("hex");
+}
+
+export function splitTranscriptForArchive(transcript: string, audioSec = 0) {
+  const max = audioSec > MANUAL_LONG_SEC ? MANUAL_ARCHIVE_CHARS : ARCHIVE_CHARS;
+  return chunkTranscript(transcript, max).flatMap(chunk => chunk.length <= max ? [chunk] :
+    Array.from({ length: Math.ceil(chunk.length / max) }, (_, i) => chunk.slice(i * max, (i + 1) * max)));
+}
 
 export const SCHEDULE_FIELDS = ["老师", "学生", "上课时间", "下课时间", "课程时长", "课程类型", "上课地点", "临时取消", "老师课程ID"];
 
 /** empty = 没有可用转写，不算录制：不调模型、不出总结，App 里当作没录 */
-export type Stage = "recording" | "queued" | "transcribing" | "summarizing" | "done" | "failed" | "empty";
+export type Stage = "recording" | "queued" | "transcribing" | "summarizing" | "done" | "failed" | "empty" | "removed";
 /** failed = 重试用完了还没成；empty 见 Stage。0.1.9 及以前的 App 不认这两个，会显示成空白总结 */
 export type LessonStatus = "upcoming" | "recording" | "processing" | "done" | "cancelled" | "failed" | "empty";
 /** lesson = 课表里的课；adhoc = 随时录制选「课程」；meeting = 随时录制选「会议」；merged = 老师选几节课合并的一份反馈 */
@@ -171,6 +195,7 @@ export interface ScheduleLesson {
   id: string;
   /** 课表「老师」多选：合上的课有几位 */
   teachers: string[];
+  studentIds?: string[];
   student: string;
   course: string;
   location: string;
@@ -193,6 +218,20 @@ export interface LessonDoc {
   startAt: number;
   endAt: number;
   stage: Stage;
+  audioVersion?: number;
+  studentIds?: string[] | null;
+  generation?: number;
+  reusedReportToken?: boolean;
+  sourceVersions?: Record<string, unknown[]>;
+  lastPublishIsReplace?: boolean | null;
+  audioSource?: "app" | "manual";
+  audioFileName?: string | null;
+  uploadedByOpenId?: string | null;
+  uploadedByName?: string | null;
+  activeManualUploadId?: string | null;
+  audioExpiring?: boolean;
+  sourceChangedAt?: number | null;
+  removedAt?: number | null;
   failedStage?: Stage;
   attempts: number;
   error?: string;
@@ -282,14 +321,23 @@ export function studentFromLabel(label: string): string {
   return index >= 0 ? parts[index + 1] ?? "" : "";
 }
 
+export const studentIds = (ids: string[] | null | undefined) => [...new Set((ids ?? []).map(id => id.trim()).filter(Boolean))].sort();
+
+export function sameStudent(doc: Pick<LessonDoc, "studentIds">, currentIds: string[] | null | undefined) {
+  const stored = studentIds(doc.studentIds);
+  return stored.length > 0 && JSON.stringify(stored) === JSON.stringify(studentIds(currentIds));
+}
+
 export function parseScheduleRecord(record: { record_id: string; fields: Record<string, unknown> }): ScheduleLesson | null {
   const f = record.fields;
   const startAt = readMs(f["上课时间"]);
   if (startAt == null) return null;
   const hours = readNumber(f["课程时长"]);
+  const ids = (f["学生"] as { link_record_ids?: string[] } | undefined)?.link_record_ids;
   return {
     id: record.record_id,
     teachers: readTeachers(f["老师"]),
+    studentIds: Array.isArray(ids) ? studentIds(ids) : [],
     student: studentFromLabel(text(f["老师课程ID"])) || text(f["学生"]),
     course: text(f["课程类型"]),
     location: text(f["上课地点"]),
@@ -364,7 +412,7 @@ const stageStatus = ({ stage, attempts }: StageOf): LessonStatus =>
   : "processing";
 
 export function lessonStatus(schedule: ScheduleLesson, doc?: StageOf): LessonStatus {
-  if (doc) return stageStatus(doc);
+  if (doc && doc.stage !== "removed") return stageStatus(doc);
   return schedule.cancelled ? "cancelled" : "upcoming";
 }
 
@@ -409,6 +457,8 @@ const OTHER_STAGE_TEXT: Partial<Record<LessonStatus, string>> = { recording: "�
  * 抬头写对方那份到了哪一步（正在录 / 整理中 / 没录到 / 没能生成 / 已录好）；还在录时报「整理中」，已装的 App 不会再自动或手动开第二份录音
  */
 export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, reportBaseUrl: string, me?: string, riskCount = 0): Lesson {
+  if (doc && !sameStudent(doc, schedule.studentIds) &&
+      !(me && doc.teacherOpenId === me && !studentIds(doc.studentIds).length)) doc = undefined;
   const other = doc && me && doc.teacherOpenId !== me ? doc : undefined;
   const status = other?.stage === "recording" ? "processing" : lessonStatus(schedule, doc);
   const lesson: Lesson = {
@@ -443,9 +493,14 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
 }
 
 /** 给老师的总结私信（每节一条；正文在第一次发送前固定，见 LessonDoc.notify） */
-export function noticeText(doc: Pick<LessonDoc, "kind" | "course" | "student" | "summary" | "editedSummary" | "reportToken">, reportBaseUrl: string): string {
+export function noticeText(doc: Pick<LessonDoc, "_id" | "startAt" | "kind" | "course" | "student" | "summary" | "editedSummary" | "reportToken" | "audioSource" | "audioVersion" | "reusedReportToken">, baseUrl: string): string {
+  if (doc.audioSource === "manual") {
+    const title = [doc.student, doc.course].filter(Boolean).join(" · ");
+    const action = doc.reusedReportToken ? "新录音已替换完成，家长链接不变" : "录音已处理好，家长总结和学情报告已生成";
+    return `${title} ${shDate(doc.startAt).slice(5)} 的${action}：${baseUrl}#/lessons/${doc._id}`;
+  }
   const title = doc.kind === "meeting" ? `${doc.course}的会议纪要好了` : doc.student ? `${doc.student}今天的课堂总结好了` : `${doc.course}的课堂总结好了`;
-  return `${title}\n\n${doc.editedSummary || doc.summary || ""}${doc.reportToken ? `\n\n完整报告：${reportBaseUrl}?t=${doc.reportToken}` : ""}`;
+  return `${title}\n\n${doc.editedSummary || doc.summary || ""}${doc.reportToken ? `\n\n完整报告：${baseUrl}?t=${doc.reportToken}` : ""}`;
 }
 
 /**

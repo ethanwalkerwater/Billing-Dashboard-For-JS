@@ -6,7 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 
-import type { ClassReport, LessonDoc } from "../../src/server/logic";
+import { sameStudent, type ClassReport, type LessonDoc } from "../../src/server/logic";
 import * as W from "../../src/server/workbench";
 import type { LessonRow, RosterStudent } from "../../src/server/workbench";
 import {
@@ -53,7 +53,7 @@ interface Cached<T> { h: string; rows: T[] }
 type CacheRow<T> = { key: string; data: Cached<T>; syncedAt: number };
 const hashOf = (rows: unknown) => sha256(JSON.stringify(rows)).slice(0, 16);
 
-async function readCache<T>(keys: string[]): Promise<Map<string, CacheRow<T>>> {
+export async function readCache<T>(keys: string[]): Promise<Map<string, CacheRow<T>>> {
   const rows = await pg<CacheRow<T>>("GET", CACHE, `key=${inList(keys)}&select=key,data,syncedAt`);
   return new Map(rows.map((row) => [row.key, row]));
 }
@@ -67,7 +67,7 @@ async function claim(key: string, staleMs: number, now: number): Promise<{ h: st
   return won.length ? { h: old.h ?? "", before: old.syncedAt } : null;
 }
 
-async function syncOne(key: string, staleMs: number, now: number): Promise<boolean> {
+export async function syncOne(key: string, staleMs: number, now: number): Promise<boolean> {
   const won = await claim(key, staleMs, now);
   if (!won) return false;
   try {
@@ -137,19 +137,33 @@ const visibleRows = (ctx: Ctx) =>
     ? ctx.rows.filter((r) => W.teachersOf(r).includes(ctx.user.scheduleName) || r[3].some((id) => ctx.mine.has(id)))
     : ctx.rows.filter((r) => r[3].length); // 看全部老师时不带会议
 
+function reportTargets(rows: LessonRow[], docs: Pick<LessonDoc, "_id" | "student" | "studentIds" | "kind">[]) {
+  const schedule = new Map(rows.map(r => [r[0], r]));
+  const matched = new Set(docs.filter(d => {
+    const r = schedule.get(d._id);
+    return d.kind !== "merged" && r && sameStudent(d, r[3]);
+  }).map(d => d._id));
+  return (doc: Pick<LessonDoc, "_id" | "student" | "studentIds" | "kind" | "sources">) =>
+    (doc.kind === "merged" ? doc.sources ?? [] : [doc._id]).filter(id => {
+      const r = schedule.get(id);
+      return matched.has(id) && r && sameStudent(doc, r[3]);
+    });
+}
+
 /** 每节课的录课状态：g/a/r 有报告（掌握情况），p 整理中，空 = 没录 */
 async function lessonStates(rows: LessonRow[]) {
   const states = new Map<string, string>();
   if (!rows.length) return states;
   const from = Math.min(...rows.map((r) => r[1])) - W.DAY_MS;
   const to = Math.max(...rows.map((r) => r[1])) + W.DAY_MS;
-  const docs = await pg<Pick<LessonDoc, "_id" | "kind" | "stage" | "attempts" | "sources"> & { mastery?: ClassReport["mastery"] }>("GET", LESSONS,
-    `kind=in.(lesson,merged)&startAt=gte.${from - 14 * W.DAY_MS}&startAt=lt.${to}&stage=neq.empty&select=_id,kind,stage,attempts,sources,mastery:report->mastery&limit=20000`);
+  const docs = await pg<Pick<LessonDoc, "_id" | "kind" | "stage" | "attempts" | "sources" | "student" | "studentIds"> & { mastery?: ClassReport["mastery"] }>("GET", LESSONS,
+    `kind=in.(lesson,merged)&startAt=gte.${from - 14 * W.DAY_MS}&startAt=lt.${to}&stage=not.in.(empty,removed)&select=_id,kind,student,studentIds,stage,attempts,sources,mastery:report->mastery&limit=20000`);
+  const targets = reportTargets(rows, docs);
   for (const doc of docs.sort((a, b) => Number(a.kind !== "merged") - Number(b.kind !== "merged"))) {
     const state = doc.stage === "done" ? W.masteryKey({ mastery: doc.mastery ?? [] }) : doc.stage === "failed" && doc.attempts >= 3 ? "" : "p";
     if (!state) continue;
     // 合并反馈的报告算到它合并的每一节上；单节自己的报告优先（排在后面覆盖）
-    for (const id of doc.kind === "merged" ? doc.sources ?? [] : [doc._id]) states.set(id, state);
+    for (const id of targets(doc)) states.set(id, state);
   }
   return states;
 }
@@ -237,20 +251,21 @@ async function monthLessons(user: WbUser, month: string, event: HttpEvent) {
 async function studentReports(ctx: Ctx, id: string, withStates = false) {
   const rows = ctx.rows.filter((r) => r[3].includes(id));
   const ids = rows.map((r) => r[0]);
-  const idSet = new Set(ids);
   const states = new Map<string, string>();
   if (!ids.length) return { rows, docs: new Map<string, { report: ClassReport; text: string; url: string | null }>(), states };
   const from = Math.min(...rows.map((r) => r[1]));
-  const select = withStates ? "_id,kind,stage,attempts,sources,report,summary,editedSummary,reportToken" : "_id,kind,sources,report,summary,editedSummary,reportToken";
-  const stageFilter = withStates ? "stage=neq.empty" : "stage=eq.done";
+  const select = "_id,kind,student,studentIds,sources,report,summary,editedSummary,reportToken" + (withStates ? ",stage,attempts" : "");
+  const stageFilter = withStates ? "stage=not.in.(empty,removed)" : "stage=eq.done";
   const [own, merged] = await Promise.all([
     pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&${stageFilter}&select=${select}`),
     pg<LessonDoc>("GET", LESSONS, `kind=eq.merged&${stageFilter}&startAt=gte.${from - 14 * W.DAY_MS}&select=${select}`),
   ]);
   const base = requireEnv("REPORT_BASE_URL");
   const docs = new Map<string, { report: ClassReport; text: string; url: string | null }>();
-  for (const doc of [...merged.filter((d) => d.sources?.some((s) => idSet.has(s))), ...own]) {
-    const targets = doc.kind === "merged" ? (doc.sources ?? []).filter((s) => idSet.has(s)) : (idSet.has(doc._id) ? [doc._id] : []);
+  const targetsOf = reportTargets(rows, own);
+  for (const doc of [...merged, ...own]) {
+    const targets = targetsOf(doc);
+    if (!targets.length) continue;
     if (withStates) {
       const state = doc.stage === "done"
         ? W.masteryKey({ mastery: doc.report && "mastery" in doc.report ? (doc.report as ClassReport).mastery : [] })
@@ -707,3 +722,5 @@ async function route(method: string, path: string, event: HttpEvent, query: Reco
   if (m && (method === "PUT" || method === "DELETE")) return setRole(method, m[1], event, user);
   return fail(404, "NOT_FOUND", "接口不存在");
 }
+
+export { staleAfter } from "../../src/server/workbench";

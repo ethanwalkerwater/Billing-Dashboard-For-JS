@@ -202,8 +202,18 @@ fn local_audio(dir: &Path, who: &str, now: i64) -> Option<Vec<u8>> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Sources {
     urls: Vec<String>,
+    audio_source: Option<String>,
+    #[serde(default)]
+    audio_version: u32,
+}
+
+impl Sources {
+    fn prefer_cloud(&self) -> bool {
+        self.audio_source.as_deref() == Some("manual") || self.audio_version > 1
+    }
 }
 
 #[tauri::command]
@@ -213,27 +223,38 @@ pub async fn review_audio(core: St<'_>, lesson_id: String) -> Result<Response, S
     }
     let who = owner(&core.lock())?;
     let dir = core.lesson_dir(&lesson_id).ok_or("课程编号无效")?;
-    let identity = who.clone();
-    let local = tauri::async_runtime::spawn_blocking(move || {
-        local_audio(&dir, &identity, crate::engine::now_ms())
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let sources = match core
+        .call(
+            Method::GET,
+            &format!("/lessons/{lesson_id}/review-audio"),
+            |rb| rb,
+        )
+        .await
+    {
+        Ok(r) => r
+            .json::<Sources>()
+            .await
+            .map_err(|_| "无法读取原录音清单".to_string()),
+        Err(e) => Err(String::from(e)),
+    };
+    if owner(&core.lock())? != who {
+        return Err("登录已切换".into());
+    }
+    // 本机只有 App 原录音。云端缺段或离线时仍可用本机复核。
+    let local = if sources.as_ref().is_ok_and(|s| s.prefer_cloud()) {
+        None
+    } else {
+        let identity = who.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            local_audio(&dir, &identity, crate::engine::now_ms())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
     let bytes = match local {
         Some(bytes) => bytes,
         None => {
-            if owner(&core.lock())? != who {
-                return Err("登录已切换".into());
-            }
-            let r = core
-                .call(
-                    Method::GET,
-                    &format!("/lessons/{lesson_id}/review-audio"),
-                    |rb| rb,
-                )
-                .await
-                .map_err(String::from)?;
-            let manifest: Sources = r.json().await.map_err(|_| "无法读取原录音清单")?;
+            let manifest = sources?;
             if manifest.urls.is_empty() {
                 return Err("没有可用原录音".into());
             }
@@ -242,17 +263,20 @@ pub async fn review_audio(core: St<'_>, lesson_id: String) -> Result<Response, S
                 if owner(&core.lock())? != who {
                     return Err("登录已切换".into());
                 }
-                let part = core
+                let mut response = core
                     .http
                     .get(&url)
                     .send()
                     .await
                     .and_then(|r| r.error_for_status())
-                    .map_err(|_| "原录音下载失败，可能已过期")?
-                    .bytes()
-                    .await
-                    .map_err(|_| "原录音下载中断")?;
-                data.extend_from_slice(&part);
+                    .map_err(|_| "原录音下载失败，可能已过期")?;
+                if let Some(size) = response.content_length() {
+                    data.try_reserve_exact(size.min(180 * 1024 * 1024) as usize)
+                        .map_err(|_| "内存不足，无法载入原录音")?;
+                }
+                while let Some(chunk) = response.chunk().await.map_err(|_| "原录音下载中断")? {
+                    data.extend_from_slice(&chunk);
+                }
             }
             data
         }
@@ -431,6 +455,32 @@ pub async fn open_export_dir(core: St<'_>) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::recorder::Segment;
+    #[test]
+    fn newer_or_manual_cloud_audio_takes_precedence() {
+        for (json, cloud) in [
+            (r#"{"urls":["old"]}"#, false),
+            (
+                r#"{"urls":["app"],"audioSource":"app","audioVersion":1}"#,
+                false,
+            ),
+            (
+                r#"{"urls":["phone"],"audioSource":"manual","audioVersion":1}"#,
+                true,
+            ),
+            (
+                r#"{"urls":["rollback"],"audioSource":"app","audioVersion":2}"#,
+                true,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Sources>(json)
+                    .unwrap()
+                    .prefer_cloud(),
+                cloud
+            );
+        }
+    }
+
     #[test]
     fn only_complete_ended_owned_audio_is_read() {
         let root = tempfile::tempdir().unwrap();

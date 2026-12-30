@@ -8,7 +8,7 @@ test('original audio requires the owner, complete manifest and live retention', 
   process.env.CLOUDBASE_API_KEY = 'offline-fixture';
   Object.assign(process.env, {FEISHU_APP_ID:'a', FEISHU_APP_SECRET:'s', SCHEDULE_APP_TOKEN:'schedule', SCHEDULE_TABLE_ID:'table'});
   const finish = {segments:[{seq:1,sha256:'first'},{seq:2,sha256:'last'}]};
-  let row: Record<string,unknown> = {_id:'recA', teacherOpenId:'teacher-A', kind:'lesson', stage:'done', startAt:Date.now(), finish, mergedFileId:'recA/merged.mp3'};
+  let row: Record<string,unknown> = {_id:'recA', teacherOpenId:'teacher-A', studentIds:['recStudent'], kind:'lesson', stage:'done', startAt:Date.now(), finish, mergedFileId:'recA/merged.mp3'};
   let teachers: unknown = ['甲'], listed: string[] = [];
   let rows: Record<string,unknown>[] = [row], parts = [{seq:1,fileId:'recA/1',sha256:'first'},{seq:2,fileId:'recA/2',sha256:'last'}];
   let signed: string[] = [];
@@ -21,7 +21,7 @@ test('original audio requires the owner, complete manifest and live retention', 
       assert.equal(u.searchParams.get('_id'),'eq.recA'); data = rows;
     } else if (u.pathname.endsWith('classroom_segments')) data = parts;
     else if (u.pathname.endsWith('tenant_access_token/internal')) data = {code:0, tenant_access_token:'t', expire:7200};
-    else if (u.pathname.endsWith('/records/recA')) data = {code:0, data:{record:{record_id:'recA', fields:{老师:teachers}}}};
+    else if (u.pathname.endsWith('/records/recA')) data = {code:0, data:{record:{record_id:'recA', fields:{老师:teachers,上课时间:Date.now(),学生:{link_record_ids:['recStudent']}}}}};
     else if (init?.method === 'HEAD') return new Response(null,{headers:{'content-length':'1000'}});
     else if (u.pathname.includes('/object/list/')) {
       const {prefix}=JSON.parse(String(init?.body)); listed.push(prefix);
