@@ -973,36 +973,47 @@ export async function withRoles(transcript: string): Promise<string> {
 
 /**
  * 转写 → 课堂时间档案 → 家长总结 + 学情报告；流水线、后台预览、重建旧报告共用。
- * 第一步整节课一次抽档案（超过 12 万字才切开），程序检查；第二步只拿学习环节：A 写总结和报告，B 用 A 的知识点名归章节。
+ * 长课分段抽档案，校验后结合学习环节原话：A 写总结和报告，B 用 A 的知识点名归章节。
  */
 async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Prompts, pauses: Array<[number, number]> = [], c: Chat = chat) {
   const archive = L.applyPauses(await extractArchive(transcript, prompts, c), pauses);
-  return { archive, ...(await writeReport(meta, archive, prompts, c)) };
+  return { archive, ...(await writeReport(meta, archive, prompts, c, [transcript])) };
 }
 
 /** 第一步：整节课 → 课堂时间档案 */
 export async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat, audioSec = 0) {
   if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
   const chunks = L.splitTranscriptForArchive(transcript, audioSec);
-  const extract = (retry = "") => Promise.all(chunks.map((chunk) => c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000)));
-  // step-5 的请求出错直接抛给回退闸（它会改 DeepSeek 重做）；DeepSeek 后面没有回退了，请求出错当场重发一次（剩余时间够的话）
-  const raw = await extract().catch((error) => {
-    if (c !== chat || hardStop - Date.now() < 60_000) throw error;
-    console.warn("抽档案请求出错，重发一次", (error as Error).message);
-    return extract();
-  });
-  let archive: L.Archive;
-  try {
-    archive = L.parseArchive(raw, transcript);
-  } catch (error) {
-    archive = L.parseArchive(await extract(`上次的输出不符合要求：${(error as Error).message}。`), transcript);
+  const extract = (chunk: string, retry = "") =>
+    c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000);
+  const checked = async (chunk: string) => {
+    const result = await extract(chunk).catch(error => {
+      if (c !== chat || hardStop - Date.now() < 60_000) throw error;
+      console.warn("抽档案请求出错，重发一次", (error as Error).message);
+      return extract(chunk);
+    });
+    try {
+      L.parseArchive(result, chunk);
+      return [result];
+    } catch (error) {
+      const reason = `上次的输出不符合要求：${(error as Error).message}。`;
+      const retry = await Promise.all(L.splitTranscriptForArchive(chunk, audioSec, 12).map(part => extract(part, reason)));
+      L.parseArchive(retry, chunk);
+      return retry;
+    }
+  };
+  const raw: string[] = [];
+  // 很长的录音分批提交，避免同时打满模型并发。
+  for (let i = 0; i < chunks.length; i += 4) {
+    raw.push(...(await Promise.all(chunks.slice(i, i + 4).map(checked))).flat());
   }
+  const archive = L.parseArchive(raw, transcript);
   return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(transcript) };
 }
 
 /** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
-export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat = chat) {
-  const out = await L.writeSummary(c, meta, archive, prompts);
+export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat, sources: string[]) {
+  const out = await L.writeSummary(c, meta, archive, prompts, sources);
   return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, c) };
 }
 
@@ -1079,7 +1090,7 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
     },
   };
   const gapMinutes = rows.reduce((sum, r) => sum + (r.gapMinutes ?? 0), 0);
-  const { parentSummary, report } = await writeReport(meta, archive, prompts);
+  const { parentSummary, report } = await writeReport(meta, archive, prompts, chat, rows.map(r => r.transcript ?? ""));
   return { parentSummary, archive, report: { ...report, gapMinutes }, gapMinutes };
 }
 
@@ -1665,14 +1676,14 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     if (!(report?.draft && archive && doc.summary)) {
       const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
       // 档案抽完先单独写库：写总结失败或时间不够时，下一次从写总结续跑，不重抽（省约 25 s 和一次额度）
-      if (!archive || doc.summary) {
+      if (!archive || doc.summary || L.archiveProblem(archive, doc.transcript)) {
         archive = L.applyPauses(await withSummaryModel(doc, (c) => extractArchive(doc.transcript ?? "", prompts, c, doc.audioSec ?? 0)), pausesOf(doc));
         await updateLesson(doc._id, { archive });
         doc.archive = archive;
       }
       if (!L.learnSegments(archive).length) return { stage: "empty", error: "没有可用于生成课堂总结的学习环节" };
       const a = archive;
-      const out = await withSummaryModel(doc, (c) => L.writeSummary(c, metaOf(doc), a, prompts));
+      const out = await withSummaryModel(doc, (c) => L.writeSummary(c, metaOf(doc), a, prompts, [doc.transcript ?? ""]));
       const early: Partial<LessonDoc> = {
         summary: out.parentSummary, archive, report: { ...(out.report as L.ClassReport), draft: true }, reportToken: doc.reportToken || randomBytes(24).toString("base64url"),
         promptVersion: version, styleAt, error: "",
@@ -2558,7 +2569,7 @@ async function previewPrompts(event: HttpEvent, admin: AdminSession) {
       return json(200, { parentSummary: out.text, reportData: L.reportData({ ...doc, kind: "meeting", report: out.report, archive: null }) });
     }
     // 后台预览在一次 HTTP 请求里跑完三步，固定 DeepSeek（step-5 三步约 2 分钟，会撞网关超时）
-    const out = await generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts);
+    const out = await generate({ student: doc.student, course: doc.course, teacher: doc.teacherName, monthDay }, transcript, prompts, pausesOf(doc));
     return json(200, { parentSummary: out.parentSummary, reportData: L.reportData({ ...doc, kind: doc.kind === "meeting" ? "lesson" : doc.kind, report: out.report, archive: out.archive }) });
   } catch (error) {
     return fail(422, "GENERATE_FAILED", `生成失败：${(error as Error).message}`);
@@ -2629,7 +2640,7 @@ async function previewStyle(event: HttpEvent, admin: AdminSession) {
   if (doc.stage !== "done" || !doc.archive || doc.kind === "meeting" || doc.kind === "merged") return fail(400, "NO_ARCHIVE", "这节课没有课堂档案，换一节试试");
   const [live, style] = await Promise.all([livePrompts(), styleOf(doc.teacherOpenId)]);
   try {
-    const out = await L.writeSummary(chat, metaOf(doc), doc.archive, !style && parent === live.parent.trim() ? live : L.withStyle(live, { parent }));
+    const out = await L.writeSummary(chat, metaOf(doc), doc.archive, !style && parent === live.parent.trim() ? live : L.withStyle(live, { parent }), [doc.transcript ?? ""]);
     return json(200, { parentSummary: out.parentSummary, sent: doc.editedSummary || doc.summary || "" });
   } catch (error) {
     return fail(422, "GENERATE_FAILED", `生成失败：${(error as Error).message}`);

@@ -25,7 +25,7 @@ interface ReportData {
   };
   report: {
     topic: string; lead: string; content: string[];
-    mastery: Array<{ name: string; status: string; evidence: string }>;
+    mastery: Array<{ name: string; status: string; evidence: string; time?: number }>;
     performance: string; issue: { title: string; fix: string }; reminder?: string; homework: string; review: string; next: string;
     chapters?: Array<{ start: number; end: number; real: number; cat: string; title: string; point: string }>;
     questions?: Array<{ time: number | null; text: string; answer: string }>;
@@ -151,7 +151,7 @@ function render(d: ReportData) {
   const top: Array<[string, string]> = [
     ['本课学习内容', `<ul>${r.content.map((line, i) => `<li>${T(`content.${i}`, line.replace(/^\d+\.\s*/, ''))}</li>`).join('')}</ul>`],
     ...(c ? [['课堂时间分布', chapterSection(c, chapters, d.time.split('、'))], ...pointsSection] as Array<[string, string]> : []),
-    ['知识点掌握情况', `<div class="table-wrap"><table><thead><tr><th scope="col">知识点</th><th scope="col">课堂表现</th><th scope="col">判断依据</th></tr></thead><tbody>${r.mastery.map((m, i) => `<tr><td>${T(`mastery.${i}.name`, m.name)}</td><td class="${m.status === '需要巩固' ? 'practice' : 'good'}">${h(m.status)}</td><td class="evidence">${T(`mastery.${i}.evidence`, m.evidence)}</td></tr>`).join('')}</tbody></table></div>`],
+    ['知识点掌握情况', `<div class="table-wrap"><table><thead><tr><th scope="col">知识点</th><th scope="col">课堂表现</th><th scope="col">判断依据</th></tr></thead><tbody>${r.mastery.map((m, i) => `<tr><td>${T(`mastery.${i}.name`, m.name)}</td><td class="${m.status === '需要巩固' ? 'practice' : 'good'}">${h(m.status)}</td><td class="evidence">${m.time == null ? '' : `<span class="when">${c?.parts ? at(c, m.time) : clock(m.time)}</span> `}${T(`mastery.${i}.evidence`, m.evidence)}</td></tr>`).join('')}</tbody></table></div>`],
   ];
   const reminder = lessonReminder(r);
   const bottom: Array<[string, string]> = [

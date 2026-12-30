@@ -978,12 +978,12 @@ export async function processManualUpload(uploadId: string) {
     if (!u.report) {
       const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId };
       const { prompts, version, styleAt } = await lessonPrompts(u.teacherOpenId);
-      if (!u.archive) await patch({ archive: await withSummaryModel(doc, (c) => extractArchive(u.transcript!, prompts, c, u.audioSec ?? 0), true) });
+      if (!u.archive || L.archiveProblem(u.archive, u.transcript ?? "")) await patch({ archive: await withSummaryModel(doc, (c) => extractArchive(u.transcript!, prompts, c, u.audioSec ?? 0), true) });
       if (!L.learnSegments(u.archive!).length) {
         await stop("EMPTY_RECORDING", "没有可用于生成课堂总结的学习环节");
         return;
       }
-      const out = await withSummaryModel(doc, (c) => writeReport(metaOf(u.lesson), u.archive!, prompts, c), true);
+      const out = await withSummaryModel(doc, (c) => writeReport(metaOf(u.lesson), u.archive!, prompts, c, [u.transcript!]), true);
       await patch({ status: "summarizing", error: "", errorCode: null, summary: out.parentSummary, report: { ...out.report, gapMinutes: 0 },
         promptVersion: version, styleAt, summaryModel: doc.summaryModel ?? null });
     }

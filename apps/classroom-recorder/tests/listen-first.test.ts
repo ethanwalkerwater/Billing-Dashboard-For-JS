@@ -370,3 +370,23 @@ test("档案只有课堂交流，正式流水线和后台预览都不能凭课�
   assert.equal(messages(calls).length, 0);
   assert.throws(() => L.reportMessages({ student: "小宇", course: "英语", teacher: "唐老师", monthDay: "12月1日" }, chatOnly), /学习环节/);
 });
+
+test("长课只重抽异常片段，保留原始时间，合并后再校验", async () => {
+  const { extractArchive } = await import("../functions/classroom-api/index");
+  const transcript = Array.from({ length: 35 }, (_, i) => `[学生 ${90+i}:00-${90+i}:20] 第${i}题`).join("\n");
+  const calls: number[] = [];
+  const a = await extractArchive(transcript, L.DEFAULT_PROMPTS, async messages => {
+    const minutes = [...messages[0].content.matchAll(/^\[学生 (\d+):/gm)].map(m => Number(m[1]));
+    calls.push(minutes[0]);
+    const segments = [];
+    const step = minutes.length > 15 ? 25 : 5;
+    for (let i = 0; i < minutes.length; i += step) {
+      segments.push({ kind: "讲题", start: minutes[i]+":00", end: minutes[Math.min(i+step, minutes.length)-1]+":20" });
+    }
+    return JSON.stringify({ segments });
+  });
+  assert.deepEqual(calls.sort((a,b) => a-b), [90, 90, 102, 114, 115]);
+  assert.equal(a.stats.first, 5400);
+  assert.equal(a.stats.last, 7460);
+  assert.ok(L.archiveUsable(a, transcript));
+});

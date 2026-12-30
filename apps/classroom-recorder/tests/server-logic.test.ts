@@ -845,3 +845,52 @@ test("总结风格：writeSummary 不合格带原因重试一次，标准版式�
   assert.match(phOut.parentSummary, /1️⃣ IG数学学习内容/);
   assert.doesNotMatch(std.parentSummary, /自己写的标题/);
 });
+
+test("长课档案不能用最后一句覆盖全课或漏掉首尾，安静做题不误拦", () => {
+  const text = Array.from({ length: 85 }, (_, i) => `[老师 ${66+i}:00-${66+i}:30] 题目${i}`).join("\n");
+  const chunks = L.splitTranscriptForArchive(text);
+  assert.equal(chunks.join("\n"), text);
+  assert.equal(chunks.length, 4);
+  const raw = JSON.stringify({ segments: [seg("66:00", "151:00", "练习", "打印练习")] });
+  assert.throws(() => L.parseArchive(raw, text), /细分/);
+  assert.throws(() => L.parseArchive(JSON.stringify({ segments: [seg("90:00", "95:00", "讲题")] }), text), /未归入/);
+  assert.doesNotThrow(() => L.parseArchive(raw, "[老师 66:00-66:01] 做题\n[学生 150:00-150:02] 好了"));
+});
+
+test("原话按学习环节过滤，合并课移到各节时间线上，课前、课后和私事不串节", () => {
+  const a = L.parseArchive(JSON.stringify(archiveJson()));
+  const t = "[学生 01:00-01:05] 私事\n[学生 06:00-06:01] 公式\n[老师 42:00-42:03] 闲聊\n[老师 62:00-62:01] 课间\n[老师 125:20-125:30] 私事";
+  const merged = L.mergeArchives(["a","b"].map(lessonId => ({ lessonId, archive: a, recStart: 0, plan: 7200 })));
+  assert.equal(L.learningDialogue(merged, [t,t]), "[学生 01:00-01:01] 公式\n[学生 126:00-126:01] 公式");
+});
+
+test("教学原话进入两份报告的共同输入，核验知识点时间；宽松重试仍拦截空洞长课", async () => {
+  const t = Array.from({ length: 40 }, (_, i) => `[学生 21:${10+i}-21:${11+i}] 回答${i}`).join("\n");
+  const a = L.parseArchive(JSON.stringify(archiveJson()));
+  const p = L.withStyle(L.DEFAULT_PROMPTS, { parent: "给家长写一封信" });
+  const data = validJson();
+  Object.assign(data.report.mastery[0], { time: "21:10" });
+  const out = await L.writeSummary(async messages => {
+    assert.match(messages[1].content, /回答0[\s\S]*回答39/);
+    return JSON.stringify(data);
+  }, pmeta(), a, p, [t]);
+  assert.equal(out.report.mastery[0].time, 1270);
+  Object.assign(data.report.mastery[0], { time: "98:00" });
+  assert.equal((await L.writeSummary(async () => JSON.stringify(data), pmeta(), a, p, [t])).report.mastery[0].time, undefined);
+  for (const patch of [{ mastery: [] }, { lead: "数据不足", performance: "数据不足", review: "数据不足" }]) {
+    let attempts = 0;
+    await assert.rejects(L.writeSummary(async () => {
+      attempts++;
+      return JSON.stringify({ ...data, report: { ...data.report, ...patch } });
+    }, pmeta(), a, p, [t]), /长课缺少/);
+    assert.equal(attempts, 2);
+  }
+});
+
+test("超长教学原话按全课抽样，保留首尾并限制总字符数", () => {
+  const a = L.parseArchive(JSON.stringify(archiveJson()));
+  const t = Array.from({ length: 600 }, (_, i) => `[学生 21:00-21:01] 第${i}句${"甲".repeat(i % 250)}`).join("\n");
+  const text = L.learningDialogue(a, [t]);
+  assert.ok(text.length <= 60_000);
+  assert.match(text, /第0句[\s\S]*第599句/);
+});
