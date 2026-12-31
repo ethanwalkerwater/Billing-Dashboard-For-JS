@@ -4,7 +4,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import type { ReactNode } from "react";
 import { matches } from "@/domain/pinyin";
 import { changedFrom, checkPlan, inTable, itemSlot, patternsOf, planEntries, skippedText, spreadPlan, stillAsked } from "@/domain/plan";
-import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
+import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, minuteOfDay, monthKey, monthRange, calendarSpan as span, weekStart, weekday } from "@/domain/time";
 import { PLACES, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "@/domain/types";
 import type { PlanItem, Entry } from "@/domain/types";
 import { ApiError, call, invalidate, requestId, useGet } from "../client";
@@ -239,7 +239,7 @@ function PlanDetail({ monthPicker, plan, all, busy, run, touched, takeBack, back
   };
   const freeStartsOnDay = (teacher: string, d: number) => {
     const out: number[] = [], lenMs = pickLen * MINUTE;
-    for (let m = 8 * 60; m + pickLen <= 22 * 60; m += 30) {
+    for (let m = 0; m + pickLen <= 24 * 60; m += 30) {
       const s = d + m * MINUTE;
       if (slotFreeFor(teacher, s, s + lenMs)) out.push(s);
     }
@@ -363,7 +363,8 @@ function PlanDetail({ monthPicker, plan, all, busy, run, touched, takeBack, back
           {!live.entries ? live.error ? <Failed text={live.error} retry={live.reload} /> : <Skeleton rows={3} /> : pickTeachers.map((t) => {
             const free = freeStartsOnDay(t, daySlotPick.day), sub = studentTeachers.find((x) => x.teacher === t)?.title || staff.find((p) => p.id === t)?.subjects?.[0] || "一对一";
             const groups = [
-              { label: "上午", list: free.filter((s) => minuteOfDay(s) < 12 * 60) },
+              { label: "凌晨", list: free.filter((s) => minuteOfDay(s) < 6 * 60) },
+              { label: "上午", list: free.filter((s) => minuteOfDay(s) >= 6 * 60 && minuteOfDay(s) < 12 * 60) },
               { label: "下午", list: free.filter((s) => minuteOfDay(s) >= 12 * 60 && minuteOfDay(s) < 18 * 60) },
               { label: "晚上", list: free.filter((s) => minuteOfDay(s) >= 18 * 60) },
             ].filter((g) => g.list.length > 0);
@@ -381,11 +382,11 @@ function PlanDetail({ monthPicker, plan, all, busy, run, touched, takeBack, back
         <footer><span className="quiet">{short(name(plan.studentId))} · 可排时间</span><div className="grow" /><button className="link" onClick={() => { setDaySlotPick(null); add(daySlotPick.day); }}>手动填写</button></footer>
       </Pop>}
       {hold && <div className={`drag-tip${hold.stop ? " bad" : ""}`} style={{ left: Math.min(hold.x + 16, innerWidth - 300), top: Math.min(hold.y + 18, innerHeight - 90) }}>{hold.at > 0 && <b>{dayLabel(hold.at)} {clock(hold.at)}</b>}{hold.bad && <span>{hold.bad}</span>}</div>}
-      {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? [], day = dayStart(x.startsAt), a = minuteOfDay(x.startsAt), b = minuteOfDay(x.endsAt), len = x.endsAt - x.startsAt, his = [...new Set(staff.filter((t) => x.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))];
+      {items.filter((x) => x.id === edit).map((x) => { const cs = conflicts[x.id] ?? [], day = dayStart(x.startsAt), a = minuteOfDay(x.startsAt), b = Math.round((x.endsAt - day) / MINUTE), len = x.endsAt - x.startsAt, his = [...new Set(staff.filter((t) => x.teachers.includes(t.id)).flatMap((t) => t.subjects ?? []))];
         const fields = <div className="rows">
           <div className="row"><span className="lb">科目</span><div className="ct"><Combo label="科目" value={x.title} placeholder="选科目或输入" free="加一个新科目" onChange={(title) => patch(x.id, { title, types: title.split(/[、,，]/).map((t) => t.trim()).filter(Boolean) })} groups={[{ name: his.length ? "老师教的" : "", items: his }, { name: his.length ? "其他科目" : "", items: [...new Set([...items.map((i) => i.title).filter(Boolean), ...staff.flatMap((t) => t.subjects ?? [])])] }]} /></div></div>
           <div className="row"><span className="lb">老师</span><div className="ct"><PeoplePicker people={staff} value={x.teachers} onChange={(v) => patch(x.id, { teachers: v })} label="老师" placeholder={RULES[x.kind].teachers === "maybe" ? "可以不填" : "选老师"} /></div></div>
-          <div className="row"><span className="lb">时间</span><div className="ct when"><DatePick now={now} value={day} min={from} max={to - DAY} onChange={(d) => patch(x.id, { startsAt: d + a * 60000, endsAt: d + a * 60000 + len })} /><span className="tt"><TimePick label="开始" value={a} onChange={(m) => patch(x.id, { startsAt: day + m * 60000, endsAt: Math.min(day + m * 60000 + len, day + 1425 * 60000) })} />–<TimePick label="结束" from={a} value={b} onChange={(m) => { if (m > a) patch(x.id, { endsAt: day + m * 60000 }); }} /></span></div></div>
+          <div className="row"><span className="lb">时间</span><div className="ct when"><DatePick now={now} value={day} min={from} max={to - DAY} onChange={(d) => patch(x.id, { startsAt: d + a * 60000, endsAt: d + a * 60000 + len })} /><span className="tt"><TimePick label="开始" value={a} onChange={(m) => patch(x.id, { startsAt: day + m * 60000, endsAt: day + m * MINUTE + len })} />–<TimePick label="结束" from={a} value={b} onChange={(m) => { if (m > a) patch(x.id, { endsAt: day + m * 60000 }); }} /></span></div></div>
           <div className="row"><span className="lb">地点</span><div className="ct"><div className="tiles" role="radiogroup" aria-label="地点">{PLACES.map((p) => <button type="button" key={p} role="radio" aria-checked={p === x.place} onClick={() => patch(x.id, { place: p })}>{p}</button>)}</div></div></div>
           {cs.length > 0 && <ul className="why">{cs.map((c, i) => <li key={i}>{conflictText(c, name)}</li>)}</ul>}
           {cs.some((c) => c.level === "stop") && ((free) => free.length > 0 && <div className="row"><span className="lb">当天能排</span><div className="ct chips">{free.map((t) => <button type="button" key={t} onClick={() => patch(x.id, { startsAt: t, endsAt: t + len })}>{clock(t)}</button>)}</div></div>)(freeStarts({ title: x.title, ...itemSlot(x, plan.studentId) }, [...(live.entries ?? []), ...planEntries({ ...plan, items: items.filter((i) => i.id !== x.id) })], now))}</div>;

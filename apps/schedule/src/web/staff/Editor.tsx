@@ -136,7 +136,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
     if (ok) onClose();
   };
   const remove = async () => { setBusy(true); const list = [...was, ...along]; const ok = await apply({ changes: list.map((e) => ({ op: "remove", id: e.id, rev: e.rev })), done: list.length > 1 ? `已删除 ${list.length} 个` : "已删除" }); setBusy(false); if (ok) onClose(); };
-  const shift = (m: number) => { setSeek(day + m * MINUTE); set({ startsAt: day + m * MINUTE, endsAt: day + Math.min(m + b - a, 24 * 60 - 15) * MINUTE }); };
+  const shift = (m: number) => { setSeek(day + m * MINUTE); set({ startsAt: day + m * MINUTE, endsAt: day + (m + b - a) * MINUTE }); };
   const move = (d: number) => { setSeek(d + a * MINUTE); set({ startsAt: d + a * MINUTE, endsAt: d + b * MINUTE }); setPickedDays((prev) => [...new Set([...prev.filter((x) => x !== day), d])].sort((x, y) => x - y)); };
   const own = (id: string, k: 0 | 1, v: number) => { const t = moveOwn(timeOf(f, id), k, v), times = { ...f.times }; if (t[0] === a && t[1] === b) delete times[id]; else times[id] = t; set({ times }); };
   const setTeachers = (teachers: string[]) => { const add = teachers.find((t) => !f.teachers.includes(t)), times = { ...f.times }; if (f.kind === "evening" && add) { const g = gapFor(f); if (g[0] !== a || g[1] !== b) times[add] = g; } set({ teachers, times }); };

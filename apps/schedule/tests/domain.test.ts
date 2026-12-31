@@ -10,9 +10,21 @@ import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, spreadPlan,
 import { coverFor, propose } from "../src/domain/solver";
 import { ideasOf } from "../src/server/ideas";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
-import { DAY, HOUR, at, clock, dateKey, dayStart, weekday } from "../src/domain/time";
+import { DAY, HOUR, at, calendarSpan, clock, dateKey, dayStart, readTime, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
 import type { Change, Entry, EntryInput, Kind, Person, Plan, PlanItem } from "../src/domain/types";
+
+test("北京时间全天排课，跨年结束时间按次日计算，拒绝误输的长课", () => {
+  assert.equal(readTime("00:00"), 0);
+  assert.equal(readTime("23:45"), 1425);
+  assert.equal(readTime("24:00"), null);
+  assert.equal(readTime("23:60"), null);
+  assert.equal(readTime("00:00", 1410), 1440);
+  assert.equal(readTime("24:00", 1410), 1440);
+  assert.equal(readTime("0100", 1410), 1500);
+  assert.equal(readTime("9:00", 600), null);
+  assert.equal(calendarSpan(at("2026-12-31", "23:30"), at("2027-01-01", "01:00")), "23:30–次日 01:00");
+});
 
 let n = 0;
 const row = (o: Partial<Row> & { on: string; from: string; to: string }): Row => {

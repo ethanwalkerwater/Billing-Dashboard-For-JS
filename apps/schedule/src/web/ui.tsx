@@ -3,7 +3,7 @@ import { Ban, Check, ChevronLeft, ChevronRight, ChevronsUpDown, Flag, House, Mes
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
-import { DAY, WEEKDAYS, addMonths, dateKey, dayLabel, dayStart, fromMinutes, monthKey, monthRange, weekStart, weekday } from "@/domain/time";
+import { DAY, WEEKDAYS, addMonths, dateKey, dayLabel, dayStart, fromMinutes, monthKey, monthRange, readTime, weekStart, weekday } from "@/domain/time";
 import type { Kind, Person } from "@/domain/types";
 
 /** 每一类有自己的图形，灰度下也分得开 */
@@ -156,26 +156,22 @@ export function DatePick({ value, onChange, now, label = "日期", min, max, yea
     {open && <Pop at={ref} onClose={() => setOpen(false)} label={label} className="cal"><MonthCal month={m} setMonth={setM} now={now} value={dayStart(value)} minDay={min} maxDay={max} onPick={(d) => { onChange(d); setOpen(false); ref.current?.focus(); }} /></Pop>}</>;
 }
 
-/** 认「1730」「17:30」「9」「5点半」 */
-export function readTime(v: string): number | null {
-  const t = v.trim().replace(/[：点时]/g, ":").replace(/半/, "30").replace(/分/, ""), m = /^(\d{1,2}):?(\d{2})?:?$/.exec(t) ?? /^(\d{1,2}):(\d{1,2})$/.exec(t);
-  if (!m) return null;
-  const n = Number(m[1]) * 60 + Number(m[2] ?? 0);
-  return n <= 24 * 60 - 1 && Number(m[2] ?? 0) < 60 ? n : null;
-}
 /** 时间：点开选，也能直接打；上下键一次 15 分钟 */
 export function TimePick({ value, onChange, label, from }: { value: number; onChange: (min: number) => void; label: string; from?: number }) {
   const [q, setQ] = useState<string | null>(null), box = useRef<HTMLInputElement>(null), list = useRef<HTMLUListElement>(null);
-  const open = q !== null, base = from !== undefined ? from + 15 : 7 * 60;
-  const steps = Array.from({ length: Math.max(0, Math.floor((23 * 60 + 45 - base) / 15) + 1) }, (_, i) => base + i * 15);
+  const open = q !== null, base = from !== undefined ? from + 15 : 0;
+  const limit = from === undefined ? 1425 : Math.max(1440, from + 6 * 60);
+  const display = (m: number) => fromMinutes(m % 1440);
+  const nextDay = value >= 1440;
+  const steps = Array.from({ length: Math.max(0, Math.floor((limit - base) / 15) + 1) }, (_, i) => base + i * 15);
   useLayoutEffect(() => { if (open) list.current?.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "center" }); }, [open]);
   const len = (m: number) => { const d = m - from!; return d < 60 ? `${d} 分钟` : `${Math.round((d / 60) * 100) / 100} 小时`; };
   const toast = useToast(), off = useRef(false);
   // 打完点别处也算数；认不出来就说一声，不要悄悄跳回原来的
-  const done = () => { if (off.current) { off.current = false; return; } const n = q ? readTime(q) : null; if (n !== null && n !== value) onChange(n); else if (q && n === null) toast({ text: `「${q}」不是时间，还是 ${fromMinutes(value)}`, bad: true }); setQ(null); };
-  return <><input ref={box} className="popup time" inputMode="numeric" aria-label={label} value={q ?? fromMinutes(value)} onFocus={(e) => e.target.select()} onClick={() => { if (!open) setQ(fromMinutes(value)); }} onChange={(e) => setQ(e.target.value)} onBlur={done}
-    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(); } if (e.key === "Escape" && open) setQ(null); const d = e.key === "ArrowDown" ? 15 : e.key === "ArrowUp" ? -15 : 0; if (d) { e.preventDefault(); const n = Math.max(0, Math.min(23 * 60 + 45, (q !== null ? readTime(q) ?? value : value) + d)); setQ(q === null ? null : fromMinutes(n)); onChange(n); } }} />
-    {open && steps.length > 0 && <Pop at={box} onClose={(esc) => (esc ? setQ(null) : done())} className="list times"><ul tabIndex={-1} role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>{steps.map((m) => <li key={m} role="option" aria-selected={m === value} data-on={m === value} onClick={() => { onChange(m); setQ(null); }}><b>{fromMinutes(m)}</b>{from !== undefined && <span>{len(m)}</span>}</li>)}</ul></Pop>}</>;
+  const done = () => { if (off.current) { off.current = false; return; } const n = q ? readTime(q, from) : null; if (n !== null && n !== value) onChange(n); else if (q && n === null) toast({ text: `请填写有效时间，已保留 ${nextDay ? "次日 " : ""}${display(value)}`, bad: true }); setQ(null); };
+  return <>{nextDay && <small className="tomorrow">次日</small>}<input ref={box} className="popup time" aria-description={nextDay ? "次日" : undefined} inputMode="numeric" aria-label={label} value={q ?? display(value)} onFocus={(e) => e.target.select()} onClick={() => { if (!open) setQ(display(value)); }} onChange={(e) => setQ(e.target.value)} onBlur={done}
+    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); done(); } if (e.key === "Escape" && open) setQ(null); const d = e.key === "ArrowDown" ? 15 : e.key === "ArrowUp" ? -15 : 0; if (d) { e.preventDefault(); const n = Math.max(base, Math.min(limit, (q !== null ? readTime(q, from) ?? value : value) + d)); setQ(q === null ? null : display(n)); onChange(n); } }} />
+    {open && steps.length > 0 && <Pop at={box} onClose={(esc) => (esc ? setQ(null) : done())} className="list times"><ul tabIndex={-1} role="listbox" aria-label={label} ref={list} onPointerDown={(e) => e.preventDefault()}>{steps.map((m) => <li key={m} role="option" aria-selected={m === value} data-on={m === value} onClick={() => { onChange(m); setQ(null); }}><b>{m >= 1440 && "次日 "}{display(m)}</b>{from !== undefined && <span>{len(m)}</span>}</li>)}</ul></Pop>}</>;
 }
 export const Switch = ({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) => <button type="button" role="switch" className="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}><i /></button>;
 export const Stepper = ({ value, onChange, min = 1, max = 60, label }: { value: number; onChange: (v: number) => void; min?: number; max?: number; label: string }) => <span className="stepper" role="group" aria-label={label}><button type="button" aria-label="减一" disabled={value <= min} onClick={() => onChange(value - 1)}><Minus size={14} strokeWidth={2.4} /></button><b aria-live="polite">{value}</b><button type="button" aria-label="加一" disabled={value >= max} onClick={() => onChange(value + 1)}><Plus size={14} strokeWidth={2.4} /></button></span>;
