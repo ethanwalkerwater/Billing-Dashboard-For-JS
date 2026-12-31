@@ -25,7 +25,7 @@ const args = process.argv.slice(2);
 const ids = args.filter((a) => /^(rec[A-Za-z0-9]+|adhoc-[0-9a-f]{16})$/.test(a));
 const db = async (path: string, init?: RequestInit) => {
   const res = await fetch(`https://${process.env.CLOUDBASE_ENV_ID}.api.tcloudbasegateway.com/v1/rdb/rest/${path}`, {
-    ...init, headers: { authorization: `Bearer ${process.env.CLOUDBASE_API_KEY}`, "content-type": "application/json", accept: "application/json" },
+    ...init, headers: { ...init?.headers, authorization: `Bearer ${process.env.CLOUDBASE_API_KEY}`, "content-type": "application/json", accept: "application/json" },
   });
   if (!res.ok) throw new Error(`数据库 ${path} 失败：${res.status} ${(await res.text()).slice(0, 200)}`);
   const text = await res.text();
@@ -95,13 +95,13 @@ const shell = asset("report.html")
   .replace(/<link rel="stylesheet" crossorigin href="\.\/([^"]+)">/, (_, css) => `<style>${asset(css)}</style>`);
 // 对比页列出目录里所有跑过的课（只重跑几节时，之前的结果还在）
 const all = results();
-for (const { row, ...result, generatedVersion: live.version } of all.filter((x) => x.ok)) {
+for (const { row, ...result } of all.filter((x) => x.ok)) {
   const data = JSON.stringify(result.reportData).replace(/</g, "\\u003c");
   writeFileSync(resolve(out, `${row._id}.html`), shell.replace("<head>", () => `<head>\n<script>localStorage.setItem("classroom-preview:${row._id}", ${JSON.stringify(data)});if(!location.hash)location.hash="preview=${row._id}"</script>`));
 }
 const online = process.env.REPORT_BASE_URL;
 writeFileSync(resolve(out, "index.html"), `<!doctype html><meta charset="utf-8"><title>课堂时间档案 · 重出报告对比</title>
 <style>body{font:15px/1.8 -apple-system,"PingFang SC",sans-serif;max-width:760px;margin:40px auto;padding:0 16px}td{padding:6px 12px 6px 0;border-bottom:1px solid #eee}</style>
-<h1>重出报告对比</h1><table>${all.sort((a, b) => b.row.startAt - a.row.startAt).map(({ row, ...result, generatedVersion: live.version }) => `<tr><td>${new Date(row.startAt + 8 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")}</td><td>${row.student || row.course}</td>
+<h1>重出报告对比</h1><table>${all.sort((a, b) => b.row.startAt - a.row.startAt).map(({ row, ...result }) => `<tr><td>${new Date(row.startAt + 8 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")}</td><td>${row.student || row.course}</td>
 <td>${result.ok ? `<a href="${row._id}.html#preview=${row._id}">新报告</a>` : `失败：${result.error}`}</td><td><a href="${online}?t=${row.reportToken}">线上旧报告</a></td></tr>`).join("")}</table>`);
 console.log(`\n对比页：${resolve(out, "index.html")}`);

@@ -68,7 +68,14 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
       if (url.includes("lockedUntil=lt.")) lesson.lockedUntil = JSON.parse(body!).lockedUntil;
-      if (url.includes("select=contentRevision")) return ok([{ contentRevision: 1 }]);
+      if (url.includes("select=contentRevision")) {
+        const rev = Number(lesson.contentRevision ?? 0);
+        const patch = JSON.parse(body!);
+        const query = new URL(url).searchParams;
+        if (query.get("contentRevision") !== "eq." + rev || query.get("lockedUntil") !== "eq." + lesson.lockedUntil) return ok([]);
+        Object.assign(lesson, patch, {contentRevision:rev + Number(!!patch.report)});
+        return ok([{contentRevision:lesson.contentRevision}]);
+      }
       if (url.includes("notify=is.null")) return ok(o.raceNotify ? [] : [{ _id: lesson._id }]); // raceNotify：另一个兜底先写成了
       return ok(url.includes("lockedUntil=lt.") ? [{ _id: lesson._id }] : null, url.includes("lockedUntil=lt.") ? 200 : 204);
     }
@@ -107,7 +114,7 @@ test("正式流水线：总结和报告草稿先写库、发一条私信（带�
 });
 
 test("重试：已有草稿和档案就只归章节，不重写总结、不换链接、已送达的私信不再发", async () => {
-  const lesson = { ...base, summaryChecked: true, summary: "老师已经复制的总结", editedSummary: "老师改过", archive: checked, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "cls-recA-aaaaaaaa", text: "x", firstAt: Date.now() - 60_000 }, notifiedAt: Date.now() - 50_000 };
+  const lesson = { ...base, summaryChecked: true, summary: "老师已经复制的总结", editedSummary: "老师改过", archive: { ...archive, rules: 2 }, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "cls-recA-aaaaaaaa", text: "x", firstAt: Date.now() - 60_000 }, notifiedAt: Date.now() - 50_000 };
   const calls = fakeCloud(lesson);
   await main({ action: "tick", lessonId: "recA" });
   const ai = calls.filter((c) => c.url.startsWith("https://ai/"));
@@ -401,7 +408,7 @@ test("验收失败或写入时人工版本变化，不能发布或通知", async
     const inner = handler;
     handler = (url, method, body) => {
       if (conflict && method === "PATCH" && body?.includes('"summaryChecked":true')) {
-        assert.match(url,/lockedUntil=eq\.\d+.*contentRevision=eq\.\d+.*rawReport=is.null/);
+        assert.match(url,/lockedUntil=eq\.\d+.*contentRevision=eq\.7.*rawReport=is.null/);
         return new Response("[]");
       }
       if (!conflict && url.startsWith("https://ai/") && !body?.includes("切成环节"))
@@ -412,5 +419,38 @@ test("验收失败或写入时人工版本变化，不能发布或通知", async
     assert.equal(messages(calls).length,0);
     assert.ok(!patches(calls).some(p=>p.summary || p.stage==="done" || p.notify));
     if (!conflict) assert.ok(patches(calls).some(p=>p.stage==="failed"));
+  }
+});
+
+test("非零版本按条件提交，草稿提交后用新版本归章", async () => {
+  const calls = fakeCloud({...base, contentRevision:7});
+  await main({ action:"tick",lessonId:"recA" });
+  assert.ok(calls.some(c=>c.url.includes("contentRevision=eq.7") && c.body?.includes('"summaryChecked":true')));
+  assert.ok(calls.some(c=>c.url.includes("contentRevision=eq.8") && c.body?.includes('"stage":"done"')));
+});
+test("提取后时间收紧切换供应商，混合用量可查", async t => {
+  process.env.SUMMARY_MODEL = "step-5";
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const calls = fakeCloud(base);
+  const inner = handler;
+  handler = (url, method, body) => {
+    const res = inner(url,method,body);
+    if (url.includes("step_plan/v1/chat")) t.mock.timers.tick(155_000);
+    return res;
+  };
+  try { await main({action:"tick",lessonId:"recA"}); }
+  finally { delete process.env.SUMMARY_MODEL; t.mock.timers.reset(); }
+  assert.deepEqual(ai(calls).map(isStep),[true,false,false]);
+  assert.ok(patches(calls).some(p=>p.summaryModel==="mixed"));
+});
+
+test("旧版已开放草稿保留补发，未验的失败草稿不通知", async () => {
+  const { sendNotice } = await import("../functions/classroom-api/index");
+  for (const summaryChecked of [false,true]) {
+    const doc = {...base,stage:"failed",attempts:L.MAX_ATTEMPTS,summary:"旧总结",summaryChecked,archive,
+      notify:{ uuid:"cls-recA-aaaaaaaa",text:"固定的正文",firstAt:Date.now()-1000 }} as unknown as L.LessonDoc;
+    const calls=fakeCloud({...doc});
+    await sendNotice(doc);
+    assert.equal(messages(calls).length,Number(summaryChecked));
   }
 });

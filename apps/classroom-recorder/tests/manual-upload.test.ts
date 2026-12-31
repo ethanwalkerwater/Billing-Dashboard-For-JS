@@ -77,7 +77,7 @@ test("白名单只允许同课原音，指纹使用实际编辑内容，超过 3
   assert.equal(L.splitTranscriptForArchive(text, 10800).length, 1);
   assert.deepEqual(
     L.splitTranscriptForArchive(text, 10801).map((c) => c.length),
-    [40000, 1]
+    [20001, 20000]
   );
 });
 
@@ -108,8 +108,17 @@ test("本地 PostgreSQL 全迁移、并发互斥、分页计数、发布、撤�
     );
     sql(migration);
     const reportMigration = readFileSync(path + "202612300001_classroom_report_run.sql", "utf8");
+    const oldDraft = (key:string,stage:string) => `insert into classroom_lessons
+      ("_id","teacherOpenId","teacherName","startAt","endAt",stage,"createdAt","updatedAt",kind,summary,report)
+      values ('${key}','x','t',0,1,'${stage}',0,0,'lesson','已发布总结','{"draft":true}')`;
+    sql(oldDraft("recEarly","summarizing"));
+    sql(oldDraft("recFailed","failed"));
     sql(reportMigration);
+    sql(oldDraft("recUnchecked","summarizing"));
     sql(reportMigration);
+    assert.equal(sql(`select string_agg("_id",',' order by "_id") from classroom_lessons where "summaryChecked"`),"recEarly,recFailed");
+    sql("delete from classroom_lessons where \"_id\" in ('recEarly','recFailed','recUnchecked')");
+
     sql(`insert into classroom_lessons ("_id","teacherOpenId","teacherName","startAt","endAt",stage,"createdAt","updatedAt")
       values ('recGuard','x','t',0,1,'done',0,0);
       update classroom_lessons set "editedSummary"='手改稿',"summaryChecked"=true,"reportRun"='{}' where "_id"='recGuard';

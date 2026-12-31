@@ -54,6 +54,11 @@ test("数据库文档叠加：recording / processing / done，done 才给总结�
   );
   assert.equal(L.toLesson(schedule, doc("queued", { summary: "x" }), "").summary, undefined, "后台让旧课重跑：旧总结不提前给");
   // 0.1.16 总结先于学情：summarizing 里已有总结就先给（老师改过的优先），状态仍是 processing，旧 App 照旧显示整理中
+  for (const stage of ["summarizing","failed"] as const) {
+    const unchecked = L.toLesson(schedule,doc(stage,{summaryChecked:false,summary:"未验",report:{topic:"未验",draft:true} as L.ClassReport & {draft:true}}),"");
+    assert.equal(unchecked.summary,undefined);
+    assert.ok(!unchecked.topic.includes("未验"));
+  }
   const early = L.toLesson(schedule, doc("summarizing", { summaryChecked: true, summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }), "https://app/report.html");
   assert.deepEqual({ status: early.status, summary: early.summary, phase: early.phase, reportUrl: early.reportUrl, recorded: early.recorded },
     { status: "processing", summary: "老师版", phase: "report", reportUrl: undefined, recorded: true });

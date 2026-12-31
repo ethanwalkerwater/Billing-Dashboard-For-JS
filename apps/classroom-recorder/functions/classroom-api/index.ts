@@ -998,8 +998,13 @@ export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolat
     if (!isolated) await updateLesson(doc._id, { summaryModel: model }).catch(() => console.warn("记录模型失败"));
   };
   return async (messages, json, tokens) => {
-    if (process.env.SUMMARY_MODEL !== "step-5" || doc.summaryModel === "mixed" || doc.summaryModel === "deepseek" || remaining() < 130_000)
+    if (process.env.SUMMARY_MODEL !== "step-5" || doc.summaryModel === "mixed" || doc.summaryModel === "deepseek")
       return chat(messages, json, tokens);
+    if (remaining() < 130_000) {
+      const raw = await chat(messages, json, tokens);
+      await mark(doc.summaryModel === "step-5" ? "mixed" : "deepseek");
+      return raw;
+    }
     try {
       const raw = await stepChat(messages, json);
       if (!doc.summaryModel) await mark("step-5");
@@ -1693,7 +1698,8 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     const model = reportModel(doc);
     let { archive, report } = doc;
     let run: ReportRun;
-    if (report?.draft && archive && doc.summary && doc.summaryChecked && L.archiveUsable(archive, source)) {
+    // 已对老师开放的正文是发布边界。旧版草稿只补章节，禁止因提取规则升级而重写。
+    if (report?.draft && archive && doc.summary && doc.summaryChecked) {
       run = new ReportRun(doc.reportRun?.key ?? L.archiveSrc(source), doc.reportRun,
         reportRun => saveGeneration(doc, { reportRun }), remaining);
     } else {
@@ -2668,6 +2674,8 @@ async function previewStyle(event: HttpEvent, admin: AdminSession) {
   if (!doc || !canSee(admin, doc) || doc.teacherOpenId !== body.openId) return fail(404, "LESSON_NOT_FOUND", "没有找到这位老师的这节课");
   if (doc.stage !== "done" || !doc.archive || doc.kind === "meeting" || doc.kind === "merged") return fail(400, "NO_ARCHIVE", "这节课没有课堂档案，换一节试试");
   const [live, style] = await Promise.all([livePrompts(), styleOf(doc.teacherOpenId)]);
+  if (!L.archiveUsable(doc.archive, doc.transcript, live.rules))
+    return fail(400, "NO_ARCHIVE", "这节课的档案缺少当前转写的教学依据，请选择已核验的课程");
   try {
     const out = await L.writeSummary(chat, metaOf(doc), doc.archive, !style && parent === live.parent.trim() ? live : L.withStyle(live, { parent }), [doc.transcript ?? ""]);
     return json(200, { parentSummary: out.parentSummary, sent: doc.editedSummary || doc.summary || "" });

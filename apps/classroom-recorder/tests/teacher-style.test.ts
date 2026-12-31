@@ -101,7 +101,15 @@ test("总结风格接口：老师只能改自己的；保存、恢复都带版�
 });
 
 test("试写：只能用目标老师自己的、有档案的课；没有风格时和通用版一字不差就按通用版跑", async () => {
-  const lesson = { _id: "recA", teacherOpenId: TEACHER, stage: "done", kind: "lesson", student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: 0, endAt: 3_600_000, archive, summary: "当时的总结" };
+  const transcript = "[老师 00:00-00:05] 今天复述";
+  const current = { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(transcript), promptSrc: L.archiveSrc(L.DEFAULT_PROMPTS.rules),
+    segments: [{...archive.segments[0], focus:"复述",line:1}] };
+  const lesson = { _id: "recA", teacherOpenId: TEACHER, stage: "done", kind: "lesson", student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: 0, endAt: 3_600_000, transcript, archive: current, summary: "当时的总结" };
+  for (const stale of [{ ...current,rules:2 },{ ...current,src:"other" }]) {
+    const mock = fakeCloud({ lesson: {...lesson,archive:stale} });
+    assert.equal((await call("POST", "/admin/styles/preview", { parent: "写成一封信", lessonId: "recA", openId: TEACHER })).status,400);
+    assert.equal(mock.ai.length,0);
+  }
   fakeCloud({ lesson: { ...lesson, teacherOpenId: OTHER } });
   assert.equal((await call("POST", "/admin/styles/preview", { parent: "写成一封信", lessonId: "recA", openId: TEACHER })).status, 404);
   fakeCloud({ me: "ou_boss0000001", lesson });

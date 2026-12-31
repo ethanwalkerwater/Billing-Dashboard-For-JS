@@ -1,8 +1,19 @@
 -- 私有续跑状态不进入公开报告。版本只跟随生成输入、成品和人工编辑，通知、租约与模型标记不影响版本。
 begin;
 alter table public.classroom_lessons add column if not exists "reportRun" jsonb,
-  add column if not exists "contentRevision" bigint not null default 0,
-  add column if not exists "summaryChecked" boolean not null default false;
+  add column if not exists "contentRevision" bigint not null default 0;
+-- 仅首次升级承接旧流水线已经对老师开放的草稿，不把以后新建的未验结果放行。
+do $$
+begin
+  if not exists (select from information_schema.columns where table_schema='public'
+    and table_name='classroom_lessons' and column_name='summaryChecked') then
+    alter table public.classroom_lessons add column "summaryChecked" boolean not null default false;
+    update public.classroom_lessons set "summaryChecked"=true
+      where kind in ('lesson','adhoc') and stage in ('summarizing','failed')
+        and nullif(btrim(summary),'') is not null
+        and (report->>'draft'='true' or notify is not null or "notifiedAt" is not null);
+  end if;
+end $$;
 alter table public.classroom_manual_uploads add column if not exists "reportRun" jsonb;
 
 create or replace function public.classroom_content_revision() returns trigger

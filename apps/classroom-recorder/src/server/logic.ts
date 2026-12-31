@@ -1,4 +1,4 @@
-import { bindEvidence, requiredTopics, checkWriting, MissingContent, privateText } from "./report-evidence";
+import { bindEvidence, requiredTopics, checkWriting, checkVisible, MissingContent, privateText } from "./report-evidence";
 import { createHash } from "node:crypto";
 
 import { coverage, seconds, timedLine, timedLines } from "../transcript-coverage";
@@ -70,8 +70,22 @@ export function splitTranscriptForArchive(transcript: string, audioSec = 0, minu
   const span = lines.length ? lines.at(-1)!.end - lines[0].start : 0;
   const long = lines.length > 20 && span > (minutes + 5) * 60;
   const secondsPerChunk = long ? Math.max(minutes * 60, Math.ceil(span / 12)) : 0;
-  return chunkTranscript(transcript, max, secondsPerChunk).flatMap(chunk => chunk.length <= max ? [chunk] :
-    Array.from({ length: Math.ceil(chunk.length / max) }, (_, i) => chunk.slice(i * max, (i + 1) * max)));
+  return chunkTranscript(transcript, max, secondsPerChunk).flatMap(chunk => {
+    if (chunk.length <= max) return [chunk];
+    const prefix = chunk.match(/^\[[^\]\n]+\] */)?.[0] ?? "";
+    if (prefix.length >= max) throw new Error("转写时间前缀过长");
+    // 同一原句的分片复用原时间戳，不推测子句时间。均分避免末片只有一两个字符。
+    const count = Math.ceil((chunk.length - prefix.length) / (max - prefix.length));
+    const pieces: string[] = [];
+    for (let start = prefix.length; start < chunk.length;) {
+      let end = Math.min(start + max - prefix.length, start + Math.ceil((chunk.length - start) / Math.max(1,count - pieces.length)));
+      if (end < chunk.length && /[\uD800-\uDBFF]/.test(chunk[end-1])) end--;
+      if (end <= start) throw new Error("转写时间前缀过长");
+      pieces.push(prefix + chunk.slice(start,end));
+      start = end;
+    }
+    return pieces;
+  });
 }
 
 export const SCHEDULE_FIELDS = ["老师", "学生", "上课时间", "下课时间", "课程时长", "课程类型", "上课地点", "临时取消", "老师课程ID"];
@@ -170,7 +184,7 @@ export interface ClassReport {
 
 export interface Chapter { start: number; end: number; real: number; cat: ChapterCat; title: string; point: string }
 
-export interface Segment { start: number; end: number; kind: Kind; title: string; detail: string; focus?: string; line?: number }
+export interface Segment { start: number; end: number; kind: Kind; title: string; detail: string; focus?: string; line?: number; continuations?: Array<{ focus: string; line: number; offset: number }> }
 /**
  * 合并反馈里的一节：几节课按顺序接成一条时间线（中间隔 5 分钟「两节之间」），start / end 是这一节在合并时间线上的第一句、最后一句；
  * 合并时间线上的秒 t 对应真实时刻 clock0 + t × 1000；plan = 这节课表上的时长（秒）
@@ -1086,14 +1100,15 @@ export function archiveFacts(a: Archive) {
 export function assembleReport(report: Omit<ClassReport, "homework" | "next">, archive: Archive, chapterRaw: string): ClassReport {
   const { homework, next } = archiveFacts(archive);
   const chapters = buildChapters(chapterRaw, archive, report.mastery.map((m) => m.name));
-  if (privateText([...homework, ...next, ...chapters.map(c => c.title + c.point)].join("\n"))) throw new Error("报告含非教学信息");
-  return {
+  const final = {
     ...report,
     reminder: report.reminder || homework.map(reminderText).find(Boolean) || "",
     homework: homework.join("；") || "课上没有明确布置作业",
     next: next.join("；") || "具体内容待老师安排",
     chapters,
   };
+  checkVisible("", final);
+  return final;
 }
 
 // ---------- 第二步 A：只拿学习环节写家长总结和报告（闲聊、课前课后模型根本看不到） ----------
@@ -1107,7 +1122,14 @@ export function learningDialogue(archive: Archive, sources: string[]) {
       const at = start + shift;
       if (part && (at < part.start || at >= part.end)) return [];
       if (privateText(text) || !learn.some(s => at >= s.start && at < s.end)) return [];
-      return [`[${who} ${mmss(at * 1000)}-${mmss((end + shift) * 1000)}] ${text}`];
+      // 超长单句已逐片提取；写作保留各片原词附近的上下文，仍只计一次发言。
+      const excerpt = text.length > 30_000 ? [
+        text.slice(0,1000),
+        ...learn.filter(s=>s.start<=at && at<s.end).flatMap(s=>[s.focus,...(s.continuations ?? []).map(c=>c.focus)])
+          .flatMap(t=>t && text.includes(t) ? [text.slice(Math.max(0,text.indexOf(t)-200),text.indexOf(t)+t.length+200)] : []),
+        text.slice(-1000),
+      ].join("…") : text;
+      return [`[${who} ${mmss(at * 1000)}-${mmss((end + shift) * 1000)}] ${excerpt}`];
     });
   });
   const lines = groups.flat();
@@ -1171,7 +1193,7 @@ ${fill(prompts.report, meta)}
 ${fill(prompts.parent, meta)}
 
 下列原词必须融入实际教学描述，可合写，不得只列编号。家长总结学习内容正文须包含：${required.parent.join("、") || "按实际教学写"}。report.content 须包含：${required.report.join("、") || "按实际教学写"}。
-本课只讲一个主题就只写一项，优先于上面的数量建议。mastery 除「本课已学习」外，必须给出学生实质作答的原始起始时间，增加 quote 字段照抄该学生原句里的关键回答（不是老师提问），name 或 evidence 保留该环节原词。只有老师示范、学生只应声或角色不明时写「本课已学习」，不声称学生已掌握。
+表述独立完成或已掌握时，同句写明对应的教学原词，不能把另一主题的作答当依据。本课只讲一个主题就只写一项，优先于上面的数量建议。mastery 除「本课已学习」外，必须给出学生实质作答的原始起始时间，增加 quote 字段照抄该学生原句里的关键回答（不是老师提问），name 或 evidence 保留该环节原词。只有老师示范、学生只应声或角色不明时写「本课已学习」，不声称学生已掌握。
 parentSummary 与 report 的内容必须一致。作业和下节课只用下面「作业」「下节课」里写的，没有就不要编。
 
 学习环节（[编号. 开始–结束 类别｜标题｜说明]）：
@@ -1287,7 +1309,7 @@ export function buildChapters(raw: string, archive: Archive, points: string[]): 
     if (points.includes(c.point)) lastPoint = c.point;
     const topics = learn.slice(c.from, c.to + 1).flatMap(s => s.focus ? [s.focus] : []);
     const point = c.cat === "学习规划" ? PLAN_POINT : !topics.length ? (archive.rules === ARCHIVE_RULES || archive.parts ? "课堂学习" : lastPoint) :
-      points.find(p => p === c.point && topics.some(t => p.includes(t) || t.includes(p))) ?? topics[0];
+      new Set(topics).size > 1 ? "课堂学习" : points.find(p => p === c.point && topics.some(t => p.includes(t) || t.includes(p))) ?? topics[0];
     if (!full) return { start: learn[c.from].start, end: learn[c.to].end, real: secs(c), cat: c.cat, title: c.title, point };
     const start = i ? learn[c.from].start : archive.stats.first;
     const next = i < cs.length - 1 ? learn[cs[i + 1].from].start : archive.stats.last;

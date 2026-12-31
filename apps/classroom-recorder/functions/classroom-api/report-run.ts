@@ -55,7 +55,8 @@ export class ReportRun {
 
   async extract(text: string, prompts: L.Prompts, chat: L.Chat, seconds = 0, source = "lesson") {
     const chunks = L.splitTranscriptForArchive(text, seconds);
-    try { checkInput(text, chunks); }
+    let fragments: ReturnType<typeof checkInput>;
+    try { fragments = checkInput(text, chunks); }
     catch (e) { throw new ReviewRequired((e as Error).message); }
     const { blocks } = this.state;
     const keys = chunks.map((chunk,i) => source + "/" + (i + 1) + "/" + L.archiveSrc(chunk));
@@ -97,6 +98,15 @@ export class ReportRun {
     catch (error) {
       await this.save(this.state);
       throw new ReviewRequired("拼接档案未通过核对，" + (error as Error).message);
+    }
+    for (const {chunk,line,offset} of fragments) {
+      const segment = archive.segments.find(s=>s.line===line);
+      const part = L.parseArchive(blocks[keys[chunk]],chunks[chunk]);
+      for (const {focus, line: local} of part.segments) {
+        if (!focus || !local) continue;
+        if (!segment) throw new ReviewRequired("长句分片的教学依据无法关联原句");
+        if (segment.focus !== focus) (segment.continuations ??= []).push({focus,line,offset});
+      }
     }
     return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(text), promptSrc: L.archiveSrc(prompts.rules) };
   }

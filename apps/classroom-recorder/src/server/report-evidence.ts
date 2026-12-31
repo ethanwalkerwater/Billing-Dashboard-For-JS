@@ -11,9 +11,26 @@ const subject = /概率|分布|力矩|方程|函数|导数|积分|公式|定理|
 export function checkInput(text: string, chunks: string[]) {
   const rows = text.split("\n").filter(s => s.trim());
   const lines = timedLines(text);
-  if (!lines.length || rows.length !== lines.length || lines.some(l => !l.text.trim() || l.end < l.start) ||
-      rows.join("\n") !== chunks.flatMap(s => s.split("\n")).filter(s => s.trim()).join("\n"))
-    throw new Error("转写存在未归入分块的原话或时间异常，请核对转写格式");
+  const invalid = () => new Error("转写存在未归入分块的原话或时间异常，请核对转写格式");
+  if (!lines.length || rows.length !== lines.length || lines.some(l => !l.text.trim() || l.end < l.start)) throw invalid();
+  const fragments: Array<{ chunk: number; line: number; offset: number }> = [];
+  let index = 0, offset = 0;
+  for (const [chunk, value] of chunks.entries()) {
+    for (const part of value.split("\n").filter(s => s.trim())) {
+      const row = rows[index];
+      if (!row) throw invalid();
+      if (!offset && row === part) { index++; continue; }
+      const prefix = row.match(/^\[[^\]\n]+\] */)?.[0];
+      if (!prefix || !part.startsWith(prefix)) throw invalid();
+      const slice = part.slice(prefix.length);
+      if (!slice || !row.startsWith(slice, prefix.length + offset)) throw invalid();
+      fragments.push({ chunk, line:index + 1, offset });
+      offset += slice.length;
+      if (prefix.length + offset === row.length) { index++; offset = 0; }
+    }
+  }
+  if (index !== rows.length || offset) throw invalid();
+  return fragments;
 }
 
 /** 在未按档案类别过滤的原文上核对。行号按本节源课的有效转写顺序，从 1 开始。 */
@@ -37,8 +54,10 @@ export function bindEvidence(text: string, segments: Segment[], learn: readonly 
   }
   for (const [w, { rows, teaching }] of windows) {
     if (teaching * 5 >= rows.length || rows.length < 8 || new Set(rows.map(l => Math.floor(l.start / 60))).size < 3) continue;
-    const raw = rows.map(l => l.text).join("\n");
-    if (taught.test(raw) && subject.test(raw)) throw new Error(`第 ${w + 1} 个十分钟窗疑似漏掉教学内容，请核对分类`);
+    // 单独的「为什么」和几分钟前出现的英文词无法说明漏课。至少两次相邻的讲解与学科信号。
+    const paired = rows.filter((l,i) => taught.test(l.text) &&
+      rows.slice(Math.max(0, i - 1), i + 2).some(v => subject.test(v.text)));
+    if (paired.length >= 2) throw new Error(`第 ${w + 1} 个十分钟窗疑似漏掉教学内容，请核对分类`);
   }
   for (const [s, ids] of groups) {
     const focus = s.focus || s.title;
@@ -66,6 +85,7 @@ export function requiredTopics(a: Archive) {
     const windows = new Map<number, Map<string, number>>();
     for (const s of a.segments) {
       if (!s.focus || !s.line || s.start < part.start || s.start >= part.end) continue;
+      for (const c of s.continuations ?? []) { report.add(c.focus); parent.add(c.focus); }
       const duration = s.end - s.start;
       totals.set(s.focus, (totals.get(s.focus) ?? 0) + duration);
       const w = Math.floor((s.start - part.start) / 600);
@@ -85,6 +105,7 @@ export function requiredTopics(a: Archive) {
 }
 
 const answer = (l: Line) => l.who === "学生" && !/^(?:嗯+|哦+|好[的吧]?|是[的啊]?|对[的啊]?|行|OK|yes|知道了|明白了|听懂了|没[有懂]?|不会|不知道)[。！!,.，？?]*$/i.test(l.text.trim()) && !privateText(l.text);
+const noAnswer = /(?:不知[道晓]|不会|不懂|不明白|没听懂|没弄懂|没学会|没想出来|不确定|不清楚|忘了|不知道怎么|做不出来|算不出来)|(?:do not|don['’]?t) know|not sure|no idea/i;
 const claims = /独立(?:完成|解出|答对|掌握|解决|做对)|(?:已经?|基本|完全|熟练)掌握|自行(?:完成|解出|答对)/;
 
 export class MissingContent extends Error {
@@ -104,19 +125,41 @@ export function checkWriting(a: Archive, dialogue: string, parent: string, r: Om
   const needParent = missing(required.parent, body);
   const needReport = missing(required.report, r.content.join("\n"));
   const lines = timedLines(dialogue);
-  const visible = [parent, r.topic, r.lead, r.performance, ...r.content, r.issue.title, r.issue.fix, r.review, r.reminder, ...r.mastery.map(m => m.evidence), ...r.questions?.map(q => q.text + q.answer) ?? []].join("\n");
-  if (privateText(visible)) throw new Error("正文含非教学私事或联系方式");
-  let supported = false;
+  checkVisible(parent, r);
+  const supported = new Set<string>();
+  const topics = new Set(a.segments.flatMap(s => s.line && s.focus ? [s.focus] : []));
   for (const [i, m] of r.mastery.entries()) {
     if (m.status === "本课已学习" && !claims.test(m.evidence)) continue;
     const quote = typeof quotes[i] === "string" ? norm(quotes[i]) : "";
     const at = lines.filter(l => l.start === m.time && answer(l) && quote && norm(l.text).includes(quote));
     if (at.length !== 1) throw new Error("判断学生掌握程度须提供对应学生回答原词 quote 和起点，只有老师讲解时写本课已学习");
+    if ((m.status === "基本掌握" || m.status === "开始运用" || claims.test(m.evidence)) &&
+        (noAnswer.test(at[0].text) || noAnswer.test(quote) || !/[\p{L}\p{N}]/u.test(quote)))
+      throw new Error("学生明确表示未能作答，不能作为已掌握的依据");
     const s = a.segments.find(s => s.start <= m.time! && m.time! < s.end);
-    if (s?.focus && !norm(m.name + m.evidence).includes(norm(s.focus))) throw new Error("学生掌握判断与对应环节不符，请保留该环节 focus");
-    if (m.status === "基本掌握" || m.status === "开始运用") supported = true;
+    if (!s?.line || !s.focus || !norm(m.name + m.evidence).includes(norm(s.focus)))
+      throw new Error("学生掌握判断与对应环节不符，请保留该环节 focus");
+    for (const topic of topics) {
+      if (topic !== s.focus && norm(m.name).includes(norm(topic)) && !norm(s.focus).includes(norm(topic)))
+        throw new Error("学生作答不能作为其他知识点的掌握依据");
+    }
+    if (m.status === "基本掌握" || m.status === "开始运用") supported.add(s.focus);
   }
-  if (claims.test(visible) && !supported) throw new Error("没有学生作答依据，不能声称已掌握或独立完成");
+  for (const field of [parent, r.topic, r.lead, r.performance, ...r.content, r.issue.title, r.issue.fix, r.review, r.reminder, ...r.mastery.map(m => m.evidence)]) {
+    for (const sentence of (field ?? "").split(/[。！？；\n]/)) {
+      if (!claims.test(sentence)) continue;
+      const named = [...topics].filter(t => norm(sentence).includes(norm(t)));
+      if (named.length ? named.some(t => !supported.has(t)) : supported.size !== topics.size || !supported.size)
+        throw new Error("学生掌握或独立完成的表述须写明有实际作答依据的对应知识点");
+    }
+  }
   if (needParent.length || needReport.length)
     throw new MissingContent(needParent.length ? needReport.length ? "both" : "parentSummary" : "report", needParent, needReport);
+}
+
+export function checkVisible(parent: string, r: Omit<ClassReport, "homework" | "next"> & Partial<Pick<ClassReport,"homework"|"next">>) {
+  const fields = [parent,r.topic,r.lead,r.performance,...r.content,r.issue.title,r.issue.fix,r.review,r.reminder,r.homework,r.next,
+    ...r.mastery.flatMap(m => [m.name,m.evidence]),...(r.questions ?? []).flatMap(q => [q.text,q.answer]),
+    ...(r.chapters ?? []).flatMap(c => [c.title,c.point])];
+  if (privateText(fields.join("\n"))) throw new Error("正文含非教学私事或联系方式");
 }

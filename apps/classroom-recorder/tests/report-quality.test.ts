@@ -126,3 +126,102 @@ test("跨续跑只补未完成块，切模型和修复共享两个额外请求",
 test("非空转写行未能解析时禁止模型调用", async () => {
   await assert.rejects(extractArchive(transcript+"\n漏了时间的教学内容",prompts,async()=>assert.fail("不应调用")),/未归入/);
 });
+
+test("分散的英文和日常疑问不足以把闲聊判成漏课", () => {
+  const lines = Array.from({length:20},(_,i) => `[老师 ${fmt(i*25)}-${fmt(i*25+8)}] ${i===2 ? "hello" : i>15 ? "为什么" : "闲聊"}`).join("\n");
+  const raw = JSON.stringify({segments:[{kind:"课堂交流",start:"00:00",end:"09:00",title:"闲聊"}]});
+  assert.doesNotThrow(()=>L.parseArchive(raw,lines));
+  assert.throws(()=>L.parseArchive(raw,lines.replaceAll("闲聊","条件概率例题讲解")),/教学/);
+});
+
+test("不能用学生明确表示不会的回答证明已掌握", async () => {
+  const source = "[老师 00:00-00:15] 条件概率例题讲解\n[学生 00:16-00:20] 我不知道。";
+  const a = L.parseArchive(JSON.stringify({segments:[{kind:"讲解",start:"00:00",end:"00:20",title:"条件概率",focus:"条件概率"}]}),source);
+  const data = good();
+  Object.assign(data.report.mastery[0], {time:"00:16",quote:"我不知道",status:"基本掌握",evidence:"独立完成条件概率计算"});
+  await assert.rejects(L.writeSummary(async()=>JSON.stringify(data),meta,a,prompts,[source]),/学生/);
+});
+
+test("学生在条件概率的回答不能证明独立完成力矩，知识点名称也检查联系方式", async () => {
+  const source = "[老师 00:00-00:10] 条件概率\n[学生 00:12-00:20] 分母是五\n[老师 10:00-19:59] 力矩讲解";
+  const archive = L.parseArchive(JSON.stringify({segments:[
+    {kind:"讲题",start:"00:00",end:"10:00",title:"条件概率",focus:"条件概率"},
+    {kind:"讲题",start:"10:00",end:"20:00",title:"力矩",focus:"力矩"},
+  ]}),source);
+  const data = good();
+  Object.assign(data.report.mastery[0], {time:"00:12",quote:"分母是五",status:"基本掌握",evidence:"学生回答分母是五"});
+  const call = () => L.writeSummary(async()=>JSON.stringify(data),meta,archive,prompts,[source]);
+  data.parentSummary = "学生独立完成条件概率。老师讲解力矩。";
+  await call();
+  data.report.performance = "学生独立完成力矩";
+  await assert.rejects(call(),/学生/);
+  data.report.performance = "认真听讲";
+  data.parentSummary = "复习条件概率。学生独立完成力矩。";
+  await assert.rejects(call(),/学生/);
+  data.parentSummary = "复习条件概率和力矩。";
+  data.report.mastery[0].name = "条件概率13800000000";
+  await assert.rejects(call(),/联系方式/);
+  assert.throws(()=>L.assembleReport(L.parseSummary(JSON.stringify(data),[]).report,archive,"{}"),/联系方式/);
+  const [chapter] = L.buildChapters("{}",archive,["条件概率","力矩"]);
+  assert.deepEqual([chapter.real,chapter.point],[1200,"课堂学习"]);
+});
+
+test("超长原句跨两种预算仍关联同一源行，保留尾片教学原词", async () => {
+  for (const [seconds,max] of [[10801,40000],[7200,120000]]) {
+    const source = "[老师 00:00-10:00] 条件概率" + "举例".repeat(max/2) + "力矩";
+    let count = 0;
+    const a = await extractArchive(source,prompts,async m=>{
+      const [line] = timedLines(m[0].content);
+      const focus = line.text.includes("条件概率") ? "条件概率" : "力矩";
+      count++;
+      return JSON.stringify({segments:[{start:"00:00",end:"10:00",kind:"讲题",focus,title:focus}]});
+    },seconds);
+    assert.equal(count,2);
+    assert.equal(a.segments.length,1);
+    const [tail] = a.segments[0].continuations!;
+    assert.equal(tail.line,1);
+    assert.equal(tail.focus,"力矩");
+    assert.ok(tail.offset>0);
+    const raw = L.learningDialogue(a,[source]);
+    assert.equal(timedLines(raw).length,1);
+    assert.match(raw,/条件概率.*力矩/);
+    assert.ok(raw.length<=60000);
+  }
+});
+
+test("四块健康路径共六次，坏一块共七次，归章不重写正文", async () => {
+  const {ReportRun} = await import("../functions/classroom-api/report-run");
+  const {writeReport} = await import("../functions/classroom-api/index");
+  for (const bad of [false,true]) {
+    let requests=0, writing=0, chapters=0, n=0;
+    const run=new ReportRun();
+    const model:L.Chat=async m=>{
+      requests++;
+      const prompt=m[0].content;
+      if (prompt.includes("切成环节")) {
+        if (bad && requests===2) return "{}";
+        const lines=timedLines(prompt);
+        const rows=[];
+        for(let i=0;i<lines.length;i+=30){
+          const group=lines.slice(i,i+30);
+          const focus=topics.find(t=>group[0].text.includes(t));
+          rows.push({start:fmt(group[0].start),end:fmt(group.at(-1)!.end),kind:"讲解",title:focus,focus});
+        }
+        return JSON.stringify({segments:rows});
+      }
+      if (prompt.includes("归成")) {
+        chapters++;
+        return JSON.stringify({chapters:Array.from({length:8},(_,i)=>({
+          from:Math.floor(i*n/8),to:Math.floor((i+1)*n/8)-1,cat:"例题精讲",title:"讲解例题",point:"条件概率",
+        }))});
+      }
+      writing++;
+      return JSON.stringify(good());
+    };
+    const a=await run.extract(transcript,prompts,model);
+    n=a.segments.length;
+    const out=await writeReport(meta,a,prompts,model,[transcript],run);
+    assert.equal(out.parentSummary,good().parentSummary);
+    assert.deepEqual([requests,writing,chapters],[bad?7:6,1,1]);
+  }
+});
