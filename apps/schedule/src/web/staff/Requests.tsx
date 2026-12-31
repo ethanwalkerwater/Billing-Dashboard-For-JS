@@ -160,25 +160,24 @@ function Card({ r, others, onDone, onBack }: { onBack: (id: string) => void; r: 
   );
 }
 
-const OPEN = 8 * HOUR, LONG = 14 * HOUR;
 /** 那天师生各有什么：旧的画虚线，要改去的画实心，一眼看出挤不挤 */
 export function Strip({ e, to, all, cancel, onPick, max = 2 }: { /** 老师、学生各最多画几行；没画出来的人照样算进「都空」 */ max?: number; /** 点「都空」的地方就改到那里 */ onPick?: (t: number) => void; e: Entry; to: { startsAt: number; endsAt: number } | null; all: Entry[]; cancel: boolean }) {
   const { name } = useStaff();
   const day = dayStart(to?.startsAt ?? e.startsAt), who = [...teachersOf(e), ...studentsOf(e)], taken = (id: string) => all.some((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && (teachersOf(x).includes(id) || studentsOf(x).includes(id))), rows = [...[...teachersOf(e)].sort((x, y) => (teachersOf(e).length > max ? Number(taken(y)) - Number(taken(x)) : 0)).slice(0, max), ...studentsOf(e).slice(0, max)];
-  const pos = (s: number, x: number) => { const l = Math.max(0, (s - day - OPEN) / LONG), r = Math.min(1, (x - day - OPEN) / LONG); return { left: `${l * 100}%`, width: `${Math.max(0, r - l) * 100}%` }; };
+  const pos = (s: number, x: number) => { const l = Math.max(0, (s - day) / DAY), r = Math.min(1, (x - day) / DAY); return { left: `${l * 100}%`, width: `${Math.max(0, r - l) * 100}%` }; };
   const same = dayStart(e.startsAt) === day;
   // 这几个人都空着的时段铺一层浅蓝
   const busy = all.filter((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && [...teachersOf(x), ...studentsOf(x)].some((id) => who.includes(id))).sort((a, b) => a.startsAt - b.startsAt), open: [number, number][] = [];
-  let t = day + OPEN;
+  let t = day;
   for (const x of busy) { if (x.startsAt > t) open.push([t, x.startsAt]); t = Math.max(t, x.endsAt); }
-  if (t < day + OPEN + LONG) open.push([t, day + OPEN + LONG]);
+  if (t < day + DAY) open.push([t, day + DAY]);
   // 「都空」写在最宽、又没被这节课压住的那段
   const bare = open.filter((x) => ![e, ...(to ? [to] : [])].some((y) => y.startsAt < x[1] && y.endsAt > x[0]) && x[1] - x[0] >= 1.5 * HOUR), wide = bare.sort((a, b) => b[1] - b[0] - (a[1] - a[0]))[0];
   return (
     <div className="strip" aria-label={`${dayLabel(day)}的安排`}>
-      <b>{dayLabel(day)}</b><div className="hours" aria-hidden>{[8, 12, 16, 20].map((h) => <span key={h} style={{ left: `${((h - 8) / 14) * 100}%` }}>{h}:00</span>)}</div>
+      <b>{dayLabel(day)}</b><div className="hours" aria-hidden>{[0, 6, 12, 18].map((h) => <span key={h} style={{ left: `${(h / 24) * 100}%` }}>{h}:00</span>)}</div>
       {rows.map((id, i) => <div className="strip-row" key={id}><span title={name(id)}>{short(name(id))}</span><div>
-        {open.map((x) => <u key={x[0]} className={onPick && x[1] - x[0] >= e.endsAt - e.startsAt ? "can" : undefined} style={pos(x[0], x[1])} onClick={(ev) => { const len = e.endsAt - e.startsAt; if (!onPick || x[1] - x[0] < len) return; const b = ev.currentTarget.parentElement!.getBoundingClientRect(), at = day + OPEN + Math.floor(((ev.clientX - b.left) / b.width) * LONG / (HOUR / 2)) * (HOUR / 2); onPick(Math.min(Math.max(at, x[0]), x[1] - len)); }}>{i === 0 && x === wide && who.length > 1 && "都空"}</u>)}
+        {open.map((x) => <u key={x[0]} className={onPick && x[1] - x[0] >= e.endsAt - e.startsAt ? "can" : undefined} style={pos(x[0], x[1])} onClick={(ev) => { const len = e.endsAt - e.startsAt; if (!onPick || x[1] - x[0] < len) return; const b = ev.currentTarget.parentElement!.getBoundingClientRect(), at = day + Math.floor(((ev.clientX - b.left) / b.width) * DAY / (HOUR / 2)) * (HOUR / 2); onPick(Math.min(Math.max(at, x[0]), x[1] - len)); }}>{i === 0 && x === wide && who.length > 1 && "都空"}</u>)}
         {all.filter((x) => x.id !== e.id && x.startsAt < day + DAY && x.endsAt > day && !isCancelled(x) && (teachersOf(x).includes(id) || studentsOf(x).includes(id))).map((x) => <i key={x.id} style={pos(x.startsAt, x.endsAt)} title={`${clock(x.startsAt)}–${clock(x.endsAt)} ${x.title}`}>{x.endsAt - x.startsAt >= 1.5 * HOUR && shortTitle(x.title)}</i>)}
         {same && <i className={to || cancel ? "was" : "to"} style={pos(e.startsAt, e.endsAt)}>{to || cancel || e.endsAt - e.startsAt < 1.5 * HOUR ? "" : clock(e.startsAt)}</i>}
         {to && <i className="to" key={to.startsAt} style={pos(to.startsAt, to.endsAt)}>{to.endsAt - to.startsAt < 1.5 * HOUR ? "" : clock(to.startsAt)}</i>}</div></div>)}

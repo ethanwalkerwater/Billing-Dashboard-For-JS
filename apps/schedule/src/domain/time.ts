@@ -22,9 +22,23 @@ export function toMinutes(hm: string): number {
   const [h, m] = hm.split(":").map(Number);
   return h * 60 + (m || 0);
 }
+/** 认「1730」「17:30」「9」「5点半」 */
+export function readTime(v: string, from?: number): number | null {
+  const t = v.trim().replace(/[：点时]/g, ":").replace(/半/, "30").replace(/分/, ""), m = /^(\d{1,2}):?(\d{2})?:?$/.exec(t) ?? /^(\d{1,2}):(\d{1,2})$/.exec(t);
+  if (!m) return null;
+  const n = Number(m[1]) * 60 + Number(m[2] ?? 0);
+  if (Number(m[2] ?? 0) >= 60 || n > 1440) return null;
+  if (from === undefined) return n < 1440 ? n : null;
+  // 深夜输入较小的结束时刻按次日处理，限制在六小时内以免笔误变成十几小时。
+  if (n <= from) return n + 1440 - from <= 360 ? n + 1440 : null;
+  return n;
+}
 export const fromMinutes = (min: number) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
 export const clock = (ms: number) => fromMinutes(minuteOfDay(ms));
 export const span = (a: number, b: number) => `${clock(a)}–${clock(b)}`;
+
+export const calendarSpan = (a: number, b: number) => dayStart(a) === dayStart(b) ? span(a, b)
+  : `${clock(a)}–${dayStart(b) === dayStart(a) + DAY ? "次日" : dayLabel(b)} ${clock(b)}`;
 
 export const isMonth = (v: unknown): v is string => typeof v === "string" && /^20\d{2}-(0[1-9]|1[0-2])$/.test(v);
 export function addMonths(month: string, n: number): string {

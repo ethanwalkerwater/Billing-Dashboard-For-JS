@@ -10,9 +10,21 @@ import { checkPlan, draftItems, itemsOf, patternsOf, publishChanges, spreadPlan,
 import { coverFor, propose } from "../src/domain/solver";
 import { ideasOf } from "../src/server/ideas";
 import { mask, promptFor, readCommand, readModel } from "../src/domain/ai";
-import { DAY, HOUR, at, clock, dateKey, dayStart, weekday } from "../src/domain/time";
+import { DAY, HOUR, at, calendarSpan, clock, dateKey, dayStart, readTime, weekday } from "../src/domain/time";
 import { teachersOf } from "../src/domain/types";
 import type { Change, Entry, EntryInput, Kind, Person, Plan, PlanItem } from "../src/domain/types";
+
+test("北京时间全天排课，跨年结束时间按次日计算，拒绝误输的长课", () => {
+  assert.equal(readTime("00:00"), 0);
+  assert.equal(readTime("23:45"), 1425);
+  assert.equal(readTime("24:00"), null);
+  assert.equal(readTime("23:60"), null);
+  assert.equal(readTime("00:00", 1410), 1440);
+  assert.equal(readTime("24:00", 1410), 1440);
+  assert.equal(readTime("0100", 1410), 1500);
+  assert.equal(readTime("9:00", 600), null);
+  assert.equal(calendarSpan(at("2026-12-31", "23:30"), at("2027-01-01", "01:00")), "23:30–次日 01:00");
+});
 
 let n = 0;
 const row = (o: Partial<Row> & { on: string; from: string; to: string }): Row => {
@@ -415,7 +427,19 @@ test("再点开重复课：认得出每天、每周几天、隔周；存完就�
   assert.equal(rule("2026-12-15", "2027-01-15", "2027-02-15"), "每月15号");
   // 每天 → 每周二、四：没勾的都删掉，一节不多一节不少
   const all = ["2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29"].map((k) => on(k)), want = ["2026-12-24", "2026-12-29", "2026-12-31"], r = redoChanges(formOf(all[0]), all[0], [all[0]], seriesOf(all[0], all).list, want.map((k) => at(k, "00:00")), people);
-  const left = new Map(all.map((e) => [e.id, dateKey(e.startsAt)])); let n = 0;
+  const left = new Map(all.map((e) => [e.id, dateKey(e.startsAt)])); test("北京时间全天排课，跨年结束时间按次日计算，拒绝误输的长课", () => {
+  assert.equal(readTime("00:00"), 0);
+  assert.equal(readTime("23:45"), 1425);
+  assert.equal(readTime("24:00"), null);
+  assert.equal(readTime("23:60"), null);
+  assert.equal(readTime("00:00", 1410), 1440);
+  assert.equal(readTime("24:00", 1410), 1440);
+  assert.equal(readTime("0100", 1410), 1500);
+  assert.equal(readTime("9:00", 600), null);
+  assert.equal(calendarSpan(at("2026-12-31", "23:30"), at("2027-01-01", "01:00")), "23:30–次日 01:00");
+});
+
+let n = 0;
   for (const c of r.changes) if (c.op === "remove") left.delete(c.id); else left.set(c.op === "update" ? c.id : `new${n++}`, dateKey(c.entry.startsAt));
   assert.deepEqual([...left.values()].sort(), want);
   assert.equal(draftsLike(all[0], [on("2027-01-06"), on("2027-01-13")]), "1 月草稿里 2 次");

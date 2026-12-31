@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { cancellationTier } from "../../../../course-feedback-tracker/src/cancellation/rules";
 import { conflictMap } from "@/domain/conflict";
 import { isAllDay, sessionOf } from "@/domain/staff";
-import { WEEKDAYS, dayLabel, monthKey, span, weekday, DAY } from "@/domain/time";
+import { WEEKDAYS, dayLabel, monthKey, calendarSpan as span, weekday, DAY } from "@/domain/time";
 import { CANCEL_TIERS, KINDS, TIER_TEXT, familyOf, isCancelled, studentsOf, teachersOf } from "@/domain/types";
 import type { Entry } from "@/domain/types";
 import { ConflictMark, Glyph, Pop, Select } from "../ui";

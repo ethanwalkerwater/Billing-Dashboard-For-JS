@@ -6,10 +6,10 @@ import type { CSSProperties, PointerEvent as RPointer, ReactNode } from "react";
 import { clashSpots, conflictMap, findConflicts } from "@/domain/conflict";
 import type { Conflict } from "@/domain/conflict";
 import { planEntries } from "@/domain/plan";
-import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
+import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, calendarSpan as span, weekStart, weekday } from "@/domain/time";
 import { FAMILIES, KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "@/domain/types";
 import type { Entry, EntryInput, Family, Person } from "@/domain/types";
-import { useGet } from "../client";
+import { useCached, useGet } from "../client";
 import type { PlanRow } from "../client";
 import { useFlip } from "../motion";
 import { ConflictMark, Failed, Glyph, MonthCal, Pop, Segmented, Skeleton, justShut, useToast } from "../ui";
@@ -23,10 +23,13 @@ import type { Block } from "./model";
 export type View = "day" | "week" | "month";
 export type Mode = "teacher" | "student";
 export interface BoardState { view: View; mode: Mode; day: number; who: string[]; hide: Family[]; drafts: boolean; /** 周视图收成时间条，全部老师放进一屏 */ dense?: boolean }
-const OPEN = 8 * 60, CLOSE = 22 * 60;
+const CLOSE = DAY / MINUTE;
+const HOUR_HEIGHT = 48;
+const HOURS = Array.from({ length: 24 }, (_, i) => i);
+const during = (e: Entry, d: number) => e.startsAt < d + DAY && e.endsAt > d;
 const allDay = (e: Entry) => e.endsAt - e.startsAt >= 10 * HOUR;
 
-const span2 = (e: Entry) => (allDay(e) ? "整天" : `${clock(e.startsAt)}–${clock(e.endsAt)}`);
+const span2 = (e: Entry) => (allDay(e) ? "整天" : span(e.startsAt, e.endsAt));
 /** 草稿按学生存，同一节班课会有几份：课表上合成一条 */
 function together(all: Block[], e: Block): Block[] {
   const i = e.kind === "one" ? -1 : all.findIndex((x) => x.kind === e.kind && x.startsAt === e.startsAt && x.endsAt === e.endsAt && x.title === e.title && x.place === e.place && teachersOf(x).join() === teachersOf(e).join());
@@ -72,7 +75,10 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
   const toast = useToast();
   const { view, mode, day, who, hide, drafts } = state;
   const [from, to] = view === "day" ? [day, day + DAY] : view === "week" ? [weekStart(day), weekStart(day) + 7 * DAY] : [weekStart(monthRange(monthKey(day))[0]), weekStart(monthRange(monthKey(day))[1] - 1) + 7 * DAY];
-  const { entries, unread, error, reload } = useEntries(from, to);
+  const { entries: current, unread, error, reload } = useEntries(from, to);
+  // shortcut: 月初只拼接已加载的上月续课，获准增加快照读取后再补读。
+  const previous = useCached<{ entries: Entry[] }>(monthKey(from - 1) !== monthKey(from) ? "/entries?month=" + monthKey(from - 1) : null);
+  const entries = useMemo(() => current && previous ? [...previous.entries.filter(e => e.endsAt > from), ...current] : current, [current, previous, from]);
   const blank = me.phase === 4 ? undefined : unread.find((m) => view !== "month" || m === monthKey(day));
   const [reading, setReading] = useState(false);
   const read = async () => {
@@ -150,7 +156,7 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
   const body = !entries ? (error ? <Failed text={error} retry={reload} /> : kept.current?.body ?? <Skeleton rows={9} />)
     : view === "month" ? <MonthGrid {...{ blocks, clashes, spots, from, to, month: monthKey(day), person: selectedPeople.length > 0, student: person?.role === "student" ? person.id : undefined, pickDay: (d) => set({ view: "day", day: d }) }} />
       : person ? <PersonGrid {...{ blocks, clashes, from, to, drag, person: person.id }} />
-          : !grouped ? <DayList blocks={blocks} clashes={clashes} />
+          : !grouped ? <DayList day={day} blocks={blocks} clashes={clashes} />
           : view === "day" ? <DayLine {...{ grouped, clashes, day, drag, mode, selected: selectedPeople }} />
             : <WeekMatrix {...{ grouped, clashes, from, drag, mode, selected: selectedPeople, dense: !!state.dense, busy: byLoad, pickDay: (d) => set({ view: "day", day: d }), pickPerson: (id) => set({ who: [id] }) }} />;
 
@@ -161,6 +167,20 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
   const dir = page.current.dir;
   const weekReady = view === "week" && !!entries;
   useLayoutEffect(() => { if (weekReady) revealDay(day); }, [weekReady, shownKey, day]);
+  // 只在换页时定位。课表刷新、打开编辑器或筛选图层时保留手动滚动位置。
+  useLayoutEffect(() => {
+    const canvas = root.current;
+    if (!canvas || shownKey !== pageKey || !entries) return;
+    const line = canvas.querySelector<HTMLElement>(".line");
+    const grid = canvas.querySelector(".g-body");
+    const first = Math.min(...blocks.filter(e => !allDay(e) && !isCancelled(e))
+      .map(e => e.startsAt < from ? 0 : minuteOfDay(e.startsAt)));
+    const hour = first >= 22 * 60 && isFinite(first) ? 19 : Math.min(8, Math.max(0, Math.floor(first / 60) - 1));
+    if (line) line.scrollLeft = hour * (line.querySelector(".line-head div")?.clientWidth ?? 0) / 24;
+    const y = grid ? Math.max(0, hour * HOUR_HEIGHT - 10) : 0;
+    if (getComputedStyle(canvas).overflowY === "auto") canvas.scrollTop = y;
+    else window.scrollTo(0, y);
+  }, [shownKey, !!entries, !!person]);
   useFlip(root, `${shownKey}|${hide.join()}|${drafts}`, fresh);
   useEffect(() => { if (entries) kept.current = { body, key: pageKey }; });
   const showBtn = useRef<HTMLButtonElement>(null), [layers, setLayers] = useState(false);
@@ -229,11 +249,11 @@ const MovingCtx = createContext<ReadonlySet<string>>(new Set());
 type Clashes = Map<string, Conflict[]>;
 type Drag = ReturnType<typeof useDrag>;
 
-function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { row?: string; e: Block; clashes: Clashes; drag?: Drag; flip: string; style?: CSSProperties; className?: string; person?: string }) {
+function Chip({ e, clashes, drag, flip, style, className = "", person, row, continuation }: { continuation?: boolean; row?: string; e: Block; clashes: Clashes; drag?: Drag; flip: string; style?: CSSProperties; className?: string; person?: string }) {
   const { open, edit, name, create } = useStaff();
   const off = isCancelled(e), leaving = useContext(MovingCtx).has(e.id);
   const clash = e.layer === "live" ? clashes.get(e.id) : undefined;
-  const label = `${e.layer === "ghost" ? "建议，" : ""}${KINDS[e.kind].label}，${e.title}，${clock(e.startsAt)} 到 ${clock(e.endsAt)}，${whoLine(e, name)}${off ? "，已取消" : ""}${clash ? "，撞课" : ""}${e.layer === "draft" ? "，草稿" : ""}`;
+  const label = `${continuation ? "前一天续课，" : ""}${e.layer === "ghost" ? "建议，" : ""}${KINDS[e.kind].label}，${e.title}，${span(e.startsAt, e.endsAt)}，${whoLine(e, name)}${off ? "，已取消" : ""}${clash ? "，撞课" : ""}${e.layer === "draft" ? "，草稿" : ""}`;
   const line = /one-line|bit/.test(className), isBit = /\bbit\b/.test(className), solo = !person && ["one", "drill", "exam"].includes(e.kind) && studentsOf(e).length > 0;
   const studentOut = e.kind === "block" && line && allDay(e) && studentsOf(e).length > 0;
   const sub = person && teachersOf(e)[0] !== person ? [teachersOf(e).join("、"), e.place].filter(Boolean).join(" · ") : e.kind === "evening" ? (studentsOf(e).length > 1 ? `${studentsOf(e).length} 人` : studentsOf(e).length ? whoLine(e, name) : `到${clock(e.endsAt)}`) : whoLine(e, name, row);
@@ -250,9 +270,9 @@ function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { 
   };
   return (
     <button className={`chip k-${e.kind} ${e.layer}${off ? " off" : ""}${leaving ? " moving" : ""}${clash ? " clash" : ""} ${className}`} style={style} data-advice={action || undefined} data-flip={flip} data-rev={e.rev} data-drag={drag?.id === e.id || undefined} aria-label={action ? action + "，" + label : label}
-      title={action ? (action === "确认改期" ? "与学生确认改期后，点击填写新建日程" : "点击填写新建日程") : clash ? clash.map((c) => conflictText(c, name)).join("\n") : `${clock(e.startsAt)}–${clock(e.endsAt)} ${[e.title, whoLine(e, name)].filter(Boolean).join("，")}`}
+      title={action ? (action === "确认改期" ? "与学生确认改期后，点击填写新建日程" : "点击填写新建日程") : clash ? clash.map((c) => conflictText(c, name)).join("\n") : `${span(e.startsAt, e.endsAt)} ${[e.title, whoLine(e, name)].filter(Boolean).join("，")}`}
       onPointerDown={live && drag && !off ? (ev) => drag.start(ev, e) : undefined} onClick={(ev) => inspect(ev.currentTarget)} onDoubleClick={(ev) => { ev.stopPropagation(); if (live) edit(e); }}>
-      <span className="chip-t">{suggested && <small>{action === "确认改期" ? "待确认" : "建议"}</small>}{e.kind !== "one" && <Glyph kind={e.kind} />}{!studentOut && <time>{suggested ? span2(e) : allDay(e) ? "整天" : clock(e.startsAt)}</time>}<b>{suggested ? "" : studentOut ? `${shortTitle(e.title)} · ${whoLine(e, name)}` : line && solo ? whoLine(e, name) : e.kind === "evening" && !studentsOf(e).length ? "值班" : shortTitle(e.title)}</b>{clash && !isBit && <em className="clash-tag" aria-hidden>撞</em>}</span>
+      <span className="chip-t">{suggested && <small>{action === "确认改期" ? "待确认" : "建议"}</small>}{e.kind !== "one" && <Glyph kind={e.kind} />}{!studentOut && <time>{continuation ? "续至 " + clock(e.endsAt) : suggested ? span2(e) : allDay(e) ? "整天" : clock(e.startsAt)}</time>}<b>{suggested ? "" : studentOut ? `${shortTitle(e.title)} · ${whoLine(e, name)}` : line && solo ? whoLine(e, name) : e.kind === "evening" && !studentsOf(e).length ? "值班" : shortTitle(e.title)}</b>{clash && !isBit && <em className="clash-tag" aria-hidden>撞</em>}</span>
       {!studentOut && (line ? <span className="chip-s">{solo ? shortTitle(e.title) : sub}</span> : sub && <span className="chip-s">{sub}</span>)}
     </button>
   );
@@ -261,13 +281,13 @@ function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { 
 /** 空白处指着几点（按半小时）；指到哪就在哪画一个淡淡的框，点一下就在那里新建 */
 function aimed(ev: { clientX: number; clientY: number; currentTarget: HTMLElement }, axis: "x" | "y") {
   const r = ev.currentTarget.getBoundingClientRect(), k = axis === "x" ? (ev.clientX - r.left) / r.width : (ev.clientY - r.top) / r.height;
-  return Math.max(OPEN, Math.min(CLOSE - 60, Math.floor((OPEN + k * (CLOSE - OPEN)) / 30) * 30));
+  return Math.max(0, Math.min(CLOSE - 30, Math.floor((k * CLOSE) / 30) * 30));
 }
 function aim(ev: RPointer<HTMLElement>, axis: "x" | "y") {
   const c = ev.currentTarget;
   if (ev.target !== c || ev.pointerType === "touch" || ev.buttons) { delete c.dataset.t; return; }
   const m = aimed(ev, axis);
-  c.dataset.t = fromMinutes(m); c.style.setProperty("--at", `${((m - OPEN) / (CLOSE - OPEN)) * 100}%`);
+  c.dataset.t = fromMinutes(m); c.style.setProperty("--at", `${(m / CLOSE) * 100}%`);
 }
 
 let pulledAt = 0;
@@ -275,9 +295,9 @@ let pulledAt = 0;
 function pull(ev: RPointer<HTMLElement>, axis: "x" | "y", done: (from: number, to: number) => void) {
   const c = ev.currentTarget;
   if (ev.target !== c || ev.button || ev.pointerType === "touch") return;
-  const r = c.getBoundingClientRect(), x0 = ev.clientX, y0 = ev.clientY, pct = (m: number) => `${((m - OPEN) / (CLOSE - OPEN)) * 100}%`;
-  const at = (m: { clientX: number; clientY: number }, to = Math.round) => Math.max(OPEN, Math.min(CLOSE, to((OPEN + (axis === "x" ? (m.clientX - r.left) / r.width : (m.clientY - r.top) / r.height) * (CLOSE - OPEN)) / 15) * 15));
-  const first = at(ev, Math.floor);
+  const r = c.getBoundingClientRect(), x0 = ev.clientX, y0 = ev.clientY, pct = (m: number) => `${(m / CLOSE) * 100}%`;
+  const at = (m: { clientX: number; clientY: number }, to = Math.round) => Math.max(0, Math.min(CLOSE, to(((axis === "x" ? (m.clientX - r.left) / r.width : (m.clientY - r.top) / r.height) * CLOSE) / 15) * 15));
+  const first = Math.min(CLOSE - 15, at(ev, Math.floor));
   let box: HTMLElement | null = null, a = first, b = first;
   const move = (m: PointerEvent) => {
     if (!box && Math.hypot(m.clientX - x0, m.clientY - y0) < 5) return;
@@ -322,12 +342,12 @@ function DayLine({ grouped, clashes, day, drag, mode, selected }: { mode: Mode; 
   const { people, now, create } = useStaff();
   const { blocks, rows: all, every, loose } = grouped;
   const rows = [...all.filter(([, l]) => l.length), ...all.filter(([, l]) => !l.length)];
-  const hours = Array.from({ length: (CLOSE - OPEN) / 60 + 1 }, (_, i) => OPEN + i * 60);
+  const hours = [...HOURS, 24].map(h => h * 60);
   const pos = (e: Entry): CSSProperties => {
-    const a = Math.max(OPEN, (e.startsAt - day) / MINUTE), b = Math.min(CLOSE, (e.endsAt - day) / MINUTE);
-    return { left: `${((a - OPEN) / (CLOSE - OPEN)) * 100}%`, width: `calc(${((b - a) / (CLOSE - OPEN)) * 100}% - 3px)` };
+    const a = Math.max(0, (e.startsAt - day) / MINUTE), b = Math.min(CLOSE, (e.endsAt - day) / MINUTE);
+    return { left: `${(a / CLOSE) * 100}%`, width: `calc(${((b - a) / CLOSE) * 100}% - 3px)` };
   };
-  const nowAt = now >= day + OPEN * MINUTE && now < day + CLOSE * MINUTE ? ((now - day) / MINUTE - OPEN) / (CLOSE - OPEN) : null;
+  const nowAt = now >= day && now < day + DAY ? (now - day) / DAY : null;
   const seedFor = (p: Person) => (p.role === "teacher" ? { teachers: [p.id] } : { students: [p.id] });
   return (
     <div className="line">
@@ -348,7 +368,7 @@ function DayLine({ grouped, clashes, day, drag, mode, selected }: { mode: Mode; 
                 onPointerMove={(ev) => aim(ev, "x")} onPointerLeave={(ev) => { delete ev.currentTarget.dataset.t; }}
                 onPointerDown={(ev) => { if (!justShut()) pull(ev, "x", (a, b) => create({ startsAt: day + a * MINUTE, endsAt: day + b * MINUTE, ...seedFor(p) })); }}
                 onClick={(ev) => { if (ev.target !== ev.currentTarget || drag.moved() || justShut() || justPulled()) return; create({ startsAt: day + aimed(ev, "x") * MINUTE, ...seedFor(p) }); }}>
-                {list.map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={p.role === "teacher" ? drag : undefined} row={p.id} person={p.role === "student" ? p.id : undefined} flip={`${e.id}@${p.id}`} style={{ ...pos(e), top: 4 + lanes.at.get(e.id)! * 44 }} />)}
+                {list.map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={p.role === "teacher" && e.startsAt >= day ? drag : undefined} continuation={e.startsAt < day} row={p.id} person={p.role === "student" ? p.id : undefined} flip={`${e.id}@${p.id}`} style={{ ...pos(e), top: 4 + lanes.at.get(e.id)! * 44 }} />)}
               </div>
             </div>
           );
@@ -370,12 +390,12 @@ function NightRow({ list, duty, place, clashes, pos, day }: { list: Block[]; dut
 }
 
 /** 手机上看一天：按时间往下排 */
-function DayList({ blocks, clashes }: { blocks: Block[]; clashes: Clashes }) {
+function DayList({ day, blocks, clashes }: { day: number; blocks: Block[]; clashes: Clashes }) {
   const { now, open, name } = useStaff();
   if (!blocks.length) return <div className="empty"><p>这一天没有安排</p></div>;
   const at = blocks.findIndex((e) => e.startsAt > now), today = blocks.some((e) => dayStart(e.startsAt) === dayStart(now));
   return <div className="dl">{blocks.map((e, i) => <Fragment key={e.id}>{today && i === at && <div className="nowline">{clock(now)}</div>}
-    <button className={`${isCancelled(e) ? "off" : ""}${e.endsAt <= now ? " past" : ""}`} onClick={(ev) => open(e, ev.currentTarget)}><time>{allDay(e) ? "整天" : <>{clock(e.startsAt)}<span>{clock(e.endsAt)}</span></>}</time><span className="g"><Glyph kind={e.kind} size={15} /></span><span><b>{e.title}</b><p>{[teachersOf(e).length > 3 ? `${teachersOf(e).length} 位老师` : teachersOf(e).join("、"), studentsOf(e).length > 0 && whoLine(e, name)].filter(Boolean).join("，")}</p></span>{clashes.has(e.id) ? <ConflictMark /> : e.layer === "draft" ? <span className="mark">草稿</span> : isCancelled(e) ? <span className="mark">已取消</span> : null}</button></Fragment>)}</div>;
+    <button className={`${isCancelled(e) ? "off" : ""}${e.endsAt <= now ? " past" : ""}`} onClick={(ev) => open(e, ev.currentTarget)}><time>{allDay(e) ? "整天" : <>{e.startsAt < day ? "续至" : clock(e.startsAt)}<span>{e.endsAt >= day + DAY && "次日 "}{clock(e.endsAt)}</span></>}</time><span className="g"><Glyph kind={e.kind} size={15} /></span><span><b>{e.title}</b><p>{[teachersOf(e).length > 3 ? `${teachersOf(e).length} 位老师` : teachersOf(e).join("、"), studentsOf(e).length > 0 && whoLine(e, name)].filter(Boolean).join("，")}</p></span>{clashes.has(e.id) ? <ConflictMark /> : e.layer === "draft" ? <span className="mark">草稿</span> : isCancelled(e) ? <span className="mark">已取消</span> : null}</button></Fragment>)}</div>;
 }
 
 /** 周视图同日多位学生「空出」折叠为一行，点击展开名单 */
@@ -402,12 +422,12 @@ function WeekMatrix({ grouped, clashes, from, drag, mode, selected, dense, busy,
   // 晚托、自习、考试、学生请假各有图形和名字，一周里合成一行，把高度留给老师
   const others = !selected.length && mode === "teacher" ? loose.flatMap(([, l]) => l) : [], MAX = dense ? 1 : 4;
   const days = Array.from({ length: 7 }, (_, i) => from + i * DAY);
-  const on = (list: Block[], d: number) => list.filter((e) => dayStart(e.startsAt) === d);
+  const on = (list: Block[], d: number) => list.filter((e) => allDay(e) ? dayStart(e.startsAt) === d : during(e, d));
   const today = dayStart(now);
   // 这周上几个小时：课、会、值班都算，占用和取消的不算
   const hours = new Map(all.map(([p, l]) => [p.id, l.reduce((n, e) => n + (e.layer === "live" && !isCancelled(e) && familyOf(e.kind) !== "block" ? (e.endsAt - e.startsAt) / HOUR : 0), 0)])), most = Math.max(1, ...hours.values());
   const rows = busy ? [...all].sort((x, y) => hours.get(y[0].id)! - hours.get(x[0].id)!) : all;
-  const bit = (e: Entry, d: number): CSSProperties => { const a = Math.max(OPEN, (e.startsAt - d) / MINUTE), b = Math.min(CLOSE, (e.endsAt - d) / MINUTE), k = 100 / (CLOSE - OPEN); return { left: `${(a - OPEN) * k}%`, width: `calc(${(b - a) * k}% - 1px)` }; };
+  const bit = (e: Entry, d: number): CSSProperties => { const a = Math.max(0, (e.startsAt - d) / MINUTE), b = Math.min(CLOSE, (e.endsAt - d) / MINUTE), k = 100 / CLOSE; return { left: `${a * k}%`, width: `calc(${(b - a) * k}% - 1px)` }; };
   const seedFor = (p: Person) => (p.role === "teacher" ? { teachers: [p.id] } : { students: [p.id] });
   return (
     <div className={`matrix${dense ? " dense" : ""}`}>
@@ -418,7 +438,7 @@ function WeekMatrix({ grouped, clashes, from, drag, mode, selected, dense, busy,
         const rest = foldOuts.length >= 2 ? l.filter((e) => !foldOuts.includes(e)) : l;
         const cap = foldOuts.length >= 2 ? MAX - 1 : MAX;
         return <div key={d} className={`cell${d === today ? " today" : ""}`}>
-          {rest.slice(0, rest.length > cap && !dense ? cap - 1 : cap).map((e) => <Chip key={e.id} e={e} clashes={clashes} className="one-line" flip={e.id} />)}
+          {rest.slice(0, rest.length > cap && !dense ? cap - 1 : cap).map((e) => <Chip key={e.id} e={e} clashes={clashes} className="one-line" flip={e.id + "@" + d} continuation={e.startsAt < d} />)}
           {foldOuts.length >= 2 && <OutGroup day={d} list={foldOuts} />}
           {rest.length > cap && <button className="more" onClick={() => pickDay(d)}>{dense ? `+${rest.length - 1}` : `还有 ${rest.length - cap + 1} 个`}</button>}
         </div>;
@@ -428,11 +448,11 @@ function WeekMatrix({ grouped, clashes, from, drag, mode, selected, dense, busy,
           <button className="who" onClick={() => pickPerson(p.id)} title={`${p.name}，这周 ${Math.round(hours.get(p.id)! * 10) / 10} 小时`}>{selected.length > 1 && <em className={`rtag ${p.role}`}>{p.role === "teacher" ? "师" : "生"}</em>}<b>{short(p.name)}</b>{hours.get(p.id)! > 0 && <small>{Math.round(hours.get(p.id)!)}h</small>}<i style={{ width: `${(hours.get(p.id)! / most) * 100}%` }} /></button>
           {days.map((d) => dense ? (
             <div key={d} className={`cell slim${d === today ? " today" : ""}`} data-cell data-teacher={p.role === "teacher" ? p.id : undefined} data-day={d} data-axis="x" onPointerMove={(ev) => aim(ev, "x")} onPointerLeave={(ev) => { delete ev.currentTarget.dataset.t; }} onClick={(ev) => { if (ev.target !== ev.currentTarget || drag.moved() || justShut()) return; create({ startsAt: d + aimed(ev, "x") * MINUTE, ...seedFor(p) }); }}>
-              {on(list, d).map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={p.role === "teacher" ? drag : undefined} row={p.id} person={p.role === "student" ? p.id : undefined} className="bit" style={bit(e, d)} flip={`${e.id}@${p.id}`} />)}
+              {on(list, d).map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={p.role === "teacher" && e.startsAt >= d ? drag : undefined} continuation={e.startsAt < d} row={p.id} person={p.role === "student" ? p.id : undefined} className="bit" style={bit(e, d)} flip={`${e.id}@${p.id}@${d}`} />)}
             </div>
           ) : (
             <div key={d} className={`cell${d === today ? " today" : ""}`} data-cell data-teacher={p.role === "teacher" ? p.id : undefined} data-day={d}>
-              {on(list, d).map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={p.role === "teacher" ? drag : undefined} row={p.id} person={p.role === "student" ? p.id : undefined} className="one-line" flip={`${e.id}@${p.id}`} />)}
+              {on(list, d).map((e) => <Chip key={e.id} e={e} clashes={clashes} drag={p.role === "teacher" && e.startsAt >= d ? drag : undefined} continuation={e.startsAt < d} row={p.id} person={p.role === "student" ? p.id : undefined} className="one-line" flip={`${e.id}@${p.id}@${d}`} />)}
               <button className="add" aria-label={`${p.name} ${dayLabel(d)} 新建`} onClick={() => create({ startsAt: d + 15 * HOUR, ...seedFor(p) })}><Plus size={14} /></button>
             </div>
           ))}
@@ -447,25 +467,25 @@ function WeekMatrix({ grouped, clashes, from, drag, mode, selected, dense, busy,
 function PersonGrid({ blocks, clashes, from, to, drag, person }: { blocks: Block[]; clashes: Clashes; from: number; to: number; drag: Drag; person: string }) {
   const { now, create, people } = useStaff();
   const days = Array.from({ length: (to - from) / DAY }, (_, i) => from + i * DAY);
-  const hours = Array.from({ length: (CLOSE - OPEN) / 60 }, (_, i) => OPEN + i * 60);
-  const H = 48, today = dayStart(now), role = people.find((p) => p.id === person)?.role;
+  const H = HOUR_HEIGHT, today = dayStart(now), role = people.find((p) => p.id === person)?.role;
   return (
     <div className="grid" style={{ "--days": days.length, "--h": `${H}px` } as CSSProperties}>
       <div className="g-head"><span />{days.map((d) => <div key={d} className={d === today ? "today" : ""}><span>{WEEKDAYS[weekday(d)]}</span><b>{Number(dateKey(d).slice(8))}</b>{blocks.filter((e) => allDay(e) && e.startsAt < d + DAY && e.endsAt > d).map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} className="flat" />)}</div>)}</div>
       <div className="g-body">
-        <div className="g-hours">{hours.map((h) => <span key={h}>{fromMinutes(h)}</span>)}</div>
+        <div className="g-hours">{HOURS.map((h) => <span key={h}>{fromMinutes(h * 60)}</span>)}</div>
         {days.map((d) => {
-          const list = blocks.filter((e) => dayStart(e.startsAt) === d && !allDay(e));
+          const list = blocks.filter((e) => during(e, d) && !allDay(e));
           const lanes = laneOf(list);
           return (
-            <div key={d} className={`g-day${d === today ? " today" : ""}`} data-cell data-day={d} data-axis="y" style={{ height: hours.length * H }}
+            <div key={d} className={`g-day${d === today ? " today" : ""}`} data-cell data-day={d} data-axis="y" style={{ height: HOURS.length * H }}
               onPointerMove={(ev) => aim(ev, "y")} onPointerLeave={(ev) => { delete ev.currentTarget.dataset.t; }}
               onPointerDown={(ev) => { if (!justShut()) pull(ev, "y", (a, b) => create({ startsAt: d + a * MINUTE, endsAt: d + b * MINUTE, ...(role === "teacher" ? { teachers: [person] } : { students: [person] }) })); }}
               onClick={(ev) => { if (ev.target !== ev.currentTarget || drag.moved() || justShut() || justPulled()) return; create({ startsAt: d + aimed(ev, "y") * MINUTE, ...(role === "teacher" ? { teachers: [person] } : { students: [person] }) }); }}>
-              {d === today && now > d + OPEN * MINUTE && <i className="now-y" style={{ top: ((now - d) / MINUTE - OPEN) * (H / 60) }} />}
+              {d === today && now > d && <i className="now-y" style={{ top: ((now - d) / MINUTE) * (H / 60) }} />}
               {list.map((e) => {
-                const g = lanes.group.get(e.id)!, w = 100 / g, tall = e.endsAt - e.startsAt >= HOUR;
-                return <Chip key={e.id} e={e} clashes={clashes} drag={drag} flip={e.id} person={person} className={tall ? "tall" : ""} style={{ top: Math.max(0, (minuteOfDay(e.startsAt) - OPEN) * (H / 60)) + 1, height: ((e.endsAt - e.startsAt) / HOUR) * H - 3, left: `${lanes.at.get(e.id)! * w}%`, width: `calc(${w}% - 4px)` }} />;
+                const start = Math.max(e.startsAt, d), end = Math.min(e.endsAt, d + DAY);
+                const g = lanes.group.get(e.id)!, w = 100 / g, tall = end - start >= HOUR;
+                return <Chip key={e.id} e={e} clashes={clashes} drag={e.startsAt < d ? undefined : drag} flip={e.id + "@" + d} person={person} continuation={e.startsAt < d} className={tall ? "tall" : ""} style={{ top: (start - d) / HOUR * H + 1, height: Math.max(1, (end - start) / HOUR * H - 3), left: `${lanes.at.get(e.id)! * w}%`, width: `calc(${w}% - 4px)` }} />;
               })}
             </div>
           );
@@ -475,7 +495,6 @@ function PersonGrid({ blocks, clashes, from, to, drag, person }: { blocks: Block
   );
 }
 
-const HOURS = Array.from({ length: 14 }, (_, i) => 8 + i);
 /** 全校一天几十节，列哪三条都是随机的：画出几点忙，只点名撞课和全体会。选了某个人才逐条列 */
 function MonthGrid({ blocks, clashes, spots, from, to, month, person, student, pickDay }: { student?: string; blocks: Block[]; clashes: Clashes; spots: string[][]; from: number; to: number; month: string; person: boolean; pickDay: (d: number) => void }) {
   const { now, people } = useStaff();
@@ -484,18 +503,18 @@ function MonthGrid({ blocks, clashes, spots, from, to, month, person, student, p
   const days = useMemo(() => {
     const shown = person ? blocks : foldNights(blocks), staff = people.filter((p) => p.role === "teacher" && p.active).length;
     return Array.from({ length: Math.round((to - from) / DAY) }, (_, i) => from + i * DAY).map((d) => {
-      const list = shown.filter((e) => dayStart(e.startsAt) === d).sort((a, b) => a.startsAt - b.startsAt), live = list.filter((e) => e.layer === "live" && !isCancelled(e));
+      const list = shown.filter((e) => allDay(e) ? dayStart(e.startsAt) === d : during(e, d)).sort((a, b) => a.startsAt - b.startsAt), live = list.filter((e) => e.startsAt >= d && e.layer === "live" && !isCancelled(e));
       const at = (h: number, of: (e: Block) => boolean) => list.filter((e) => !allDay(e) && !isCancelled(e) && of(e) && e.startsAt < d + (h + 1) * HOUR && e.endsAt > d + h * HOUR).length;
       const night = (e: Block) => e.kind === "evening" || e.kind === "drill", isLive = (e: Block) => e.layer === "live";
       // 只有一处撞课就把撞的两节都列出来
       const near = spots.map((s) => list.filter((e) => s.includes(e.id))).filter((l) => l.length), hit = near.length === 1 ? near[0].slice(0, 2) : near.map((l) => l[0]), every = live.filter((e) => teachersOf(e).length >= Math.max(5, staff * 0.6));
-      return { d, list, bars: person ? [] : HOURS.map((h) => ({ h, l: at(h, (e) => isLive(e) && isClass(e) && !night(e)), n: at(h, (e) => isLive(e) && isClass(e) && night(e)), m: at(h, (e) => isLive(e) && familyOf(e.kind) === "meeting"), f: at(h, (e) => e.layer !== "live") })), lessons: live.filter(isClass).length, meets: live.filter((e) => familyOf(e.kind) === "meeting").length, draft: list.filter((e) => e.layer === "draft").length, hit, every };
+      return { d, list, bars: person ? [] : HOURS.map((h) => ({ h, l: at(h, (e) => isLive(e) && isClass(e) && !night(e)), n: at(h, (e) => isLive(e) && isClass(e) && night(e)), m: at(h, (e) => isLive(e) && familyOf(e.kind) === "meeting"), f: at(h, (e) => e.layer !== "live") })), lessons: live.filter(isClass).length, meets: live.filter((e) => familyOf(e.kind) === "meeting").length, draft: list.filter((e) => e.startsAt >= d && e.layer === "draft").length, hit, every };
     });
   }, [blocks, spots, from, to, person, people]);
   const top = Math.max(1, ...days.flatMap((x) => x.bars.map(tall)));
   return (
     <div className="month">
-      {!person && <div className="mo-key" aria-hidden><span>时段密度 8:00</span><i /><span>22:00</span><span className="k l">课程</span><span className="k n">晚托、刷题</span><span className="k m">会议</span>{days.some((x) => x.draft) && <span className="k f">草稿</span>}</div>}
+      {!person && <div className="mo-key" aria-hidden><span>时段密度 00:00</span><i /><span>24:00</span><span className="k l">课程</span><span className="k n">晚托、刷题</span><span className="k m">会议</span>{days.some((x) => x.draft) && <span className="k f">草稿</span>}</div>}
       <div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
       <div className="mo-body">{days.map(({ d, list, bars, lessons, meets, draft, hit, every }) => {
         const max = 4, cap = list.length > max ? max - 1 : max, peak = bars.reduce((a, b) => (tall(b) > tall(a) ? b : a), bars[0]);
@@ -513,7 +532,7 @@ function MonthGrid({ blocks, clashes, spots, from, to, month, person, student, p
               </span>
               <span className="mo-top"><b>{Number(dateKey(d).slice(8))}</b>{!person && lessons > 0 && <span><em>{lessons}</em> 节</span>}{!person && meets > 0 && <span><em>{meets}</em> 会</span>}{!person && draft > 0 && <span className="d"><em>{draft}</em> 草稿</span>}{!person && clashSpotsCount > 0 && <span className="mo-hit"><TriangleAlert size={11} strokeWidth={2.4} />{clashSpotsCount}撞</span>}</span>
             </button>
-            {names.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} person={student} className="one-line" />)}
+            {names.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id + "@" + d} continuation={e.startsAt < d} person={student} className="one-line" />)}
             {person && list.length > cap && <button className="more" onClick={() => pickDay(d)}>还有 {list.length - cap} 个</button>}
             {!person && <div className="load" aria-hidden onClick={() => pickDay(d)}>{bars.map((b) => <i key={b.h} data-peak={b === peak && tall(b) > 0 || undefined}>{([["l", b.l], ["n", b.n], ["m", b.m], ["f", b.f]] as const).map(([k, v]) => v > 0 && <u key={k} className={k} style={{ height: `${(v / top) * 100}%` }} />)}</i>)}</div>}
           </div>
@@ -577,7 +596,7 @@ function useDrag(all: Entry[]) {
       moved.current = true;
       if (stretch) {
         const r = track!.getBoundingClientRect(), k = axis === "x" ? (m.clientX - r.left) / r.width : (m.clientY - r.top) / r.height, d = dayStart(e.startsAt);
-        const end = Math.max(minuteOfDay(e.startsAt) + 15, Math.min(CLOSE, Math.round((OPEN + k * (CLOSE - OPEN)) / 15) * 15)), next = { ...e, endsAt: d + end * MINUTE };
+        const end = Math.max(minuteOfDay(e.startsAt) + 15, Math.min(CLOSE, Math.round((k * CLOSE) / 15) * 15)), next = { ...e, endsAt: d + end * MINUTE };
         el.style[side] = `${Math.max(14, axis === "x" ? m.clientX - box.left : m.clientY - box.top)}px`;
         setHold({ e, next, past: next.endsAt < now, bad: findConflicts(next, all), x: m.clientX, y: m.clientY });
         return;
@@ -590,8 +609,8 @@ function useDrag(all: Entry[]) {
       if (cell !== over) { over?.classList.remove("over"); cell?.classList.add("over"); over = cell; }
       if (!cell) { setHold(null); return; }
       const r = cell.getBoundingClientRect(), len = e.endsAt - e.startsAt, day = Number(cell.dataset.day);
-      const raw = cell.dataset.axis === "x" ? OPEN + ((m.clientX - grab.x - r.left) / r.width) * (CLOSE - OPEN) : cell.dataset.axis === "y" ? OPEN + ((m.clientY - grab.y - r.top) / r.height) * (CLOSE - OPEN) : minuteOfDay(e.startsAt);
-      const minute = Math.min(Math.max(Math.round(raw / 15) * 15, OPEN), CLOSE - len / MINUTE);
+      const raw = cell.dataset.axis === "x" ? ((m.clientX - grab.x - r.left) / r.width) * CLOSE : cell.dataset.axis === "y" ? ((m.clientY - grab.y - r.top) / r.height) * CLOSE : minuteOfDay(e.startsAt);
+      const minute = cell.dataset.axis ? Math.min(Math.max(Math.round(raw / 15) * 15, 0), CLOSE - 15) : raw;
       const teacher = cell.dataset.teacher;
       const seats = teacher && home && teacher !== home ? e.seats.map((s) => ({ ...s, teachers: s.teachers.map((t) => (t === home ? teacher : t)), calendar: people.find((p) => p.id === teacher)?.openId ?? "" })) : e.seats;
       const next = { ...e, seats, startsAt: day + minute * MINUTE, endsAt: day + minute * MINUTE + len };
@@ -628,7 +647,7 @@ function useDrag(all: Entry[]) {
   useEffect(() => { if (!ask) return; const off = (e: KeyboardEvent) => { if (e.key === "Escape") { ask.no(); setAsk(null); } }; addEventListener("keydown", off); return () => removeEventListener("keydown", off); }, [ask]);
   const near = (p: { x: number; y: number }) => ({ left: Math.min(p.x + 16, innerWidth - 300), top: Math.min(p.y + 18, innerHeight - 130) });
   const tip = ask ? <div className="drag-ask" role="alertdialog" aria-label="请留意" style={near(ask)}><p>{ask.text}</p><button className="btn sm" onClick={() => { ask.no(); setAsk(null); }}>算了</button><button className="btn sm primary" autoFocus onClick={() => { setAsk(null); ask.go(); }}>仍然挪过去</button></div> : hold && <div className={`drag-tip${stop || hold.past ? " bad" : ""}`} style={near(hold)}>
-    <b>{dayLabel(hold.next.startsAt)} {clock(hold.next.startsAt)}–{clock(hold.next.endsAt)}</b>
+    <b>{dayLabel(hold.next.startsAt)} {span(hold.next.startsAt, hold.next.endsAt)}</b>
     {hold.past ? <span>这个时间已经过了</span> : stop ? <span>放不下：{conflictText(stop, name)}</span> : warn ? <span>{conflictText(warn, name)}</span> : teachersOf(hold.next).join() !== teachersOf(hold.e).join() ? <span>换成 {teachersOf(hold.next).map(short).join("、")}</span> : null}
   </div>;
   return { start, id: hold?.e.id, tip, moved: () => moved.current };
