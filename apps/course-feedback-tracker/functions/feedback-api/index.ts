@@ -47,7 +47,7 @@ import { ADMIN_ACTIONS, canViewDetail } from "../../src/shared/roles";
 import type { Role } from "../../src/shared/roles";
 import { buildTeacherStats } from "../../src/server/site/teacher-stats";
 import type { ScoreResultRow } from "../../src/server/site/teacher-stats";
-import { forwardToBlacklist, headerValue, safeEqual, scheduleActionsToForward, verifyFeishuEvent } from "./feishu-event";
+import { forwardToBlacklist, forwardToSchedule, headerValue, safeEqual, scheduleActionsToForward, verifyFeishuEvent } from "./feishu-event";
 import { assertCourseFeedbackAccess, assertPlannerEvalAdmin, loginIdentity, plannerEvalUserId } from "../../src/server/planner-eval/access";
 import { handlePlannerEvalAction } from "./planner-eval";
 import { createServiceDb } from "./service-db";
@@ -539,7 +539,8 @@ async function handleFeishuWebhook(event: HttpEvent) {
   // 课表的记录变更转给排课黑名单（apps/schedule-blacklist）；这条路不碰数据库
   const scheduleActions = scheduleActionsToForward(verified.payload, { scheduleTableId: process.env.FEISHU_SCHEDULE_TABLE_ID?.trim() });
   if (scheduleActions && verified.payload) {
-    const forwarded = await forwardToBlacklist({
+    const log = (message: string) => console.error("[feishu-webhook]", message);
+    const [forwarded, scheduled] = await Promise.all([forwardToBlacklist({
       payload: verified.payload,
       actions: scheduleActions,
       key: process.env.BLACKLIST_INTERNAL_KEY?.trim(),
@@ -547,9 +548,16 @@ async function handleFeishuWebhook(event: HttpEvent) {
       signed: verified.signed === true,
       // blacklist-api 发卡预算 45 秒；SDK 默认 15 秒超时会让还在发的那次被当成失败
       call: async (data) => (await app.callFunction({ name: "blacklist-api", data }, { timeout: 55_000 })).result,
-      log: (message) => console.error("[feishu-webhook]", message),
-    });
-    return jsonResponse(forwarded.status, forwarded.body);
+      log,
+    }), forwardToSchedule({
+      payload: verified.payload,
+      scheduleTableId: process.env.FEISHU_SCHEDULE_TABLE_ID?.trim(),
+      key: process.env.SCHEDULE_INTERNAL_KEY?.trim(),
+      signed: verified.signed === true,
+      call: async (data) => (await app.callFunction({ name: "schedule-api", data }, { timeout: 55_000 })).result,
+      log,
+    })]);
+    return jsonResponse(scheduled ? forwarded.status : 500, forwarded.body);
   }
 
   const { client, config } = feishu();

@@ -1,0 +1,25 @@
+<view class="screen {{still}}" style="padding-bottom: {{bar.safe + 20}}px">
+  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px"><view class="back" bindtap="back" aria-role="button" aria-label="{{i ? '上一条' : '关闭'}}"><view class="i l i-arrow-left"></view></view><view class="prog"><view wx:for="{{steps}}" wx:key="index" class="{{index < i || done ? 'full' : index === i ? 'here' : ''}}"></view></view></view>
+  <view wx:if="{{done}}" class="finish"><view class="ring"><view class="tick"></view></view><view class="big">{{doneText}}</view><view class="sub">{{doneSub}}</view><button class="btn primary full" hover-class="down" bindtap="leave">回到课表</button></view>
+  <block wx:else>
+  <view class="fill mid" wx:for="{{[i]}}" wx:key="*this" wx:for-item="k">
+    <view class="q {{dir}} {{out}}">
+      <scroll-view scroll-y class="fill" enhanced show-scrollbar="{{false}}">
+        <block wx:if="{{g}}">
+          <view wx:if="{{i === 0 && note}}" class="from">{{note}}</view>
+          <view class="big">{{g.day}}</view><view class="big">{{g.time}}</view>
+          <view class="sub">{{g.title}}，{{g.teachers}}<view>{{g.place}}</view></view>
+          <view class="dates" wx:if="{{g.items.length > 1 || asking}}"><view wx:for="{{g.items}}" wx:key="id" class="date {{asking ? 'can' : ''}} {{item.no ? 'no' : ''}}" data-id="{{item.id}}" bindtap="toggle" hover-class="{{asking ? 'down' : 'none'}}" aria-role="{{asking ? 'button' : 'text'}}">{{item.t}}</view></view>
+          <view wx:if="{{asking}}" class="more rise"><text class="quiet" wx:if="{{g.items.length > 1}}">点一下不行的日期</text><textarea wx:if="{{g.picked}}" class="area" value="{{g.why}}" bindinput="why" placeholder-class="ph" placeholder="想换到什么时候，可以不写" auto-height maxlength="200" cursor-spacing="160" show-confirm-bar="{{false}}" /></view>
+        </block>
+        <block wx:else><view class="big">{{count ? '有 ' + count + ' 节想改' : '都没问题'}}</view><view wx:for="{{changes}}" wx:key="id" class="chg" data-i="{{item.at}}" bindtap="goto" hover-class="dim" aria-role="button"><view class="grow"><view class="b">{{item.t}}</view><view class="quiet">{{item.sub}}</view></view><view class="i s i-chevron-right"></view></view><textarea class="area last" value="{{message}}" bindinput="message" placeholder-class="ph" placeholder="还有什么要告诉教务，可以不写" auto-height maxlength="500" cursor-spacing="160" show-confirm-bar="{{false}}" /><view class="why" wx:if="{{err}}">{{err}}</view></block>
+      </scroll-view>
+      <view class="act">
+        <block wx:if="{{!g}}"><button class="btn primary full" hover-class="down" disabled="{{busy}}" bindtap="send">{{busy ? '正在提交' : count || message ? '交给教务' : '确认'}}</button></block>
+        <block wx:elif="{{asking}}"><button class="btn primary full" hover-class="down" bindtap="next">{{g.picked ? '这 ' + g.picked + ' 天不行，下一条' : '下一条'}}</button><button class="btn plain full" hover-class="down" bindtap="fine">其实都行</button></block>
+        <block wx:else><button class="btn primary full" hover-class="down" bindtap="fine">可以</button><button class="btn full" hover-class="down" bindtap="some">{{g.items.length > 1 ? '有几天不行' : '这天不行'}}</button></block>
+      </view>
+    </view>
+  </view>
+  </block>
+</view>

@@ -65,6 +65,10 @@ if (envVariables.BLACKLIST_INTERNAL_KEY && (envVariables.BLACKLIST_INTERNAL_KEY.
   console.error("BLACKLIST_INTERNAL_KEY 要 32 位以上，并且要配 FEISHU_EVENT_ENCRYPT_KEY（只有它能证明事件是飞书发的）");
   process.exit(1);
 }
+if (envVariables.SCHEDULE_INTERNAL_KEY && (envVariables.SCHEDULE_INTERNAL_KEY.length < 32 || !envVariables.FEISHU_EVENT_ENCRYPT_KEY)) {
+  console.error("SCHEDULE_INTERNAL_KEY 要 32 位以上，并且要配 FEISHU_EVENT_ENCRYPT_KEY");
+  process.exit(1);
+}
 if (missing.length > 0) {
   console.error(`server.env 缺少：${missing.join("、")}`);
   process.exit(1);
