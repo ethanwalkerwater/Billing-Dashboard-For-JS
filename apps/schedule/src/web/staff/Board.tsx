@@ -9,7 +9,7 @@ import { planEntries } from "@/domain/plan";
 import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, minuteOfDay, monthKey, monthRange, calendarSpan as span, weekStart, weekday } from "@/domain/time";
 import { FAMILIES, KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "@/domain/types";
 import type { Entry, EntryInput, Family, Person } from "@/domain/types";
-import { useCached, useGet } from "../client";
+import { useGet } from "../client";
 import type { PlanRow } from "../client";
 import { useFlip } from "../motion";
 import { ConflictMark, Failed, Glyph, MonthCal, Pop, Segmented, Skeleton, justShut, useToast } from "../ui";
@@ -76,9 +76,15 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
   const { view, mode, day, who, hide, drafts } = state;
   const [from, to] = view === "day" ? [day, day + DAY] : view === "week" ? [weekStart(day), weekStart(day) + 7 * DAY] : [weekStart(monthRange(monthKey(day))[0]), weekStart(monthRange(monthKey(day))[1] - 1) + 7 * DAY];
   const { entries: current, unread, error, reload } = useEntries(from, to);
-  // shortcut: 月初只拼接已加载的上月续课，获准增加快照读取后再补读。
-  const previous = useCached<{ entries: Entry[] }>(monthKey(from - 1) !== monthKey(from) ? "/entries?month=" + monthKey(from - 1) : null);
-  const entries = useMemo(() => current && previous ? [...previous.entries.filter(e => e.endsAt > from), ...current] : current, [current, previous, from]);
+  // 快照按开课月份存储。只在可见范围从月初开始时补读，避免影响编辑器等其他 useEntries 调用。
+  const startsMonth = monthKey(from - 1) !== monthKey(from);
+  const { data: previous, error: previousError, reload: retryPrevious } = useGet<{ entries: Entry[] }>(
+    startsMonth ? "/entries?month=" + monthKey(from - 1) : null
+  );
+  const entries = useMemo(() => {
+    if (!current || (startsMonth && !previous && !previousError)) return undefined;
+    return previous ? [...previous.entries.filter(e => e.endsAt > from), ...current] : current;
+  }, [current, startsMonth, previous, previousError, from]);
   const blank = me.phase === 4 ? undefined : unread.find((m) => view !== "month" || m === monthKey(day));
   const [reading, setReading] = useState(false);
   const read = async () => {
@@ -238,6 +244,7 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
         </div>
       </Bar>
       {blank && <div className="unread" role="status"><b>{Number(blank.slice(5))} 月的课还没从飞书读进来</b><button className="btn sm" disabled={reading} onClick={() => void read()}>{reading ? "正在读飞书" : "读进来"}</button></div>}
+      {startsMonth && previousError && <div className="unread" role="status"><b>上月课表读取失败，月初续课可能不完整</b><button className="btn sm" onClick={() => void retryPrevious()}>重试</button></div>}
       <MovingCtx.Provider value={moving}><div className={`canvas ${dir}`} key={shownKey} ref={root}>{body}</div></MovingCtx.Provider>
       {drag.tip}
     </section>
