@@ -10,7 +10,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { MissingContent } from "../../src/server/report-evidence";
-import { ReportRun, NeedMoreTime, ReviewRequired } from "./report-run";
+import { ReportRun, NeedMoreTime, ReviewRequired, type RunState } from "./report-run";
 export { NeedMoreTime, ReviewRequired } from "./report-run";
 import { uploadStep } from "./step-upload";
 import { once } from "node:events";
@@ -995,8 +995,7 @@ export function extractArchive(transcript: string, prompts: L.Prompts, c: Chat =
 }
 
 // 模型失败由具体单元决定是否补发，不能让整批回退。仅会议纪要仍使用 withSummaryModel。
-export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolated = false): Chat {
-  let useFallback = doc.summaryModel === "deepseek" || doc.summaryModel === "mixed";
+export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolated = false, state: Pick<RunState, "fallback"> = {}): Chat {
   let persisted = Promise.resolve();
   const record = async (provider: "step-5" | "deepseek") => {
     const model = doc.summaryModel && doc.summaryModel !== provider ? "mixed" : provider;
@@ -1011,7 +1010,7 @@ export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolat
   };
   return async (messages, json, tokens) => {
     if (process.env.SUMMARY_MODEL !== "step-5") return chat(messages, json, tokens);
-    if (useFallback || remaining() < 130_000) {
+    if (state.fallback || doc.summaryModel === "deepseek" || doc.summaryModel === "mixed" || remaining() < 130_000) {
       const raw = await chat(messages, json, tokens);
       await record("deepseek");
       return raw;
@@ -1022,7 +1021,7 @@ export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolat
       return raw;
     } catch (error) {
       if (["TimeoutError","AbortError"].includes((error as Error).name) && remaining() < 25_000) throw new NeedMoreTime();
-      useFallback = true;
+      state.fallback = true;
       throw error;
     }
   };
@@ -1030,17 +1029,30 @@ export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolat
 export const remaining = () => hardStop - Date.now();
 
 export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat, sources: string[], run = new ReportRun()) {
-  const out = run.state.draft ??= await L.writeSummary(run.model("writing", c), meta, archive, prompts, sources);
-  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, run.model("chapters", c)) };
+  const out = run.state.draft ??= await L.writeSummary(run.model("writing", c), meta, archive, prompts, sources, run.state);
+  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, run, c) };
 }
 
 /** 第三步：用报告草稿的知识点把学习环节归成章节，拼成完整报告。总结先出时（正式流水线）这一步在总结写库之后单独做 */
-async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive, c: Chat = chat) {
+async function finishReport(draft: Parameters<typeof L.assembleReport>[0], archive: L.Archive, run: ReportRun, model: Chat) {
   const points = draft.mastery.map((m) => m.name);
-  let chapters = await c([{ role: "user", content: L.chapterPrompt(archive, points) }], true);
-  const problem = L.chapterProblem(chapters, archive);
-  if (problem) chapters = await c([{ role: "user", content: L.chapterPrompt(archive, points, `${problem}请重新归组。`) }], true);
-  return L.assembleReport(draft, archive, chapters); // 重试后还不合格，由程序修正
+  const c = run.model("chapters", model);
+  const ask = (retry = "") => c([{ role: "user", content: L.chapterPrompt(archive, points, retry) }], true);
+  let raw: string | L.Chapter[];
+  try {
+    if (!run.state.chapterRepair) {
+      const first = await ask();
+      const problem = L.chapterProblem(first, archive);
+      if (!problem) return L.assembleReport(draft, archive, first);
+      run.state.chapterRepair = { problem, chapters: L.buildChapters(first, archive, points) };
+    }
+    raw = await ask(run.state.chapterRepair.problem + "请重新归组。");
+  } catch (error) {
+    if (!(error instanceof ReviewRequired)) throw error;
+    console.warn("归章请求额度耗尽，由程序修正章节");
+    raw = run.state.chapterRepair?.chapters ?? "{}";
+  }
+  return L.assembleReport(draft, archive, raw);
 }
 
 /** 录音开始的时刻：App 上报的 startedAt，没有就用课表时间 */
@@ -1616,8 +1628,11 @@ function generationRun(doc: LessonDoc, prompts: L.Prompts) {
 
 async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc> | null> {
   if (step.action === "retry") {
-    // 只有管理员重试会将失败次数归零。领取租约后刷新额度，保留同版已验收的块和草稿。
-    if (doc.attempts === 0 && doc.reportRun) return { stage: step.stage, reportRun: { ...doc.reportRun, tries: {} } };
+    // 只有管理员重试会将失败次数归零。领取租约后刷新额度，清理旧报错，保留同版已验收的块和草稿。
+    if (doc.attempts === 0 && doc.reportRun) {
+      const { issues: _issues, writingRetry: _retry, ...rest } = doc.reportRun;
+      return { stage: step.stage, reportRun: { ...rest, tries: {} } };
+    }
     return { stage: step.stage };
   }
   if (step.action === "incomplete") return { stage: "empty", error: doc.finish ? "录音分段未传齐" : "未收到录音结束清单" };
@@ -1711,23 +1726,25 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
   if (step.action === "summarize") {
     if (doc.rawReport != null) throw new GenerationConflict();
     const source = doc.transcript ?? "";
-    const model = reportModel(doc);
+    let model: Chat;
     let { archive, report } = doc;
     let run: ReportRun;
     // 已对老师开放的正文是发布边界。旧版草稿只补章节，禁止因提取规则升级而重写。
     if (report?.draft && archive && doc.summary && doc.summaryChecked) {
       run = new ReportRun(doc.reportRun?.key ?? L.archiveSrc(source), doc.reportRun,
         reportRun => saveGeneration(doc, { reportRun }), remaining);
+      model = reportModel(doc, false, run.state);
     } else {
       const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
       run = generationRun(doc, prompts);
+      model = reportModel(doc, false, run.state);
       if (!archive || !L.archiveUsable(archive, source, prompts.rules)) {
         archive = L.applyPauses(await run.extract(source, prompts, model, doc.audioSec ?? 0), pausesOf(doc));
         run.state.blocks = {};
         await saveGeneration(doc, { archive, reportRun: run.state });
       }
       if (!L.learnSegments(archive).length) return { stage: "empty", reportRun: null, error: "没有可用于生成课堂总结的学习环节" };
-      const out = await L.writeSummary(run.model("writing", model), metaOf(doc), archive, prompts, [source]);
+      const out = await L.writeSummary(run.model("writing", model), metaOf(doc), archive, prompts, [source], run.state);
       report = { ...out.report, draft: true, homework: "", next: "" };
       await saveGeneration(doc, {
         summary: out.parentSummary, archive, report, summaryChecked: true, reportRun: run.state,
@@ -1736,7 +1753,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     }
     await sendNotice(doc);
     const { draft: _draft, ...draft } = report as L.ClassReport & { draft?: true };
-    return { stage: "done", reportRun: null, report: { ...(await finishReport(draft, archive, run.model("chapters", model))), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
+    return { stage: "done", reportRun: null, report: { ...(await finishReport(draft, archive, run, model)), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
   }
   return null;
 }
