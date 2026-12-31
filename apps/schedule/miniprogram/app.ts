@@ -29,7 +29,10 @@ App({
   async call(method: string, path: string, body?: unknown) {
     const session = this.cache;
     let r: Answer;
-    try { r = await this.raw(method, path, body); } catch { throw Object.assign(new Error("网络断了，请检查后再试"), { status: 0 }); }
+    try { r = await this.raw(method, path, body); } catch (e: any) {
+      const message = e?.errMsg?.includes("url not in domain list") ? "微信尚未允许连接课表服务，请联系教务配置服务器域名" : "网络断了，请检查后再试";
+      throw Object.assign(new Error(message), { status: 0 });
+    }
     // 退出或切换身份后，丢弃上一个账号仍在途的响应。
     if (session !== this.cache) throw new Error("登录状态已变化");
     if ((r.status === 401 || r.status === 403) && this.me) { this.signOut(); }

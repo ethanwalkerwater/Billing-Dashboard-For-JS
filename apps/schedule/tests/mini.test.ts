@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DAY, monthRange, parseDate } from "../src/domain/time";
-import { monthAt, monthIndex, monthStrip, strip, weekIndex, weekSpan } from "../miniprogram/lib";
+import { DAY, HOUR, monthRange, parseDate } from "../src/domain/time";
+import { cardTime, snapshotFrom, visibleDays, monthAt, monthIndex, monthStrip, strip, weekIndex, weekSpan } from "../miniprogram/lib";
 
 test("小程序切换周月不丢日期，首尾周不读取授权范围以外的月份", () => {
   for (const t of [parseDate("2026-12-23"), parseDate("2028-02-29")]) {
@@ -63,4 +63,18 @@ test("小程序首次打开不发起登录，隐私指引和可选日历均独�
   page.say = (s: string) => message = s;
   page.calendar();
   assert.match(message, /可继续查看课表/);
+});
+
+test("小程序跨年续课保留原记录，零点结束不续，按视图起点和授权范围补读", () => {
+  const day = parseDate("2027-01-01"), earliest = parseDate("2026-10-01");
+  assert.equal(snapshotFrom(day, day), day - DAY);
+  assert.equal(snapshotFrom(day + DAY, day), day + DAY);
+  assert.equal(snapshotFrom(earliest, day), earliest);
+  const e = { startsAt: day - HOUR / 2, endsAt: day + HOUR };
+  const days = visibleDays([e, { ...e, endsAt: day }], day - DAY, day + DAY);
+  assert.equal(days[0].list.length, 2);
+  assert.deepEqual(days[1].list, [e]);
+  assert.equal(days[1].list[0], e);
+  assert.deepEqual(cardTime(e, day), { a: "续至", b: "01:00" });
+  assert.deepEqual(cardTime(e, day - DAY), { a: "23:30", b: "次日\n01:00" });
 });

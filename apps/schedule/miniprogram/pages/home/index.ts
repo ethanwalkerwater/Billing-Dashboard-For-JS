@@ -1,9 +1,9 @@
-import { byDay, dayWord, feeHint, localTime, untilText } from "../../../src/domain/agenda";
+import { dayWord, feeHint, localTime, untilText } from "../../../src/domain/agenda";
 import type { Lesson, PlanLesson } from "../../../src/domain/agenda";
-import { DAY, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, monthKey, monthRange, span, weekday } from "../../../src/domain/time";
+import { DAY, MINUTE, WEEKDAYS, addMonths, clock, dayLabel, dayStart, monthKey, monthRange, calendarSpan as span, weekday } from "../../../src/domain/time";
 import { KINDS, familyOf } from "../../../src/domain/types";
 import type { ChangeRequest, Kind } from "../../../src/domain/types";
-import { THIS_MONTH, monthIndex, weekIndex, weekSpan, account, app, bar, call, monthAt, monthStrip, months, now, strip, tap, weekAt, zh } from "../../lib";
+import { visibleDays, cardTime, snapshotFrom, THIS_MONTH, monthIndex, weekIndex, weekSpan, account, app, bar, call, monthAt, monthStrip, months, now, strip, tap, weekAt, zh } from "../../lib";
 
 interface FamilyPlan { /** 确认后因放假少了几节 */ cut?: number; id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
 const where = (l: Lesson) => (l.place === "网课" ? "线上" : l.place ? `${l.place}校区` : "待定");
@@ -23,10 +23,10 @@ Page({
   onUnload() { clearInterval(this.t); },
 
   async load(related = true) {
-    const { view, mi, index } = this.data, [from, to] = view === "month" ? monthRange(monthAt(mi, now())) : weekSpan(index, now());
+    const { view, day, index } = this.data, [from, to] = view === "month" ? [day, day + DAY] : weekSpan(index, now());
     try {
       const [, requests, plans] = await Promise.all([
-        months<Lesson>(from, to, related), !related ? { requests: this.requests } : call<{ requests: ChangeRequest[] }>("GET", "/requests"),
+        months<Lesson>(snapshotFrom(from, now()), to, related), !related ? { requests: this.requests } : call<{ requests: ChangeRequest[] }>("GET", "/requests"),
         !related ? { plans: this.plans ?? [] } : app().me.role === "family" ? call<{ plans: FamilyPlan[] }>("GET", `/plans?month=${addMonths(monthKey(now()), 1)}`) : { plans: [] },
       ]);
       if (related) { this.requests = requests.requests; this.plans = plans.plans; }
@@ -47,15 +47,15 @@ Page({
     // 还没确认的下月排课也摆出来，不说成「没有课」
     const plan = this.plans?.find((p: FamilyPlan) => p.studentId === child) ?? null, wait: PlanLesson[] = plan && ["sent", "confirmed", "changes"].includes(plan.status) && (whole ? plan.month === month : [monthKey(from), monthKey(to - 1)].includes(plan.month)) ? plan.items : [];
     const stateOf = (x: PlanLesson) => (plan?.status === "sent" ? "等你确认" : x.reply && !x.reply.ok ? "等教务改" : "已确认");
-    const days = ready ? byDay<Lesson & { ask?: string }>([...mine, ...wait.map((x) => ({ ...x, kind: "one", cancelled: false, ask: stateOf(x) }))].filter((l) => l.startsAt >= from && l.startsAt < to)).map(({ day, list }) => ({
-      day, isToday: day === dayStart(t), count: list.filter((x) => !x.cancelled).length,
+    const days = ready ? visibleDays<Lesson & { ask?: string }>([...mine, ...wait.map((x) => ({ ...x, kind: "one", cancelled: false, ask: stateOf(x) }))], from, to).map(({ day, list }) => ({
+      day, isToday: day === dayStart(t), count: list.filter((x) => !x.cancelled && x.startsAt >= day).length,
       word: dayWord(day, t) || WEEKDAYS[weekday(day)], date: `${dayLabel(day)}${dayWord(day, t) ? ` ${WEEKDAYS[weekday(day)]}` : ""}`,
       list: list.map((l) => {
-        if (l.ask) return { id: l.id, kind: "one", showGlyph: false, title: l.title, a: clock(l.startsAt), b: clock(l.endsAt), who: l.teachers.join("、"), place: "", online: l.place === "网课", cls: "ask-card", tag: l.ask, tagCls: "ask", ask: true };
+        if (l.ask) return { id: l.id, kind: "one", showGlyph: false, title: l.title, ...cardTime(l, day), who: l.teachers.join("、"), place: "", online: l.place === "网课", cls: "ask-card", tag: l.ask, tagCls: "ask", ask: true };
         const asked = this.asked(l), until = l === next ? untilText(l, t) : "";
         const tag = l.cancelled ? "已取消" : asked ? (asked.kind === "move" ? "在商量换时间" : "请假处理中") : until;
         const tagCls = l.cancelled ? "off" : asked ? "wait" : until ? "soon" : "";
-        return { id: l.id, title: l.title, a: clock(l.startsAt), b: clock(l.endsAt), kind: l.kind, showGlyph: l.kind !== "one", who: child ? l.teachers.join("、") || KINDS[l.kind as Kind].label : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info, place: where(l), online: l.place === "网课", local: localTime(l),
+        return { id: l.id, title: l.title, ...cardTime(l, day), kind: l.kind, showGlyph: l.kind !== "one", who: child ? l.teachers.join("、") || KINDS[l.kind as Kind].label : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info, place: where(l), online: l.place === "网课", local: localTime(l),
           cls: `${l.cancelled ? "off" : ""} ${l.endsAt <= t ? "over" : ""} ${l === next ? "first" : ""}`, on: l === next && l.startsAt <= t ? Math.round(((t - l.startsAt) / (l.endsAt - l.startsAt)) * 100) : 0, tag, tagCls };
       }),
     })) : null;
@@ -85,7 +85,7 @@ Page({
     this.draw(); void this.load(false);
   },
   page(e: any) { const mi = e.detail, t = now(), m = monthAt(mi, t); this.setData({ mi, day: m === monthKey(t) ? dayStart(t) : monthRange(m)[0] }); this.draw(); void this.load(false); },
-  date(e: any) { const d = e.detail, t = now(), i = monthIndex(d, t); if (i < 0) return; tap(); this.setData({ day: d, mi: i }); this.draw(); if (!app().cache[monthKey(d)]) void this.load(false); },
+  date(e: any) { const d = e.detail, t = now(), i = monthIndex(d, t); if (i < 0) return; tap(); this.setData({ day: d, mi: i }); this.draw(); if (!app().cache[monthKey(d)] || !app().cache[monthKey(snapshotFrom(d, t))]) void this.load(false); },
   flip(e: any) { const n = Number(e.currentTarget.dataset.n), whole = this.data.view === "month", at = (whole ? this.data.mi : this.data.index) + n; if (at < 0 || at > (whole ? 6 : this.data.weeks.length - 1)) return; tap(); if (whole) this.page({ detail: at }); else this.turn({ detail: at }); },
   goNext() { this.date({ detail: this.data.then.d }); },
   more() { tap(); this.past = true; this.draw(); },
