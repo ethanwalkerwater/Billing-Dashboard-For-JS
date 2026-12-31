@@ -54,11 +54,11 @@ test("数据库文档叠加：recording / processing / done，done 才给总结�
   );
   assert.equal(L.toLesson(schedule, doc("queued", { summary: "x" }), "").summary, undefined, "后台让旧课重跑：旧总结不提前给");
   // 0.1.16 总结先于学情：summarizing 里已有总结就先给（老师改过的优先），状态仍是 processing，旧 App 照旧显示整理中
-  const early = L.toLesson(schedule, doc("summarizing", { summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }), "https://app/report.html");
+  const early = L.toLesson(schedule, doc("summarizing", { summaryChecked: true, summary: "AI 版", editedSummary: "老师版", reportToken: "tok" }), "https://app/report.html");
   assert.deepEqual({ status: early.status, summary: early.summary, phase: early.phase, reportUrl: early.reportUrl, recorded: early.recorded },
     { status: "processing", summary: "老师版", phase: "report", reportUrl: undefined, recorded: true });
-  assert.deepEqual(L.toLesson(schedule, doc("failed", { summary: "AI 版", attempts: 3 }), "").phase, "report-failed");
-  assert.equal(L.toLesson(schedule, doc("failed", { summary: "AI 版", attempts: 3 }), "").summary, "AI 版");
+  assert.deepEqual(L.toLesson(schedule, doc("failed", { summaryChecked: true, summary: "AI 版", attempts: 3 }), "").phase, "report-failed");
+  assert.equal(L.toLesson(schedule, doc("failed", { summaryChecked: true, summary: "AI 版", attempts: 3 }), "").summary, "AI 版");
   assert.equal(L.toLesson(schedule, doc("transcribing"), "").phase, "transcribing");
   assert.equal(L.toLesson(schedule, doc("empty", { audioSec: 300 }), "").phase, "little");
   assert.equal(L.toLesson(schedule, doc("empty", { audioSec: 0 }), "").phase, undefined, "一块都没收到：不说内容少");

@@ -9,6 +9,9 @@
  */
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { gzipSync, gunzipSync } from "node:zlib";
+import { MissingContent } from "../../src/server/report-evidence";
+import { ReportRun, NeedMoreTime, ReviewRequired } from "./report-run";
+export { NeedMoreTime, ReviewRequired } from "./report-run";
 import { uploadStep } from "./step-upload";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -428,12 +431,12 @@ async function listLessons(session: Session, scheduleOnly: boolean) {
   // 这些课课表上都有这位老师：合上的课另一位老师先录了，也给他看同一份（见 L.toLesson）；四路查询并行，风险读取设短超时失败静默降级
   const [docs, adhoc, merged, riskRows] = await Promise.all([
     ids.length
-      ? pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,student,studentIds,stage,attempts,copied,summary,editedSummary,reportToken,report,audioSec`)
+      ? pg<LessonDoc>("GET", LESSONS, `_id=${inList(ids)}&select=_id,teacherOpenId,teacherName,student,studentIds,stage,attempts,copied,summaryChecked,summary,editedSummary,reportToken,report,audioSec`)
       : Promise.resolve([] as LessonDoc[]),
     pg<LessonDoc>("GET", LESSONS,
-      `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,audioSec`),
+      `teacherOpenId=${eq(session.openId)}&kind=in.(adhoc,meeting)&startAt=gte.${from}&startAt=lt.${to}&select=_id,course,kind,startAt,endAt,stage,attempts,copied,summaryChecked,summary,editedSummary,reportToken,audioSec`),
     pg<LessonDoc>("GET", LESSONS,
-      `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,studentIds,course,kind,startAt,endAt,stage,attempts,copied,summary,editedSummary,reportToken,sources`),
+      `teacherOpenId=${eq(session.openId)}&kind=eq.merged&startAt=gte.${from}&startAt=lt.${to}&select=_id,student,studentIds,course,kind,startAt,endAt,stage,attempts,copied,summaryChecked,summary,editedSummary,reportToken,sources`),
     pgRpc<Array<{ lesson_id: string; risk_count: number }>>(
       "teacher_risk_counts",
       { p_teacher: session.openId, p_since: riskSince },
@@ -774,6 +777,7 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   const existing = await getRow<LessonDoc>(LESSONS, id);
   const refused = existing && conflict(existing);
   if (refused) return refused;
+  if (existing?.rawReport != null) return fail(409, "CONFLICT", "老师已修改学情报告，保留原稿");
   rows.sort((a, b) => a.startAt - b.startAt);
   const last = rows.at(-1)!;
   const now = Date.now();
@@ -783,11 +787,11 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
     studentIds: rows.find(r => r.kind === "lesson" && r.studentIds?.length)?.studentIds ?? null,
     sourceVersions: Object.fromEntries(rows.map(r => [r._id, mergeInput(r)])),
     sources: rows.map((r) => r._id), startAt: last.startAt, endAt: last.endAt,
-    stage: "summarizing", attempts: 0, lockedUntil: 0, error: "", copied: false, editedSummary: null, rawReport: null,
+    stage: "summarizing", attempts: 0, lockedUntil: 0, error: "", reportRun: null,
   };
   if (existing) {
     // 同一组课重出：旧报告（report）留着，新报告完整写好前家长打开的仍是上一版
-    if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${now}&select=_id`, { ...row, updatedAt: now })).length)
+    if (!(await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=lt.${now}&rawReport=is.null&contentRevision=eq.${existing.contentRevision ?? 0}&select=_id`, { ...row, updatedAt: now })).length)
       return fail(409, "BUSY", "这份合并反馈正在生成，请稍等");
   } else {
     try {
@@ -803,7 +807,7 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   await processLesson(id, started + 100_000);
   const [done] = await pg<{ stage: Stage; error: string }>("GET", LESSONS, `_id=${eq(id)}&select=stage,error`);
   if (done?.error === "SOURCES_CHANGED") return fail(409, "SOURCES_CHANGED", "源课已变化，请刷新后重新选择");
-  if (done?.stage === "failed") return fail(502, "GENERATE_FAILED", "合并反馈生成失败，30 分钟内会自动重试");
+  if (done?.stage === "failed") return fail(502, "GENERATE_FAILED", "合并反馈生成失败，请稍后查看或重新选择课程");
   return json(200, { ok: true });
 }
 
@@ -898,8 +902,9 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
     // 分段摘要 + 总结 + 纠错重试加起来可能超过函数的 300 s 硬上限：被硬杀不会记失败次数、会反复付费重跑，所以按剩余时间截止
     signal: AbortSignal.timeout(Math.max(1_000, Math.min(150_000, hardStop - Date.now()))),
   });
-  const body = (await response.json()) as { choices?: Array<{ message?: { content?: string } }>; error?: { message?: string } };
+  const body = (await response.json()) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
   const content = body.choices?.[0]?.message?.content?.trim();
+  if (body.choices?.[0]?.finish_reason === "length") throw new Error("模型输出被截断");
   if (!response.ok || !content) throw new Error(`大模型调用失败：${response.status} ${body.error?.message ?? ""}`);
   return content;
 }
@@ -907,7 +912,7 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
 type Chat = typeof chat;
 const STEP_CHAT = "https://api.stepfun.com/step_plan/v1/chat/completions";
 /** 剩余时间不够 DeepSeek 跑一步：已完成的进度都已写库，放锁后投一次 tick 交下一次调用续跑，不算失败 */
-export class NeedMoreTime extends Error {}
+
 
 /** Step Plan 的 step-5（订阅额度）：单次 ≤ 90 s 且离本次调用结束至少留 20 s；非 200、空、被截断（length）都抛错，交回退闸改 DeepSeek */
 async function stepChat(messages: Array<{ role: string; content: string }>, jsonMode = false): Promise<string> {
@@ -976,45 +981,41 @@ export async function withRoles(transcript: string): Promise<string> {
  * 长课分段抽档案，校验后结合学习环节原话：A 写总结和报告，B 用 A 的知识点名归章节。
  */
 async function generate(meta: L.PromptMeta, transcript: string, prompts: L.Prompts, pauses: Array<[number, number]> = [], c: Chat = chat) {
-  const archive = L.applyPauses(await extractArchive(transcript, prompts, c), pauses);
-  return { archive, ...(await writeReport(meta, archive, prompts, c, [transcript])) };
+  const run = new ReportRun();
+  const archive = L.applyPauses(await run.extract(transcript, prompts, c), pauses);
+  return { archive, ...(await writeReport(meta, archive, prompts, c, [transcript], run)) };
 }
 
-/** 第一步：整节课 → 课堂时间档案 */
-export async function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat, audioSec = 0) {
-  if (!transcript.trim()) throw new Error("转写为空：录音里没有识别到有效语音");
-  const chunks = L.splitTranscriptForArchive(transcript, audioSec);
-  const extract = (chunk: string, retry = "") =>
-    c([{ role: "user", content: L.archivePrompt(chunk, prompts.rules, retry) }], true, 8000);
-  const checked = async (chunk: string) => {
-    const result = await extract(chunk).catch(error => {
-      if (c !== chat || hardStop - Date.now() < 60_000) throw error;
-      console.warn("抽档案请求出错，重发一次", (error as Error).message);
-      return extract(chunk);
-    });
+export function extractArchive(transcript: string, prompts: L.Prompts, c: Chat = chat, audioSec = 0) {
+  return new ReportRun().extract(transcript, prompts, c, audioSec);
+}
+
+// 模型失败由具体单元决定是否补发，不能让整批回退。仅会议纪要仍使用 withSummaryModel。
+export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolated = false): Chat {
+  const mark = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
+    if (doc.summaryModel === model) return;
+    doc.summaryModel = model;
+    if (!isolated) await updateLesson(doc._id, { summaryModel: model }).catch(() => console.warn("记录模型失败"));
+  };
+  return async (messages, json, tokens) => {
+    if (process.env.SUMMARY_MODEL !== "step-5" || doc.summaryModel === "mixed" || doc.summaryModel === "deepseek" || remaining() < 130_000)
+      return chat(messages, json, tokens);
     try {
-      L.parseArchive(result, chunk);
-      return [result];
+      const raw = await stepChat(messages, json);
+      if (!doc.summaryModel) await mark("step-5");
+      return raw;
     } catch (error) {
-      const reason = `上次的输出不符合要求：${(error as Error).message}。`;
-      const retry = await Promise.all(L.splitTranscriptForArchive(chunk, audioSec, 12).map(part => extract(part, reason)));
-      L.parseArchive(retry, chunk);
-      return retry;
+      if (["TimeoutError","AbortError"].includes((error as Error).name) && remaining() < 25_000) throw new NeedMoreTime();
+      await mark(doc.summaryModel === "step-5" ? "mixed" : "deepseek");
+      throw error;
     }
   };
-  const raw: string[] = [];
-  // 很长的录音分批提交，避免同时打满模型并发。
-  for (let i = 0; i < chunks.length; i += 4) {
-    raw.push(...(await Promise.all(chunks.slice(i, i + 4).map(checked))).flat());
-  }
-  const archive = L.parseArchive(raw, transcript);
-  return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(transcript) };
 }
+export const remaining = () => hardStop - Date.now();
 
-/** 第二步：档案里的学习环节 → 家长总结 + 学情报告（合并反馈也走这里） */
-export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat, sources: string[]) {
-  const out = await L.writeSummary(c, meta, archive, prompts, sources);
-  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, c) };
+export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat, sources: string[], run = new ReportRun()) {
+  const out = run.state.draft ??= await L.writeSummary(run.model("writing", c), meta, archive, prompts, sources);
+  return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, run.model("chapters", c)) };
 }
 
 /** 第三步：用报告草稿的知识点把学习环节归成章节，拼成完整报告。总结先出时（正式流水线）这一步在总结写库之后单独做 */
@@ -1049,7 +1050,7 @@ export const metaOf = (doc: Pick<LessonDoc, "student" | "course" | "teacherName"
  * 合并反馈：不重新转写、不重抽档案，把各节的档案接起来，只重写总结和报告（约 15 秒）。
  * 档案上线前的旧课没有档案，补抽一次存回那节课（不改它自己的总结和报告）。
  */
-async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
+async function mergedReport(doc: LessonDoc, prompts: L.Prompts, run: ReportRun) {
   const ids = doc.sources ?? [];
   const rows = ids.length
     // 不按老师筛：saveMerge 已确认每节都是合并老师自己录的或课表上有他（合上的课）
@@ -1058,20 +1059,20 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
   if (rows.length < 2 || rows.length !== ids.length || rows.some((r) => r.stage !== "done" ||
       doc.sourceVersions && JSON.stringify(doc.sourceVersions[r._id]) !== JSON.stringify(mergeInput(r)))) throw new Error("SOURCES_CHANGED");
   rows.sort((a, b) => a.startAt - b.startAt);
-  // 档案不能直接用就并发重抽：没有档案、按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告），
+  // 档案不能直接用就按源课补抽，源课内部最多同时四块：没有档案、按旧规则抽的（可能把请学生帮忙、报酬记成作业，作业原文会填进家长看的报告），
   // 或出总结后老师改过转写（档案还是按旧转写抽的，删掉的误识别作业还在里面）。
   // 只有原来没档案的写回源课；其余只在本次合并里用，不动已发出的那节课报告（时长、学习占比按它的档案算）
-  await Promise.all(rows.filter((r) => !L.archiveUsable(r.archive, r.transcript)).map(async (row) => {
+  for (const row of rows.filter(r => !L.archiveUsable(r.archive, r.transcript, prompts.rules))) {
     const had = !!row.archive;
-    row.archive = L.applyPauses(await extractArchive(row.transcript ?? "", prompts, chat, row.audioSec ?? 0), pausesOf(row));
+    row.archive = L.applyPauses(await run.extract(row.transcript ?? "", prompts, chat, row.audioSec ?? 0, row._id), pausesOf(row));
     // 写回仅作缓存。源课转写若变动，本次合并作废，等待重新选择。
-    if (had) return;
+    if (had) continue;
     const wrote = (await pg("PATCH", LESSONS, `_id=${eq(row._id)}&archive=is.null&updatedAt=eq.${row.updatedAt}&select=_id`, { archive: row.archive })).length > 0;
-    if (wrote) return;
+    if (wrote) continue;
     const [fresh] = await pg<LessonDoc>("GET", LESSONS, `_id=${eq(row._id)}&select=transcript,archive`);
     if (!fresh || fresh.transcript !== row.transcript) throw new Error("SOURCES_CHANGED");
-    if (L.archiveUsable(fresh.archive, fresh.transcript)) row.archive = fresh.archive;
-  }));
+    if (L.archiveUsable(fresh.archive, fresh.transcript, prompts.rules)) row.archive = fresh.archive;
+  }
   const archive = L.mergeArchives(rows.map((r) => ({ lessonId: r._id, archive: r.archive!, recStart: recStartOf(r), plan: (r.endAt - r.startAt) / 1000 })));
   const last = rows.at(-1)!;
   const parts = archive.parts!;
@@ -1090,7 +1091,7 @@ async function mergedReport(doc: LessonDoc, prompts: L.Prompts) {
     },
   };
   const gapMinutes = rows.reduce((sum, r) => sum + (r.gapMinutes ?? 0), 0);
-  const { parentSummary, report } = await writeReport(meta, archive, prompts, chat, rows.map(r => r.transcript ?? ""));
+  const { parentSummary, report } = await writeReport(meta, archive, prompts, chat, rows.map(r => r.transcript ?? ""), run);
   return { parentSummary, archive, report: { ...report, gapMinutes }, gapMinutes };
 }
 
@@ -1581,6 +1582,22 @@ async function afterTranscript(doc: LessonDoc, patch: Partial<LessonDoc>) {
 }
 
 /** 执行一步，返回要写回的字段；null = 外部还没好（转写进行中），本轮结束 */
+class GenerationConflict extends Error {}
+
+async function saveGeneration(doc: LessonDoc, patch: Partial<LessonDoc>) {
+  const guard = versionGuard(doc) + "&lockedUntil=eq." + doc.lockedUntil + "&activeManualUploadId=is.null" +
+    "&contentRevision=eq." + (doc.contentRevision ?? 0) + "&rawReport=is.null&select=contentRevision";
+  const [saved] = await pg("PATCH", LESSONS, guard, { ...patch, updatedAt: Date.now() });
+  if (!saved) throw new GenerationConflict();
+  Object.assign(doc, patch, { contentRevision: saved.contentRevision });
+}
+
+function generationRun(doc: LessonDoc, prompts: L.Prompts) {
+  const key = L.archiveSrc(JSON.stringify([L.ARCHIVE_RULES, doc.audioVersion, doc.sourceVersions,
+    doc.transcript, doc.finish?.pauses, prompts.rules, doc.kind === "merged" ? prompts : undefined]));
+  return new ReportRun(key, doc.reportRun, reportRun => saveGeneration(doc, { reportRun }), remaining);
+}
+
 async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc> | null> {
   if (step.action === "retry") return { stage: step.stage };
   if (step.action === "incomplete") return { stage: "empty", error: doc.finish ? "录音分段未传齐" : "未收到录音结束清单" };
@@ -1666,35 +1683,38 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
   }
   if (step.action === "summarize" && doc.kind === "merged") {
     const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
-    const { parentSummary, report, archive, gapMinutes } = await mergedReport(doc, prompts);
-    return { stage: "done", summary: parentSummary, report, archive, gapMinutes, reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: version, styleAt, error: "" };
+    const { parentSummary, report, archive, gapMinutes } = await mergedReport(doc, prompts, generationRun(doc, prompts));
+    return { stage: "done", summary: parentSummary, report, archive, gapMinutes, reportRun: null, summaryChecked: true,
+      reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: version, styleAt, error: "" };
   }
   if (step.action === "summarize") {
-    // 总结先于学情（0.1.16）：档案 + 总结 + 报告草稿通过校验就先写库、发私信，再归章节出完整报告。
-    // 重试时已有草稿就从归章节继续：不重写总结（老师可能已经复制给家长），不换报告链接
+    if (doc.rawReport != null) throw new GenerationConflict();
+    const source = doc.transcript ?? "";
+    const model = reportModel(doc);
     let { archive, report } = doc;
-    if (!(report?.draft && archive && doc.summary)) {
+    let run: ReportRun;
+    if (report?.draft && archive && doc.summary && doc.summaryChecked && L.archiveUsable(archive, source)) {
+      run = new ReportRun(doc.reportRun?.key ?? L.archiveSrc(source), doc.reportRun,
+        reportRun => saveGeneration(doc, { reportRun }), remaining);
+    } else {
       const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
-      // 档案抽完先单独写库：写总结失败或时间不够时，下一次从写总结续跑，不重抽（省约 25 s 和一次额度）
-      if (!archive || doc.summary || L.archiveProblem(archive, doc.transcript)) {
-        archive = L.applyPauses(await withSummaryModel(doc, (c) => extractArchive(doc.transcript ?? "", prompts, c, doc.audioSec ?? 0)), pausesOf(doc));
-        await updateLesson(doc._id, { archive });
-        doc.archive = archive;
+      run = generationRun(doc, prompts);
+      if (!archive || !L.archiveUsable(archive, source, prompts.rules)) {
+        archive = L.applyPauses(await run.extract(source, prompts, model, doc.audioSec ?? 0), pausesOf(doc));
+        run.state.blocks = {};
+        await saveGeneration(doc, { archive, reportRun: run.state });
       }
-      if (!L.learnSegments(archive).length) return { stage: "empty", error: "没有可用于生成课堂总结的学习环节" };
-      const a = archive;
-      const out = await withSummaryModel(doc, (c) => L.writeSummary(c, metaOf(doc), a, prompts, [doc.transcript ?? ""]));
-      const early: Partial<LessonDoc> = {
-        summary: out.parentSummary, archive, report: { ...(out.report as L.ClassReport), draft: true }, reportToken: doc.reportToken || randomBytes(24).toString("base64url"),
-        promptVersion: version, styleAt, error: "",
-      };
-      await updateLesson(doc._id, early);
-      Object.assign(doc, early);
-      report = early.report;
+      if (!L.learnSegments(archive).length) return { stage: "empty", reportRun: null, error: "没有可用于生成课堂总结的学习环节" };
+      const out = await L.writeSummary(run.model("writing", model), metaOf(doc), archive, prompts, [source]);
+      report = { ...out.report, draft: true, homework: "", next: "" };
+      await saveGeneration(doc, {
+        summary: out.parentSummary, archive, report, summaryChecked: true, reportRun: run.state,
+        reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: version, styleAt, error: "",
+      });
     }
     await sendNotice(doc);
     const { draft: _draft, ...draft } = report as L.ClassReport & { draft?: true };
-    return { stage: "done", report: { ...(await withSummaryModel(doc, (c) => finishReport(draft, archive!, c))), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
+    return { stage: "done", reportRun: null, report: { ...(await finishReport(draft, archive, run.model("chapters", model))), gapMinutes: doc.gapMinutes ?? 0 }, error: "" };
   }
   return null;
 }
@@ -1744,12 +1764,14 @@ const tellMissingAccounts = (doc: Pick<LessonDoc, "_id" | "course" | "student" |
  */
 export async function sendNotice(doc: LessonDoc) {
   const version = doc.audioVersion ?? 0;
-  const guard = `_id=${eq(doc._id)}&audioVersion=eq.${version}`;
+  const guard = `_id=${eq(doc._id)}&audioVersion=eq.${version}` + (doc.stage === "done" ? "&stage=eq.done" : "&summaryChecked=eq.true") +
+    (doc.contentRevision == null ? "" : "&contentRevision=eq." + doc.contentRevision);
   const fresh = async () => {
     if (doc.audioVersion === undefined) return true;
     const [current] = await pg("GET", LESSONS, guard + "&select=audioVersion,notifiedAt");
     return current?.audioVersion === version && !current.notifiedAt;
   };
+  if (doc.stage !== "done" && !doc.summaryChecked) return;
   const action = L.noticeAction(doc, Date.now());
   if (action === "none" || !(doc.editedSummary || doc.summary)) return;
   if (action === "give-up") {
@@ -1804,10 +1826,10 @@ export async function sendNotice(doc: LessonDoc) {
 
 /** 有总结、私信还没送达的课（done 和学情终局失败）：兜底补发，只看 24 小时内的，一次最多 5 节 */
 function pendingNotices(now: number) {
-  const terminal = `and(stage.eq.failed,attempts.gte.${L.MAX_ATTEMPTS})`;
+  const terminal = `and(stage.eq.failed,summaryChecked.eq.true,attempts.gte.${L.MAX_ATTEMPTS})`;
   return pg<LessonDoc>("GET", LESSONS,
     `notifiedAt=is.null&summary=not.is.null&kind=in.(lesson,adhoc,meeting)&or=(stage.eq.done,${terminal})&updatedAt=gte.${now - L.DAY}&lockedUntil=lt.${now}` +
-      `&select=_id,teacherOpenId,teacherName,student,course,kind,startAt,stage,attempts,summary,editedSummary,reportToken,notify,notifiedAt,audioVersion,audioSource,reusedReportToken,studentIds&order=updatedAt.asc&limit=5`);
+      `&select=_id,teacherOpenId,teacherName,student,course,kind,startAt,stage,attempts,contentRevision,summaryChecked,summary,editedSummary,reportToken,notify,notifiedAt,audioVersion,audioSource,reusedReportToken,studentIds&order=updatedAt.asc&limit=5`);
 }
 
 async function sendPendingNotices() {
@@ -1815,17 +1837,21 @@ async function sendPendingNotices() {
 }
 
 async function processLesson(id: string, deadline: number) {
-  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&activeManualUploadId=is.null&lockedUntil=lt.${Date.now()}`, { lockedUntil: Date.now() + LEASE_MS });
+  const owner = Date.now() + LEASE_MS;
+  const leased = await pg("PATCH", LESSONS, `_id=${eq(id)}&activeManualUploadId=is.null&lockedUntil=lt.${Date.now()}&select=_id`, { lockedUntil: owner });
   if (!leased.length) return; // 另一个实例正在处理
   let doc = (await getLesson(id))!;
+  if (!doc || doc.lockedUntil !== owner) return;
   let later = false;
+  const save = (patch: Partial<LessonDoc>) => doc.kind !== "meeting" && (doc.stage === "summarizing" || patch.stage === "summarizing" || doc.failedStage === "summarizing")
+    ? saveGeneration(doc, patch) : updateLesson(id, patch);
   try {
     while (Date.now() < deadline) {
       const step = L.nextStep(doc, Date.now());
       if (step.action === "none" || step.action === "wait") break;
       const patch = await runStep(doc, step);
       if (!patch) break;
-      await updateLesson(id, patch);
+      await save(patch);
       // 复盘投递、删分块是附带的：出错只记日志，不能把已写好转写的课打成失败
       if (patch.transcript !== undefined) await afterTranscript(doc, patch).catch((error) => console.error("转写入库后的收尾失败", id, error));
       doc = { ...doc, ...patch };
@@ -1837,29 +1863,32 @@ async function processLesson(id: string, deadline: number) {
       }
     }
   } catch (error) {
+    if (error instanceof GenerationConflict) return;
     if (error instanceof NeedMoreTime) {
       later = true; // 不算失败：进度已写库，放锁后投 tick 续跑（在 finally 里，return 跳不过）
       return;
     }
     if (doc.kind === "merged" && (error as Error).message.includes("SOURCES_CHANGED")) {
-      await updateLesson(id, { stage: "failed", failedStage: "summarizing", attempts: L.MAX_ATTEMPTS, error: "SOURCES_CHANGED" });
+      await save({ stage: "failed", failedStage: "summarizing", attempts: L.MAX_ATTEMPTS, error: "SOURCES_CHANGED" });
       return;
     }
-    console.error("处理失败", id, error);
-    const attempts = (doc.attempts ?? 0) + 1;
-    await updateLesson(id, { stage: "failed", failedStage: doc.stage as Stage, attempts, error: (error as Error).message?.slice(0, 500) ?? String(error) });
+    const reason = error instanceof MissingContent ? "正文缺少教学依据，请核对" + error.field :
+      doc.stage === "summarizing" && !(error instanceof ReviewRequired) ? "报告生成未通过，检查提取、正文或章节" : (error as Error).message?.slice(0, 500) ?? String(error);
+    console.error("处理失败", id, reason);
+    const attempts = error instanceof ReviewRequired ? L.MAX_ATTEMPTS : (doc.attempts ?? 0) + 1;
+    await save({ stage: "failed", failedStage: doc.stage as Stage, attempts, error: reason });
     if (attempts >= L.MAX_ATTEMPTS) {
       const name = `${[doc.course, doc.student].filter(Boolean).join(" · ")}（${L.shMonthDay(doc.startAt)}）`;
       // 老师只需要知道结果；技术原因发给管理员，在后台重试
       // 总结已经出了（学情报告没成）：老师只收那一条总结私信，没送达的由 sendNotice 补；链接页会写「没能生成」
-      if (doc.summary && doc.kind !== "merged" && doc.kind !== "meeting") await sendNotice({ ...doc, stage: "failed", attempts });
+      if (doc.summaryChecked && doc.summary && doc.kind !== "merged" && doc.kind !== "meeting") await sendNotice({ ...doc, stage: "failed", attempts });
       else await notifyTeacher(doc, doc.kind === "merged"
         ? `${doc.student}的合并反馈没能生成，可以在菁仕课堂里点「重新选课程」再试。`
         : `${name}没能生成总结，录音还在，已经通知管理员处理。`);
-      if (doc.kind !== "merged") await notifyAdmins(`${doc.teacherName} 的 ${name}自动重试 ${attempts} 次仍失败：${(error as Error).message}\n课程编号 ${id}，可在后台重试。`);
+      if (doc.kind !== "merged") await notifyAdmins(`${doc.teacherName} 的 ${name}处理未完成：${reason}\n课程编号 ${id}，可在后台重试。`);
     }
   } finally {
-    await pg("PATCH", LESSONS, `_id=${eq(id)}`, { lockedUntil: 0 }, "return=minimal");
+    await pg("PATCH", LESSONS, `_id=${eq(id)}&lockedUntil=eq.${owner}`, { lockedUntil: 0 }, "return=minimal");
     if (later) await dispatchTick(id);
     await flushStepQueue(id); // 本次新建或重投的阶跃识别：放锁之后才投（也在 finally 里：catch 里的 return 跳不过）
   }
@@ -1949,7 +1978,7 @@ async function rebuild(lessonId: string, override?: L.Prompts) {
   const prompts = L.withStyle(override ?? (await livePrompts()), await styleOf(doc.teacherOpenId));
   const out = await generate(metaOf(doc), doc.transcript, prompts, pausesOf(doc));
   const report = { ...out.report, gapMinutes: doc.gapMinutes ?? 0 };
-  return { ok: true, parentSummary: out.parentSummary, archive: out.archive, reportData: L.reportData({ ...doc, report, archive: out.archive }) };
+  return { ok: true, contentRevision: doc.contentRevision, audioVersion: doc.audioVersion, parentSummary: out.parentSummary, archive: out.archive, reportData: L.reportData({ ...doc, report, archive: out.archive }) };
 }
 
 const PIGGYBACK_INTERVAL_MS = 10 * 60_000;
@@ -2726,7 +2755,7 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
         : { diar: { ...row.diar, tencentSubmit: "ok" as const }, asrTaskId: taskId, stage: "transcribing" as const, attempts: 0 };
       if (!(await pg("PATCH", LESSONS, `${unsure}&select=_id`, { ...patch, updatedAt: Date.now() })).length) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
     }
-    await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed&activeManualUploadId=is.null`, { attempts: 0 }, "return=minimal");
+    await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed&activeManualUploadId=is.null&lockedUntil=lt.${Date.now()}`, { attempts: 0, reportRun: null }, "return=minimal");
     // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
     if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);
     return json(200, { ok: true });

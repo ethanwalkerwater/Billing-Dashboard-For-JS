@@ -22,7 +22,7 @@ const archive = {
 };
 const summary = JSON.stringify({
   parentSummary: "小宇爸爸妈妈好\n\n今天练了复述。",
-  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "基本掌握", evidence: "能复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
+  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "本课已学习", evidence: "老师讲解复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
 });
 
 function fakeCloud(o: { me?: string; style?: Record<string, unknown> | null; patchRows?: number; deleteRows?: number; insertStatus?: number; insertCode?: string; lesson?: Record<string, unknown>; promptVersion?: number } = {}) {

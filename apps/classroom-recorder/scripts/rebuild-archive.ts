@@ -57,14 +57,16 @@ const out = resolve(root, "../../outputs/classroom-rebuild");
 const results = () => readdirSync(out).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(readFileSync(resolve(out, f), "utf8")));
 
 if (args.includes("--write")) {
-  for (const { row, archive, reportData } of results().filter((x) => x.ok && (!ids.length || ids.includes(x.row._id)))) {
-    const [doc] = await db(`classroom_lessons?_id=eq.${row._id}&select=stage,rawReport`);
-    if (doc?.stage !== "done" || doc.rawReport != null) {
-      console.log(`${row._id} ${row.student} 跳过：${doc?.rawReport != null ? "老师改过报告" : "不是已完成"}`);
+  for (const { row, archive, reportData, contentRevision, audioVersion, generatedVersion } of results().filter((x) => x.ok && (!ids.length || ids.includes(x.row._id)))) {
+    if (![contentRevision, audioVersion, generatedVersion].every(Number.isSafeInteger)) {
+      console.log(row._id, "缺少生成时的版本，请重新试跑");
       continue;
     }
-    await db(`classroom_lessons?_id=eq.${row._id}`, { method: "PATCH", body: JSON.stringify({ report: reportData.report, archive, promptVersion: live.version, updatedAt: Date.now() }) });
-    console.log(`${row._id} ${row.student} 已写库`);
+    const saved = await db(`classroom_lessons?_id=eq.${encodeURIComponent(row._id)}&stage=eq.done&rawReport=is.null&contentRevision=eq.${contentRevision}&audioVersion=eq.${audioVersion}&lockedUntil=lt.${Date.now()}&activeManualUploadId=is.null&select=_id`, {
+      method: "PATCH", headers: { prefer: "return=representation" },
+      body: JSON.stringify({ report: reportData.report, archive, promptVersion: generatedVersion, updatedAt: Date.now() }),
+    });
+    console.log(row._id, saved.length ? "已写库" : "课程已变化或老师改过报告，跳过");
   }
   process.exit(0);
 }
@@ -77,7 +79,7 @@ for (let i = 0; i < (args.includes("--pages") ? 0 : rows.length); i += 3) { // 3
   await Promise.all(rows.slice(i, i + 3).map(async (row) => {
     const t0 = Date.now();
     const result = await main({ action: "rebuild", lessonId: row._id, prompts: v5(live) }).catch((error: Error) => ({ ok: false, error: error.message })) as any;
-    writeFileSync(resolve(out, `${row._id}.json`), JSON.stringify({ row, ...result }, null, 2));
+    writeFileSync(resolve(out, `${row._id}.json`), JSON.stringify({ row, ...result, generatedVersion: live.version }, null, 2));
     const r = result.reportData?.report;
     console.log(`${row._id} ${row.student} ${result.ok ? `✓ ${Math.round((Date.now() - t0) / 1000)}s ${r.chapters.length} 章 · ${result.reportData.clock?.total} 分钟${result.reportData.clock?.full ? "" : "（闲聊多，只算学习时间）"}` : `✗ ${result.error}`}`);
   }));
@@ -93,13 +95,13 @@ const shell = asset("report.html")
   .replace(/<link rel="stylesheet" crossorigin href="\.\/([^"]+)">/, (_, css) => `<style>${asset(css)}</style>`);
 // 对比页列出目录里所有跑过的课（只重跑几节时，之前的结果还在）
 const all = results();
-for (const { row, ...result } of all.filter((x) => x.ok)) {
+for (const { row, ...result, generatedVersion: live.version } of all.filter((x) => x.ok)) {
   const data = JSON.stringify(result.reportData).replace(/</g, "\\u003c");
   writeFileSync(resolve(out, `${row._id}.html`), shell.replace("<head>", () => `<head>\n<script>localStorage.setItem("classroom-preview:${row._id}", ${JSON.stringify(data)});if(!location.hash)location.hash="preview=${row._id}"</script>`));
 }
 const online = process.env.REPORT_BASE_URL;
 writeFileSync(resolve(out, "index.html"), `<!doctype html><meta charset="utf-8"><title>课堂时间档案 · 重出报告对比</title>
 <style>body{font:15px/1.8 -apple-system,"PingFang SC",sans-serif;max-width:760px;margin:40px auto;padding:0 16px}td{padding:6px 12px 6px 0;border-bottom:1px solid #eee}</style>
-<h1>重出报告对比</h1><table>${all.sort((a, b) => b.row.startAt - a.row.startAt).map(({ row, ...result }) => `<tr><td>${new Date(row.startAt + 8 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")}</td><td>${row.student || row.course}</td>
+<h1>重出报告对比</h1><table>${all.sort((a, b) => b.row.startAt - a.row.startAt).map(({ row, ...result, generatedVersion: live.version }) => `<tr><td>${new Date(row.startAt + 8 * 3_600_000).toISOString().slice(5, 16).replace("T", " ")}</td><td>${row.student || row.course}</td>
 <td>${result.ok ? `<a href="${row._id}.html#preview=${row._id}">新报告</a>` : `失败：${result.error}`}</td><td><a href="${online}?t=${row.reportToken}">线上旧报告</a></td></tr>`).join("")}</table>`);
 console.log(`\n对比页：${resolve(out, "index.html")}`);

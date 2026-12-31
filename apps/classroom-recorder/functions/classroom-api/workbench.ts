@@ -272,7 +272,7 @@ async function studentReports(ctx: Ctx, id: string, withStates = false) {
         : doc.stage === "failed" && doc.attempts >= 3 ? "" : "p";
       if (state) for (const lessonId of targets) states.set(lessonId, state);
     }
-    if ((withStates && doc.stage !== "done") || !doc.report || !("mastery" in doc.report)) continue;
+    if ((withStates && doc.stage !== "done") || !doc.report || doc.report.draft || !("mastery" in doc.report)) continue;
     const value = { report: doc.report as ClassReport, text: doc.editedSummary || doc.summary || "", url: doc.reportToken ? `${base}?t=${doc.reportToken}` : null };
     for (const lessonId of targets) docs.set(lessonId, value);
   }

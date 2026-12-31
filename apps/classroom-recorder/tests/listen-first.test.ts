@@ -20,7 +20,7 @@ type Call = { method: string; url: string; body?: string };
 const TEACHER = "ou_tang0000001";
 const summary = JSON.stringify({
   parentSummary: "小宇爸爸妈妈好\n\n今天练了复述。",
-  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "基本掌握", evidence: "能复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
+  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "本课已学习", evidence: "老师讲解复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
 });
 const archive = {
   segments: [{ start: 0, end: 600, kind: "讲解", title: "复述", detail: "练习复述" }, { start: 600, end: 1200, kind: "练习", title: "造句", detail: "用新词造句" }],
@@ -36,6 +36,7 @@ let handler: (url: string, method: string, body?: string) => Response | Promise<
 globalThis.fetch = (async (input: string, init: RequestInit = {}) => handler(decodeURIComponent(String(input)), init.method ?? "GET", typeof init.body === "string" ? init.body : undefined)) as typeof fetch;
 
 function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; sessionOpenId?: string; raceNotify?: Record<string, unknown>; stepFails?: (text: string) => boolean; sources?: Record<string, unknown>[]; backfillConflict?: Record<string, unknown>; markFails?: boolean } = {}) {
+  lesson = { ...lesson };
   const calls: Call[] = [];
   const ok = (b: unknown, status = 200) => new Response(b === null ? null : JSON.stringify(b), { status });
   handler = (url0, method, body) => {
@@ -66,6 +67,8 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH" && o.markFails && body!.includes("summaryModel")) return ok({ message: "upstream" }, 503);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
+      if (url.includes("lockedUntil=lt.")) lesson.lockedUntil = JSON.parse(body!).lockedUntil;
+      if (url.includes("select=contentRevision")) return ok([{ contentRevision: 1 }]);
       if (url.includes("notify=is.null")) return ok(o.raceNotify ? [] : [{ _id: lesson._id }]); // raceNotify：另一个兜底先写成了
       return ok(url.includes("lockedUntil=lt.") ? [{ _id: lesson._id }] : null, url.includes("lockedUntil=lt.") ? 200 : 204);
     }
@@ -73,6 +76,7 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
   };
   return calls;
 }
+const checked = { ...archive, promptSrc: L.archiveSrc(L.DEFAULT_PROMPTS.rules), rules: L.ARCHIVE_RULES, src: L.archiveSrc(base.transcript) };
 const patches = (calls: Call[]) => calls.filter((c) => c.method === "PATCH" && c.url.includes("classroom_lessons") && !c.url.includes("lockedUntil=lt.")).map((c) => JSON.parse(c.body!));
 const messages = (calls: Call[]) => calls.filter((c) => c.url.includes("/open-apis/im/v1/messages")).map((c) => ({ to: c.url, ...JSON.parse(c.body!) }));
 
@@ -103,7 +107,7 @@ test("正式流水线：总结和报告草稿先写库、发一条私信（带�
 });
 
 test("重试：已有草稿和档案就只归章节，不重写总结、不换链接、已送达的私信不再发", async () => {
-  const lesson = { ...base, summary: "老师已经复制的总结", editedSummary: "老师改过", archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "cls-recA-aaaaaaaa", text: "x", firstAt: Date.now() - 60_000 }, notifiedAt: Date.now() - 50_000 };
+  const lesson = { ...base, summaryChecked: true, summary: "老师已经复制的总结", editedSummary: "老师改过", archive: checked, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "cls-recA-aaaaaaaa", text: "x", firstAt: Date.now() - 60_000 }, notifiedAt: Date.now() - 50_000 };
   const calls = fakeCloud(lesson);
   await main({ action: "tick", lessonId: "recA" });
   const ai = calls.filter((c) => c.url.startsWith("https://ai/"));
@@ -115,7 +119,7 @@ test("重试：已有草稿和档案就只归章节，不重写总结、不换�
 });
 
 test("私信没确认送达：50 分钟内同 uuid、同正文重发；超过 50 分钟（比如发送后被杀、两小时后才恢复）不再发，转管理员核对", async () => {
-  const draft = { ...base, summary: "s", archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32) };
+  const draft = { ...base, summaryChecked: true, summary: "s", archive: checked, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32) };
   let calls = fakeCloud({ ...draft, notify: { uuid: "cls-recA-bbbbbbbb", text: "固定的正文", firstAt: Date.now() - 10 * 60_000 } });
   await main({ action: "tick", lessonId: "recA" });
   let m = messages(calls);
@@ -141,7 +145,7 @@ test("两个兜底同时首发：只有一份 uuid 和正文落库，后到的�
 });
 
 test("转人工时管理员消息没发出去：不记送达，下一次兜底接着发", async () => {
-  const draft = { ...base, summary: "s", archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "u", text: "t", firstAt: Date.now() - 2 * 3_600_000 } };
+  const draft = { ...base, summaryChecked: true, summary: "s", archive: checked, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32), notify: { uuid: "u", text: "t", firstAt: Date.now() - 2 * 3_600_000 } };
   const calls = fakeCloud(draft, { feishuFails: true });
   await main({ action: "tick", lessonId: "recA" });
   assert.ok(messages(calls).length >= 1, "试过发给管理员");
@@ -164,7 +168,7 @@ test("公开报告：只有草稿时不给内容（生成中 / 没能生成）�
     const res = await main({ httpMethod: "GET", path: "/classroom-api/report", queryStringParameters: { t: "T".repeat(32) }, headers: {} }) as any;
     return { status: res.statusCode, body: JSON.parse(res.body) };
   };
-  const draft = { ...base, archive, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32) };
+  const draft = { ...base, archive: checked, report: { ...JSON.parse(summary).report, draft: true }, reportToken: "T".repeat(32) };
   assert.deepEqual((await get(draft)).body, { pending: true });
   assert.deepEqual((await get({ ...draft, stage: "failed", attempts: L.MAX_ATTEMPTS })).body, { failed: true });
   assert.equal((await get(null)).status, 404);
@@ -221,7 +225,7 @@ test("总结模型回退闸：step-5 写总结失败 → 当次改 DeepSeek 重�
 
 test("总结模型：这节课已回退过就不再试 step-5；有档案没总结（上次写总结失败）就从写总结续跑，不重抽档案", async () => {
   process.env.SUMMARY_MODEL = "step-5"; process.env.STEPFUN_API_KEY = "sk";
-  const calls = fakeCloud({ ...base, archive, summaryModel: "deepseek" });
+  const calls = fakeCloud({ ...base, archive: checked, summaryModel: "deepseek" });
   await main({ action: "tick", lessonId: "recA" });
   assert.ok(!ai(calls).some(isStep));
   assert.ok(!ai(calls).some((c) => c.body!.includes("切成环节")), "不重抽档案");
@@ -265,7 +269,7 @@ test("抽档案时请求出错（不是输出不合格）：不再用 step-5 重
 test("合并反馈：旧规则抽的档案（没有 rules）重抽一次、只在本次合并用（不改已发出的那节课）；没档案的抽完写回；新规则的不动", async () => {
   const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, ...extra });
   const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
-  const usable = { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(base.transcript) };
+  const usable = { ...checked };
   let calls = fakeCloud(merged, { sources: [src("recX", { archive }), src("recY", { archive: usable })] });
   await main({ action: "tick", lessonId: merged._id });
   assert.equal(ai(calls).filter((c) => c.body!.includes("切成环节")).length, 1, "只重抽旧档案那节");
@@ -339,7 +343,7 @@ test("合并反馈补档期间改了转写，停止生成并等待重选，不�
   const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, updatedAt: 5, ...extra });
   const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
   const fixed = "[老师 00:00-00:05] 改过的转写，按新的来。";
-  const calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(base.transcript) } })], backfillConflict: { transcript: fixed, archive: null } });
+  const calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: { ...checked } })], backfillConflict: { transcript: fixed, archive: null } });
   await main({ action: "tick", lessonId: merged._id });
   const extracts = ai(calls).filter((c) => c.body!.includes("切成环节"));
   assert.equal(extracts.length, 1);
@@ -361,7 +365,7 @@ test("总结模型：step-5 已成功、只是记模型名写库失败 → 不�
 });
 
 test("档案只有课堂交流，正式流水线和后台预览都不能凭课名生成反馈", async () => {
-  const chatOnly: L.Archive = { ...archive, segments: [{ start: 112, end: 128, kind: "课堂交流", title: "简短回应", detail: "不行" }] };
+  const chatOnly: L.Archive = { ...checked, segments: [{ start: 0, end: 1200, kind: "课堂交流", title: "简短回应", detail: "不行" }] };
   const calls = fakeCloud({ ...base, archive: chatOnly });
   await main({ action: "tick", lessonId: "recA" });
   assert.ok(patches(calls).some(p => p.stage === "empty"));
@@ -379,14 +383,34 @@ test("长课只重抽异常片段，保留原始时间，合并后再校验", as
     const minutes = [...messages[0].content.matchAll(/^\[学生 (\d+):/gm)].map(m => Number(m[1]));
     calls.push(minutes[0]);
     const segments = [];
-    const step = minutes.length > 15 ? 25 : 5;
+    const step = minutes.length > 15 && !messages[0].content.includes("注意：同一环节") ? 25 : 5;
     for (let i = 0; i < minutes.length; i += step) {
-      segments.push({ kind: "讲题", start: minutes[i]+":00", end: minutes[Math.min(i+step, minutes.length)-1]+":20" });
+      segments.push({ kind: "讲题", title: "第"+(minutes[i]-90)+"题", start: minutes[i]+":00", end: minutes[Math.min(i+step, minutes.length)-1]+":20" });
     }
     return JSON.stringify({ segments });
   });
-  assert.deepEqual(calls.sort((a,b) => a-b), [90, 90, 102, 114, 115]);
+  assert.deepEqual(calls.sort((a,b) => a-b), [90, 90, 115]);
   assert.equal(a.stats.first, 5400);
   assert.equal(a.stats.last, 7460);
   assert.ok(L.archiveUsable(a, transcript));
+});
+
+test("验收失败或写入时人工版本变化，不能发布或通知", async () => {
+  for (const conflict of [true,false]) {
+    const calls = fakeCloud({...base, contentRevision: 7, audioVersion: 2});
+    const inner = handler;
+    handler = (url, method, body) => {
+      if (conflict && method === "PATCH" && body?.includes('"summaryChecked":true')) {
+        assert.match(url,/lockedUntil=eq\.\d+.*contentRevision=eq\.\d+.*rawReport=is.null/);
+        return new Response("[]");
+      }
+      if (!conflict && url.startsWith("https://ai/") && !body?.includes("切成环节"))
+        return Response.json({choices:[{message:{content:summary.replace("今天练了复述","今天只打印练习")}}]});
+      return inner(url,method,body);
+    };
+    await main({action:"tick",lessonId:"recA"});
+    assert.equal(messages(calls).length,0);
+    assert.ok(!patches(calls).some(p=>p.summary || p.stage==="done" || p.notify));
+    if (!conflict) assert.ok(patches(calls).some(p=>p.stage==="failed"));
+  }
 });

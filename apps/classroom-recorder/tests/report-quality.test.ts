@@ -1,0 +1,128 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as L from "../src/server/logic";
+import { timedLines } from "../src/transcript-coverage";
+import { extractArchive } from "../functions/classroom-api/index";
+
+const fmt = (s: number) => Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+const topics = ["条件概率", "正态分布", "力矩"];
+const transcript = Array.from({ length: 494 }, (_, i) => {
+  const t = 4008 + Math.floor(i * 5100 / 494);
+  return `[老师 ${fmt(t)}-${fmt(t + 8)}] ${i >= 492 ? "打印练习" : topics[Math.floor(i / 165)] + "例题讲解"}`;
+}).join("\n");
+const segments = Array.from({ length: 9 }, (_, i) => {
+  const focus = topics[Math.floor(i / 3)];
+  return { start: fmt(4008 + i * 570), end: fmt(4008 + (i + 1) * 570), kind: "讲题", title: focus, detail: focus + "例题讲解", focus };
+});
+const parse = (s = segments) => L.parseArchive(JSON.stringify({ segments: s }), transcript);
+const meta = { student: "学生", course: "数学", teacher: "老师", monthDay: "1月1日" };
+const prompts = L.withStyle(L.DEFAULT_PROMPTS, { parent: "给家长写一封信" });
+const good = () => ({
+  parentSummary: "本次学习了条件概率、正态分布和力矩。",
+  report: { topic: "数学", lead: "例题", content: ["讲解条件概率、正态分布和力矩的例题"],
+    mastery: [{ name: "条件概率", status: "本课已学习", evidence: "老师讲解例题", time: "66:48" }],
+    performance: "听讲", issue: { title: "注意条件", fix: "检查" }, review: "复习" },
+});
+const write = (data: ReturnType<typeof good>) => L.writeSummary(async () => JSON.stringify(data), meta, parse(), prompts, [transcript]);
+
+test("494 句全部归入时间轴，重复课尾标题、错引原文或误判闲聊均须拦截", () => {
+  assert.throws(() => parse(segments.map(s => ({ ...s, title: "打印练习", detail: "打印练习", focus: "打印练习" }))), /依据|原话/);
+  assert.throws(() => parse(segments.map((s,i) => i < 6 ? { ...s, kind: "课堂交流" } : s)), /漏|教学/);
+  assert.throws(() => parse(segments.map(s => ({...s, title:"打印练习", detail:"打印练习"}))), /依据|原话/);
+});
+test("两份正文独立验收，真实教师时间不能证明学生掌握", async () => {
+  await write(good());
+  for (const field of ["parent", "report", "both", "role"]) {
+    const data = good();
+    if (field === "parent" || field === "both") data.parentSummary = "本节完成打印练习。";
+    if (field === "report" || field === "both") data.report.content = ["打印练习"];
+    if (field === "role" || field === "both") data.report.mastery = [{ name:"打印练习", status:"基本掌握", time:"151:37", evidence:"学生独立打印" }];
+    await assert.rejects(write(data), /正文|学生/);
+  }
+});
+test("四块同时异常不扩散到 16 个请求", async () => {
+  const t = Array.from({length:600},(_,i)=>`[学生 ${fmt(i*10)}-${fmt(i*10+8)}] 第${i}题`).join("\n");
+  let calls=0, active=0, peak=0;
+  await assert.rejects(extractArchive(t, prompts, async m => {
+    const lines=timedLines(m[0].content);
+    calls++;
+    peak=Math.max(peak,++active);
+    await new Promise(r=>setTimeout(r,2));
+    active--;
+    return JSON.stringify({segments:[{start:fmt(lines[0].start),end:fmt(lines.at(-1)!.end),kind:"练习",title:"练习",detail:"课堂讲题"}]});
+  }), /待核对/);
+  assert.deepEqual([calls,peak],[4,4]);
+});
+
+test("定向修复只更新漏写的一份，校验清理后的可见内容", async () => {
+  for (const field of ["parentSummary", "report"] as const) {
+    const broken = good();
+    if (field === "parentSummary") broken.parentSummary = "今天只练习了打印。";
+    else broken.report.content = ["打印"];
+    let calls = 0;
+    const out = await L.writeSummary(async m => {
+      if (++calls === 1) return JSON.stringify(broken);
+      assert.ok(m.at(-1)!.content.includes("只返回含 " + field));
+      return JSON.stringify({ parentSummary: "篡改", report: {}, [field]: good()[field] });
+    }, meta, parse(), prompts, [transcript]);
+    assert.equal(out.parentSummary, good().parentSummary);
+    assert.deepEqual(out.report.content, good().report.content);
+    assert.equal(calls, 2);
+  }
+});
+test("同秒师生发言按原词区分，应声和教师示范均不能证明学生独立完成", async () => {
+  const source = transcript.replace("条件概率例题讲解", "条件概率例题讲解\n[学生 66:48-66:49] 分母是五\n[学生 66:48-66:50] 嗯");
+  for (const quote of ["分母是五","例题讲解","嗯","编造"]) {
+    const data = good();
+    Object.assign(data.report.mastery[0], { status:"基本掌握", evidence:"条件概率计算", quote });
+    const result = L.writeSummary(async () => JSON.stringify(data),meta,parse(),prompts,[source]);
+    if (quote === "分母是五") assert.ok(!("quote" in (await result).report.mastery[0]));
+    else await assert.rejects(result,/学生/);
+  }
+});
+test("同一知识点贯穿长课只写一次，家长可以省略短例题，合并时不能漏短课", async () => {
+  const a = parse();
+  const one = segments.map(s => ({...s,focus:"力矩",title:"力矩",detail:"力矩讲解"}));
+  const source = transcript.replaceAll("条件概率","力矩").replaceAll("正态分布","力矩");
+  const data = good();
+  data.parentSummary = "今天学习力矩。";
+  data.report.content = ["力矩练习"];
+  data.report.mastery[0].name = "力矩";
+  const single = L.parseArchive(JSON.stringify({segments:one}),source);
+  await L.writeSummary(async () => JSON.stringify(data),meta,single,prompts,[source]);
+  const short = "[老师 00:00-01:00] 分式约分";
+  const other = L.parseArchive(JSON.stringify({segments:[{ start:"00:00",end:"01:00",kind:"讲解",title:"分式约分",focus:"分式约分" }]}),short);
+  const merged = L.mergeArchives([a,other].map((archive,i) => ({archive,lessonId:String(i),recStart:0,plan:7200})));
+  await assert.rejects(L.writeSummary(async () => JSON.stringify(good()), meta, merged, prompts, [transcript,short]), /分式约分/);
+});
+test("跨续跑只补未完成块，切模型和修复共享两个额外请求", async () => {
+  const { ReportRun, NeedMoreTime } = await import("../functions/classroom-api/report-run");
+  let saved: import("../functions/classroom-api/report-run").RunState | undefined;
+  let calls = 0;
+  const extract: L.Chat = async m => {
+    const lines = timedLines(m[0].content);
+    if (++calls === 2) throw Error("429");
+    const segments = [];
+    for (let i=0;i<lines.length;i+=30) {
+      const group=lines.slice(i,i+30);
+      const title = topics.find(t=>group[0].text.includes(t))!;
+      segments.push({kind:"讲题",title,focus:title,start:fmt(group[0].start),end:fmt(group.at(-1)!.end)});
+    }
+    return JSON.stringify({segments});
+  };
+  const save = async (s: import("../functions/classroom-api/report-run").RunState) => { saved=structuredClone(s); };
+  await assert.rejects(new ReportRun("one",null,save,()=>calls ? 0 : 120000).extract(transcript,prompts,extract),NeedMoreTime);
+  assert.equal(Object.keys(saved!.blocks).length,3);
+  const run = new ReportRun("one",saved,save);
+  await run.extract(transcript,prompts,extract);
+  assert.equal(calls,5);
+  const model = run.model("writing",async()=>{ if (++calls===6) throw Error("503"); return "ok"; });
+  await model([]);
+  const chapter = new ReportRun("one",saved,save).model("chapters",async()=> { calls++; throw Error("429"); });
+  await assert.rejects(chapter([]),/预算/);
+  assert.equal(calls,8);
+  assert.deepEqual(new ReportRun("changed",saved).state.blocks,{});
+});
+test("非空转写行未能解析时禁止模型调用", async () => {
+  await assert.rejects(extractArchive(transcript+"\n漏了时间的教学内容",prompts,async()=>assert.fail("不应调用")),/未归入/);
+});

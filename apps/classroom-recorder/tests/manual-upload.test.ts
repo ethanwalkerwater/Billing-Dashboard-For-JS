@@ -107,6 +107,18 @@ test("本地 PostgreSQL 全迁移、并发互斥、分页计数、发布、撤�
         files.join("\n")
     );
     sql(migration);
+    const reportMigration = readFileSync(path + "202612300001_classroom_report_run.sql", "utf8");
+    sql(reportMigration);
+    sql(reportMigration);
+    sql(`insert into classroom_lessons ("_id","teacherOpenId","teacherName","startAt","endAt",stage,"createdAt","updatedAt")
+      values ('recGuard','x','t',0,1,'done',0,0);
+      update classroom_lessons set "editedSummary"='手改稿',"summaryChecked"=true,"reportRun"='{}' where "_id"='recGuard';
+      update classroom_lessons set "updatedAt"=2 where "_id"='recGuard';`);
+    assert.equal(sql(`update classroom_lessons set report='{}' where "_id"='recGuard' and "contentRevision"=0 returning 1`), "");
+    assert.equal(sql(`select "contentRevision","editedSummary" from classroom_lessons where "_id"='recGuard'`), "1|手改稿");
+    sql(`update classroom_lessons set transcript='新转写' where "_id"='recGuard'`);
+    assert.equal(sql(`select "contentRevision","reportRun" is null,"summaryChecked" from classroom_lessons where "_id"='recGuard'`), "2|t|f");
+    sql(`delete from classroom_lessons where "_id"='recGuard'`);
     assert.equal(
       sql(
         "select has_table_privilege('anon','classroom_manual_uploads','select'),has_function_privilege('authenticated','public.manual_busy(text)','execute'),has_function_privilege('service_role','public.manual_busy(text)','execute')"
@@ -470,6 +482,7 @@ test("本地 PostgreSQL 全迁移、并发互斥、分页计数、发布、撤�
     sql(`update classroom_lessons set "audioSource"='app' where "audioSource"='manual';
          update classroom_manual_uploads set status='cancelled' where status<>'published';
          update classroom_audio_garbage set "deletedAt"=${now}`);
+    sql(reportMigration.split("/*")[1].split("*/")[0]);
     sql(reverse);
     assert.equal(sql(`update classroom_lessons set stage='empty' where "_id"='recN1' returning stage`), "empty");
     assert.equal(sql("select count(*) from classroom_lessons where stage='removed'"), "0");
@@ -610,7 +623,7 @@ function mockCloud(t: TestContext) {
               topic: "复述",
               lead: "能够复述",
               content: ["复述"],
-              mastery: [{ name: "复述", status: "基本掌握", evidence: "能够复述" }],
+              mastery: [{ name: "复述", status: "本课已学习", evidence: "老师讲解复述" }],
               performance: "好",
               issue: { title: "表达", fix: "列提纲" },
               review: "复习",
@@ -918,6 +931,7 @@ test("总结失败从已存档案续跑，完整发布后才发给归属老师�
     transcript: "[老师 00:00-10:00] 练习复述",
     audioSec: 600,
     archive: {
+      rules: L.ARCHIVE_RULES, src: L.archiveSrc("[老师 00:00-10:00] 练习复述"), promptSrc: L.archiveSrc(L.DEFAULT_PROMPTS.rules),
       segments: [{ start: 0, end: 600, kind: "讲解", title: "复述", detail: "练习复述" }],
       moments: [],
       facts: [],
@@ -1385,7 +1399,7 @@ test("接回任务拒绝跨课占用、未知时长和与课长或文件大小�
 test("NeedMoreTime 释放租约再投递，不消耗失败次数", async t => {
   const state = mockCloud(t);
   const invoke = invokeMock(t);
-  Object.assign(state.task, { status: "summarizing", transcript: "等待总结", attempts: 2 });
+  Object.assign(state.task, { status: "summarizing", transcript: "[老师 00:00-01:00] 等待总结", attempts: 2 });
   t.mock.method(Date, "now", () => now + 270000);
   await manual.processManualUpload(uid);
   assert.equal(state.task.attempts, 2);
@@ -1399,7 +1413,7 @@ test("已存报告跳过模型，飞书短暂失败保留进度，明确取消�
   state.doc = { ...old };
   t.mock.method(asr.v20190614.Client.prototype, "CreateRecTask", async () => ({ Data: { TaskId: 42 } }));
   assert.equal((await audio("commit", { uploadId: uid, sizeBytes: 4 })).status, 200);
-  const pending = { ...state.task, status: "summarizing", transcript: "已转写", summary: "完成", report: {}, archive: {}, styleAt: 100 };
+  const pending = { ...state.task, status: "summarizing", transcript: "已转写", summary: "完成", report: {}, archive: {rules:L.ARCHIVE_RULES,src:L.archiveSrc("已转写"),segments:[]}, styleAt: 100 };
   state.task = { ...pending };
   state.scheduleDown = true;
   await manual.processManualUpload(uid);
