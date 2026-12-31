@@ -4,7 +4,7 @@
 
 **开发入口** · [开发规格、用户故事和验收标准](docs/开发规格.md) · [逐项迁移操作手册](docs/搬迁.md) · [GitHub Issue #35](https://github.com/ethanwalkerwater/Billing-Dashboard-For-JS/issues/35)
 
-[教务网页](https://app.jsjy.asia/schedule) 和 schedule-api 已从课表分支部署。初次导入包含名单、2026 年 12 月和 2027 年 1 月课表，核对时两个自然月均无差异、无不可读行。本月和下月重新核对通过后已获授权进入第 3 步，4 位在用管理员可新建和编辑。试运行期间从头像 → 飞书同步查看或退回阶段。未在飞书写入测试课。小程序待正式微信配置、真机验收和提审。其他服务继续使用飞书。
+[教务网页](https://app.jsjy.asia/schedule) 和 schedule-api 已从课表分支部署。初次导入包含名单、2026 年 12 月和 2027 年 1 月课表，核对时两个自然月均无差异、无不可读行。本月和下月重新核对通过后已获授权进入第 3 步，4 位在用管理员可新建和编辑。试运行期间从头像 → 飞书同步查看或退回阶段。未在飞书写入测试课。「菁仕KA」小程序已配置微信登录服务，教务微信仅可查课，发布前须完成真机验收和提审。其他服务继续使用飞书。
 
 桌面左上角可收起和展开侧栏，浏览器会记住选择。收起后从课表顶栏筛选人员。AI 排课面板打开时侧栏独立收放，手机沿用底部导航。
 
@@ -105,7 +105,7 @@ npm run typecheck -w @jingshi/schedule
 3. **第 1 步跳过。**要自动跟着飞书变时，feedback-api 的 `server.env` 填同一个 `SCHEDULE_INTERNAL_KEY`，再部署（约 1 万点/月，见上）。没填就不转发，别的功能不受影响。
 4. 部署网页到 `/schedule/`，用非管理员账号验收。
 5. 在头像 → 飞书同步里读入当月和下个月、对账。本期不启用事件转发。看一眼 schedule-api 日志里没有「快照没写成」。
-6. 小程序按[微信小程序申请填写单](docs/微信小程序申请配置.md)核对主体、类目、备案、合法域名和隐私声明。注册后在本地 `server.env` 配对填写 `WX_APP_ID`、`WX_APP_SECRET` 并重新部署 schedule-api。在模块目录执行 `node --env-file=server.env scripts/build-mini.mjs`，打开 `dist-mini` 真机验收后再提审。
+6. 小程序按[微信小程序申请填写单](docs/微信小程序申请配置.md)核对主体、类目、备案、合法域名和隐私声明。注册后在本地 `server.env` 配对填写 `WX_APP_ID`、`WX_APP_SECRET` 并重新部署 schedule-api。在模块目录执行 `node --env-file=server.env scripts/build-mini.mjs`，用微信开发者工具打开 `dist-mini`，确认 request 合法域名包含 `https://app.jsjy.asia`。小程序与网页一样只在视图从 1 日开始时补读上月快照，师生不会读取授权范围外的月份。核对开发版本，真机验收后再提审。上传私钥单独存于本地忽略的 `.env` 中的 `WX_UPLOAD_KEY_BASE64`，不进小程序包、云函数或 Git。
 
 ## 出问题怎么查
 

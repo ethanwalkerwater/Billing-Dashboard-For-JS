@@ -1,13 +1,13 @@
 import { conflictMap, findConflicts } from "../../../src/domain/conflict";
 import { freeTeachers } from "../../../src/domain/solver";
 import { conflictText, foldNights, isClass, itemGap, alongWith, leaveWays, moveSlots, sessionOf, slotText, whoLine } from "../../../src/domain/staff";
-import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, monthKey, monthRange, parseDate, span, toMinutes, weekday } from "../../../src/domain/time";
+import { DAY, HOUR, MINUTE, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, fromMinutes, monthKey, monthRange, parseDate, calendarSpan as span, toMinutes, weekday } from "../../../src/domain/time";
 import { itemsOf, patternsOf, skippedText, splitAhead } from "../../../src/domain/plan";
 import { CANCEL_TIERS, FAMILIES, TIER_TEXT, byPlan, familyOf, isCancelled, planLabel, planState, studentsOf, teachersOf } from "../../../src/domain/types";
 import type { Change, ChangeRequest, Entry, Family, Person, Plan } from "../../../src/domain/types";
 import type { Proposal } from "../../../src/server/assistant";
 import type { Idea } from "../../../src/server/ideas";
-import { THIS_MONTH, monthIndex, weekIndex, weekSpan, account, app, bar, call, held, monthAt as monthIn, monthStrip, months, now, people, requestId, strip, tap, weekAt } from "../../lib";
+import { cardTime, snapshotFrom, THIS_MONTH, monthIndex, weekIndex, weekSpan, account, app, bar, call, held, monthAt as monthIn, monthStrip, months, now, people, requestId, strip, tap, weekAt } from "../../lib";
 
 type PlanRow = Plan & { conflicts: Record<string, { level: string }[]> };
 type Asked = ChangeRequest & { who: string; entry: Entry | null };
@@ -53,7 +53,7 @@ Page({
     const t = now(), tab = this.data.tab;
     try {
       const [from, to] = weekSpan(this.data.index, t);
-      const loadBoard = tab === "board" ? months<Entry>(this.data.view === "month" ? this.data.sel : from, this.data.view === "month" ? this.data.sel + DAY : to, fresh) : null;
+      const loadBoard = tab === "board" ? months<Entry>(snapshotFrom(this.data.view === "month" ? this.data.sel : from, t), this.data.view === "month" ? this.data.sel + DAY : to, fresh) : null;
       [this.people] = await Promise.all([people(), loadBoard]);
       this.names = new Map((this.people as Person[]).map((p) => [p.id, p.name]));
       if (this.data.viewer) { this.setData({ error: "" }); this.draw(); return; }
@@ -83,7 +83,7 @@ Page({
     const at = sel === dayStart(t) ? list.findIndex((e) => e.startsAt > t) : -1;
     const rows = app().cache[monthKey(sel)] ? list.map((e, i) => {
       const off = isCancelled(e), ts = teachersOf(e), whole = e.endsAt - e.startsAt >= 10 * HOUR, bad = clash.has(e.id);
-      return { id: e.id, kind: e.kind, title: e.kind === "evening" && !studentsOf(e).length ? "晚托值班" : e.title, a: whole ? "整天" : clock(e.startsAt), b: whole ? "" : clock(e.endsAt), sub: [ts.length > 3 ? `${ts.length} 位老师` : ts.join("、"), studentsOf(e).length ? whoLine(e, name) : "", e.place].filter(Boolean).join("，"),
+      return { id: e.id, kind: e.kind, title: e.kind === "evening" && !studentsOf(e).length ? "晚托值班" : e.title, ...(whole ? { a: "整天", b: "" } : cardTime(e, sel)), sub: [ts.length > 3 ? `${ts.length} 位老师` : ts.join("、"), studentsOf(e).length ? whoLine(e, name) : "", e.place].filter(Boolean).join("，"),
         cls: `${off ? "off" : ""} ${e.endsAt <= t ? "past" : ""}`, tag: off ? "已取消" : bad ? "撞课" : "", tone: bad && !off ? "act" : "", nowline: i === at && i > 0 ? clock(t) : "" };
     }) : null;
     const month = app().cache[monthKey(sel)];
@@ -100,7 +100,7 @@ Page({
     });
   },
   turn(e: any) { const index = e.detail, t = now(), [a, b] = weekSpan(index, t); this.setData({ index, sel: Math.min(b - DAY, Math.max(a, weekAt(index, t) + weekday(this.data.sel) * DAY)) }); this.title(); this.draw(); void this.load(false); },
-  day(e: any) { tap(); this.setData({ sel: e.detail }); this.title(); this.draw(); if (!app().cache[monthKey(e.detail)]) void this.load(false); },
+  day(e: any) { tap(); this.setData({ sel: e.detail }); this.title(); this.draw(); if (!app().cache[monthKey(e.detail)] || !app().cache[monthKey(snapshotFrom(e.detail, now()))]) void this.load(false); },
   today() { this.setData({ index: weekIndex(now()), mi: THIS_MONTH, sel: dayStart(now()) }); this.title(); this.draw(); void this.load(false); },
   /** 周条和月历来回切，选中的那天不变 */
   spread() {

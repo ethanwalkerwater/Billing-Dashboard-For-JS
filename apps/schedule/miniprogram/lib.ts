@@ -1,5 +1,5 @@
 import type { Lesson } from "../src/domain/agenda";
-import { DAY, WEEKDAYS, addMonths, dateKey, dayStart, monthKey, monthRange, weekStart } from "../src/domain/time";
+import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayStart, monthKey, monthRange, weekStart } from "../src/domain/time";
 import { KINDS, familyOf } from "../src/domain/types";
 import type { Entry, Kind, Person } from "../src/domain/types";
 
@@ -56,6 +56,24 @@ export const monthAt = (i: number, t: number) => addMonths(monthKey(t), i - THIS
 export const monthIndex = (day: number, t: number) => [0, 1, 2, 3, 4, 5, 6].findIndex(i => monthAt(i, t) === monthKey(day));
 const first = (t: number) => monthRange(monthAt(0, t))[0];
 const end = (t: number) => monthRange(monthAt(6, t))[1];
+// 仅当视图从月初开始时补读上月，不能越过师生可查的最早月份。
+export const snapshotFrom = (from: number, t: number) => from > first(t) && monthKey(from - 1) !== monthKey(from) ? from - DAY : from;
+
+type Timed = { startsAt: number; endsAt: number };
+export function visibleDays<T extends Timed>(items: T[], from: number, to: number) {
+  const visible = items.filter(e => e.startsAt < to && e.endsAt > from).sort((a, b) => a.startsAt - b.startsAt);
+  const days = [];
+  for (let day = from; day < to; day += DAY) {
+    const list = visible.filter(e => e.startsAt < day + DAY && e.endsAt > day);
+    if (list.length) days.push({ day, list });
+  }
+  return days;
+}
+export const cardTime = (e: Timed, day: number) => ({
+  a: e.startsAt < day ? "续至" : clock(e.startsAt),
+  b: (e.endsAt >= day + DAY ? "次日\n" : "") + clock(e.endsAt),
+});
+
 export const weekAt = (i: number, t: number) => weekStart(first(t)) + i * 7 * DAY;
 export const weekIndex = (day: number, t = day) => (weekStart(day) - weekAt(0, t)) / (7 * DAY);
 export function weekSpan(i: number, t: number): [number, number] {
