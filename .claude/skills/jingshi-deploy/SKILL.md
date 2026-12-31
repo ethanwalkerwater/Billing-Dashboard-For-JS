@@ -37,6 +37,7 @@ PATH=/opt/homebrew/bin:$PATH npm run deploy:web -w <包名> < /dev/null
 - 只改了前端就只发 `deploy:web`，只改了云函数就只发 `deploy:functions`。
 - `deploy:functions` 会先下载线上版本比功能清单（`scripts/cloudbase-deploy-function.mjs`）：报「线上有、这次的包里没有」就停下，说明线上那份代码来自别的工作区或分支，先合并再发；不要直接 `tcb fn deploy` 绕过，也不要不问用户就填 `DEPLOY_ALLOW_DROP`。
 - 建表 / 迁移：`tcb db execute -e jingshi-test-d5gp401i44a0fa7a7 --sql "$(cat apps/<模块>/migrations/<文件>.sql)"`，只跑新增的那个文件；执行前把 SQL 给用户过目。
+- **新增非空约束 / 强校验字段遵守 Expand → Backfill & Verify → Contract**（2026-12-30 复盘）：凡新增列（如 `studentIds`）并在业务代码或触发器里对该列加非空/相等硬拦截，必须先检查线上存量行的 `NULL`/`[]` 占比，同步提供幂等回填迁移（带防串课校对条件），并在上线后抽查新写入行确认该列 100% 非空，禁止「未回填 + 未验证新写入」就一步锁死主流程。
 - 新增环境变量：先写进该模块 `server.env`（和 `server.env.example` 占位），部署脚本会带上。
 
 ## Vercel 模块
@@ -63,4 +64,5 @@ PATH=/opt/homebrew/bin:$PATH npm run deploy:web -w <包名> < /dev/null
 - 打开线上地址（`https://app.jsjy.asia/<路径>/` 或 Vercel 域名），确认新改动可见、控制台无报错。
 - 需要登录的页面请用户自己飞书登录；新入口要找一个非管理员账号试（`docs/口径/feishu.md` 三道门）。
 - 云函数看日志：`tcb fn log <函数名> -e jingshi-test-d5gp401i44a0fa7a7 < /dev/null`。
-- 交付时写清：部署了哪些模块、哪些函数和路径、验证了什么、没验证什么。
+- **大改动上线后加两条回归核对**：① 抽检上线后新写入数据库的行与活跃窗口，核对新增/关键字段非空（如 `classroom-recorder` 按序执行：`deploy:functions` → 确认 `/work/` roster 有效（`syncedAt>0`）→ 回填 SQL（仅回填 8 天前历史课）→ `backfill-student-ids.mjs --all [--apply]`（直查实时飞书补齐 7 天活跃窗口与缓存未命中课）→ 记录 `BACKFILL_DONE_MS` → `--check --since $BACKFILL_DONE_MS --window 7` 与 `--verify-live --window 7` → 等桌面端自然新课（`audioSource=app`）产生后再跑 `--check --since $BACKFILL_DONE_MS --window 7 --require-recent`，避免回填或网页手动上传掩盖新写入失败）；② 验证一条被改动波及的存量主流程（如合并反馈），不只测新功能。
+- 交付时写清：部署了哪些模块、哪些函数和路径、验证了什么、没验证什么（若含桌面 App 文案/交互改动，注明需等下次 App 发版后生效）。

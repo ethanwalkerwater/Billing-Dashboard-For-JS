@@ -4,6 +4,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { feishuGetStudent } from "./feishu-contract";
 
 import { CommonClient } from "tencentcloud-sdk-nodejs-common/tencentcloud/common";
 
@@ -54,7 +55,7 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     }
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
     // 发私信前回查课表定收件名单（课表没读到不算送达）：这节只有唐老师
-    if (url.includes("/tables/table/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: ["唐"] } } } });
+    if (url.includes("/tables/table/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: ["唐"], 上课时间: Date.now(), 学生: feishuGetStudent(["recStudent"]), 老师课程ID: [{ text: "10:00-11:00｜小雨｜英语", type: "text" }] } } } });
     if (url.includes("/open-apis/im/v1/messages")) return o.feishuFails ? ok({ code: 230002, msg: "bot not in chat" }) : ok({ code: 0, data: {} });
     if (url.includes("/rdb/rest/classroom_sessions")) return ok([{ _id: sha256("tok"), openId: o.sessionOpenId ?? TEACHER, name: "唐老师", scheduleName: "唐" }]);
     // 用老师自己的写法（不套标准版式的段名校验），测的是流水线顺序，不是总结格式

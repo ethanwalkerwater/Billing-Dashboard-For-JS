@@ -1,7 +1,7 @@
 import './styles.css';
 import { openReview, closeReview } from './review';
 import { call, isMeeting, leftMin, on, onLevel, subscribe, type AppState, type Lesson } from './bridge';
-import { addDays, dateLabel, esc, holdToEnd, MIC_SVG, ordered, shanghaiToday, tick } from './format';
+import { addDays, dateLabel, esc, hasStudentAnchor, holdToEnd, MIC_SVG, ordered, resolveMergeTargetId, sameMergeStudent, sameSourceIds, shanghaiToday, tick, type StudentAnchor } from './format';
 import { mountPlayer, playerHtml, playerKey, releasePlayer } from './player';
 import { SHARED_WAIT } from './player-note';
 
@@ -26,9 +26,11 @@ const inOrder = (cmd: string, args: Record<string, unknown>) => (saving = saving
 let note: { id: string; text: string } | null = null; // 手动开录失败的原因，显示在按钮下
 let delAsk: string | null = null; // 右键删除、正在确认的课
 let endAsk = false; // 窗口里点了「结束录制」，确认框就出在窗口里
-/** 「合并反馈」选课弹窗：mergeId = 重新选课程时那份合并反馈的编号 */
-let pick: { mergeId: string | null; student: string; current: string | null; picked: Set<string> } | null = null;
+/** 「合并反馈」选课弹窗：mergeId = 重新选课程时那份合并反馈的编号；origSources = 原来源集合；anchor = 锁定学生组 */
+let pick: { mergeId: string | null; origSources: string[] | null; anchor: StudentAnchor | null; current: string | null; picked: Set<string> } | null = null;
 let failedMerge: Lesson | null = null;
+/** 最近一次合并反馈失败原因（独立于 failedMerge，重试服务端已有合并反馈失败时也能持久展示） */
+let mergeErr: { id: string; text: string } | null = null;
 /** 正在生成的合并反馈（等云端约 15 秒）：列表里先放一行「整理中」 */
 let merging: { id: string; ids: string[] } | null = null;
 let updMsg = ''; // 设置里「检查更新」的结果
@@ -55,11 +57,13 @@ function lessons(): Lesson[] {
   const src = m.ids.map(id => all.find(l => l.id === id)).filter((l): l is Lesson => Boolean(l)).sort((a, b) => a.startAt - b.startAt);
   const last = src.at(-1);
   if (!last) return all;
-  const student = src.find(l => !l.kind)?.student ?? '';
+  const scheduledSrc = src.filter(l => !l.kind);
+  const student = scheduledSrc.at(-1)?.student ?? '';
+  const studentIds = scheduledSrc.find(l => l.studentIds?.length)?.studentIds;
   const fake: Lesson = {
     ...all.find(l => l.id === m.id),
     id: m.id, date: last.date, start: last.start, end: last.end, startAt: last.startAt, endAt: last.endAt,
-    title: `${student || last.title.split(' · ')[0]} · 合并反馈`, topic: last.title.split(' · ')[0], status: 'processing', copied: false, kind: 'merged', student, sources: m.ids,
+    title: `${student || last.title.split(' · ')[0]} · 合并反馈`, topic: last.title.split(' · ')[0], status: 'processing', copied: false, kind: 'merged', student, ...(studentIds?.length ? { studentIds } : {}), sources: m.ids,
   };
   return [...all.filter(l => l.id !== m.id), fake];
 }
@@ -77,6 +81,7 @@ function render() {
   if (!s.teacher) {
     closeReview();
     failedMerge = null;
+    mergeErr = null;
     sheetOpen = false;
     last.list = last.detail = last.sheet = last.ask = '';
     releasePlayer();
@@ -143,10 +148,13 @@ const sourcesOf = (l: Lesson) => (l.sources ?? []).map(id => S!.lessons.find(x =
 /** 能合并的课（最近 7 天）：已出报告的随时录制（课程），加上课表里的课——指定学生时列这个学生的全部，不指定时只列已出报告的 */
 // 「已出报告」以云端给了报告链接为准：断网时从本机恢复的课只知道「传完了」，不能拿来合并
 const reported = (x: Lesson) => x.status === 'done' && Boolean(x.reportUrl);
-const mergeable = (student: string) => {
+/** 既已出报告又具备可合并条件（排除缺少持久化 studentIds 的历史旧课） */
+const mergeableDone = (x: Lesson) => reported(x) && !x.unmergeable;
+const mergeable = (anchor: StudentAnchor | null) => {
   const from = addDays(shanghaiToday(), -7);
+  const locked = hasStudentAnchor(anchor);
   return S!.lessons.filter(x => x.date >= from && (x.kind === 'adhoc' ? reported(x)
-    : !x.kind && x.status !== 'cancelled' && (student ? x.student === student : reported(x))));
+    : !x.kind && x.status !== 'cancelled' && (locked ? sameMergeStudent(x, anchor) : reported(x))));
 };
 const hhmm = (ms: number) => new Date(ms).toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -196,14 +204,20 @@ function renderDetail(l: Lesson | undefined) {
     const parts = sourcesOf(l);
     head = `<div class="dhead"><div><h2>${esc(l.title)}${tag(l)}</h2><div class="meta num">${esc(l.topic)}</div></div>${busy || l.status !== 'done' ? '' : '<button class="ghost sm" data-act="merge-again">重新选课程</button>'}</div>
       <div class="parts"><span class="lab">包含：</span>${parts.map(x => `<button data-goto="${esc(x.id)}">${dateLabel(x.date)} ${esc(x.start)}–${esc(x.end)} ↗</button>`).join('')}</div>`;
-  } else if (reported(l) && (l.kind === 'adhoc' || (!l.kind && l.student))) {
-    // 最近 7 天还有别的已出报告的课（同一个学生的课表课，或随时录制的课）：可以选几节合并一份反馈
-    const others = mergeable(l.kind ? '' : l.student ?? '').filter(x => x.id !== l.id && reported(x));
+  } else if (mergeableDone(l) && (l.kind === 'adhoc' || (!l.kind && l.student))) {
+    // 最近 7 天还有别的已出报告且可合并的课（同一个学生的课表课，或随时录制的课）：可以选几节合并一份反馈
+    const anchor: StudentAnchor | null = !l.kind && hasStudentAnchor(l) ? { student: l.student, studentIds: l.studentIds } : null;
+    const others = mergeable(anchor).filter(x => x.id !== l.id && mergeableDone(x));
     const same = others.filter(x => !x.kind && !l.kind);
     const today = same.filter(x => x.date === l.date).length;
     if (others.length) {
       head = `<div class="dhead"><div>${head}</div><button class="ghost sm" data-act="merge">合并反馈</button></div>
         <p class="hintline">${!same.length ? `最近 7 天还有 ${others.length} 节已出报告的课` : today ? `${l.date === shanghaiToday() ? '今天' : '这天'}和${esc(l.student)}还上了 ${today} 节课，最近 7 天共 ${same.length + 1} 节` : `最近 7 天和${esc(l.student)}还上了 ${same.length} 节课`}，可以选几节合并一份反馈。</p>`;
+    }
+  } else if (reported(l) && l.unmergeable && !l.kind && l.student) {
+    const anchor: StudentAnchor | null = hasStudentAnchor(l) ? { student: l.student, studentIds: l.studentIds } : null;
+    if (mergeable(anchor).some(x => x.id !== l.id && reported(x))) {
+      head = `${head}<p class="hintline">▲ 这节课待补录学生信息，暂不可合并反馈；回填完成后刷新课表即可合并。</p>`;
     }
   }
   // 本机能回听：结束了、不是正在录、不是合并反馈（0.1.16）
@@ -218,8 +232,11 @@ function renderDetail(l: Lesson | undefined) {
   } else if (hasSummary(l)) {
     const copied = flash === l.id;
     const name = isMeeting(l) ? '会议纪要' : '家长总结';
+    const retryErr = l.kind === 'merged' && mergeErr?.id === l.id
+      ? `<div class="sub err" role="alert" style="margin-bottom:10px">重新合并未成功：${esc(mergeErr.text)} <button class="linkbtn" data-act="merge-err-close">知道了</button></div>`
+      : '';
     // 复制放在卡头：窄窗口里总结很长时，不用滚到底就能复制
-    body = `<div class="card">
+    body = `${retryErr}<div class="card">
         <div class="card-h"><span>${name} <small>可以直接修改，复制的是改过的版本</small></span>
           <span class="card-act"><span class="num" id="cnt"></span>${l.copied && !copied ? '<span>已复制过</span>' : ''}<button class="primary sm${copied ? ' ok' : ''}" data-act="copy">${copied ? '已复制 ✓' : copyLabel(l)}</button></span></div>
         <textarea class="summary" id="sum" spellcheck="false" aria-label="${name}"></textarea>
@@ -253,8 +270,9 @@ function renderDetail(l: Lesson | undefined) {
       <div class="acts"><button class="primary" data-act="pause">暂停</button><button class="ghost" data-act="stop">结束录制</button></div></div>
       <p class="empty">可以关掉这个窗口，录音会继续；屏幕顶部的胶囊会一直陪着你。</p>`;
   } else if (l.kind === 'merged' && l.status !== 'done') {
+    const reason = mergeErr?.id === l.id && mergeErr.text ? `：${esc(mergeErr.text)}` : '';
     body = `<div class="hero"><div class="sub lead">${!busy && l.status === 'failed' ? '合并反馈未完成' : '正在合并课堂反馈…'}</div>
-      <div class="sub">${busy ? '大约 15 秒；不用重新转写，直接用各节已经整理好的课堂记录' : l.status === 'failed' ? '生成没成功，可以点「重新选课程」再试一次' : '生成没成功，云端会在 30 分钟内自动重试；也可以点「重新选课程」再试一次'}</div>${busy ? '' : '<div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div>'}</div>`;
+      <div class="sub">${busy ? '大约 15 秒；不用重新转写，直接用各节已经整理好的课堂记录' : l.status === 'failed' ? `生成没成功${reason}，可以点「重新选课程」再试一次` : '生成没成功，云端会在 30 分钟内自动重试；也可以点「重新选课程」再试一次'}</div>${busy ? '' : '<div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div>'}</div>`;
   } else if (l.status === 'failed') {
     body = `<div class="hero"><div class="sub lead">没能生成总结</div><div class="sub">已经自动重试 3 次。${player ? '录音在这台电脑上，可以先听一下；' : '录音还在，'}已通知管理员处理，好了会发到你的飞书</div></div>`;
   } else if (l.status === 'processing' && l.uploadFailed) {
@@ -362,28 +380,33 @@ function endPanel() {
     <div class="hint">按住按钮 1 秒才会结束，误点、连点都不会结束；按 Esc 或点外面取消。</div></div>`;
 }
 
-/** 选课：最近 7 天能合并的课，已出报告的才能勾；当前这节和同一天的默认勾上。课表课只能是同一个学生，随时录制不限 */
+/** 选课：最近 7 天能合并的课，已出报告且非待补录旧课的才能勾；当前这节和同一天的默认勾上。课表课只能是同一个学生，随时录制不限 */
 function pickPanel(p: NonNullable<typeof pick>) {
-  const rank = (x: Lesson) => (x.status !== 'done' ? 2 : x.id === p.current ? 0 : 1);
-  const rows = mergeable(p.student).sort((a, b) => rank(a) - rank(b) || b.startAt - a.startAt);
-  const who = p.student || rows.find(x => !x.kind && p.picked.has(x.id))?.student;
-  const can = (x: Lesson) => reported(x) && (Boolean(x.kind) || !who || x.student === who);
-  const name = (x: Lesson) => (x.kind ? x.title : p.student ? '' : x.student ?? '');
-  const note = (x: Lesson) => (x.id === p.current ? '这节' : x.status === 'done' ? '' : x.status === 'processing' ? '整理中' : x.status === 'recording' ? '录制中' : missed(x) ? '没有录音' : '还没上');
-  const n = rows.filter(x => p.picked.has(x.id)).length;
+  const rank = (x: Lesson) => (x.status !== 'done' || x.unmergeable ? 2 : x.id === p.current ? 0 : 1);
+  const rows = mergeable(p.anchor).sort((a, b) => rank(a) - rank(b) || b.startAt - a.startAt);
+  const who: StudentAnchor | null = hasStudentAnchor(p.anchor) ? p.anchor : (rows.find(x => !x.kind && p.picked.has(x.id)) ?? null);
+  const can = (x: Lesson) => mergeableDone(x) && (Boolean(x.kind) || !hasStudentAnchor(who) || sameMergeStudent(x, who));
+  const locked = hasStudentAnchor(p.anchor);
+  const name = (x: Lesson) => (x.kind ? x.title : locked ? '' : x.student ?? '');
+  const note = (x: Lesson) => (x.id === p.current ? '这节' : x.unmergeable ? '待补录学生信息' : x.status === 'done' ? '' : x.status === 'processing' ? '整理中' : x.status === 'recording' ? '录制中' : missed(x) ? '没有录音' : '还没上');
+  const pickedIds = rows.filter(x => p.picked.has(x.id)).map(x => x.id);
+  const n = pickedIds.length;
+  const changedSources = Boolean(p.mergeId && p.origSources && !sameSourceIds(p.origSources, pickedIds));
   return `<div class="panel ask pick" role="dialog" aria-label="合并反馈"><h3>合并反馈</h3>
-    <div class="keep"><b>每节课自己的反馈都会保留。</b>合并后另外多出一份，不会替换或改动单节的总结和报告。</div>
+    <div class="keep"><b>每节课自己的反馈都会保留。</b>${changedSources ? '已调整所选课程，将另存为新的合并反馈，原合并报告与家长链接保留。' : '合并后另外多出一份，不会替换或改动单节的总结和报告。'}</div>
     <div class="picks">${rows.map(x => `<label class="${can(x) ? '' : 'off'}"><input type="checkbox" data-pick="${esc(x.id)}"${p.picked.has(x.id) ? ' checked' : ''}${can(x) ? '' : ' disabled'}><span class="num">${dateLabel(x.date)} ${esc(x.start)}–${esc(x.end)}</span>${name(x) ? `<span class="who">${esc(name(x))}</span>` : ''}<span class="pn">${note(x)}</span></label>`).join('')}</div>
-    <div class="foot"><button class="ghost sm" data-act="merge-cancel">取消</button><button class="primary sm" data-act="merge-ok"${n < 2 || n > 8 ? ' disabled' : ''}>合并 ${n} 节</button></div></div>`;
+    <div class="foot"><button class="ghost sm" data-act="merge-cancel">取消</button><button class="primary sm" data-act="merge-ok"${n < 2 || n > 8 ? ' disabled' : ''}>${changedSources ? `另存合并 ${n} 节` : `合并 ${n} 节`}</button></div></div>`;
 }
 
 function openPick(l: Lesson) {
   if (l.kind === 'merged') {
-    pick = { mergeId: l.id, student: l.student ?? '', current: null, picked: new Set(l.sources) };
+    const anchor: StudentAnchor | null = hasStudentAnchor(l) ? { student: l.student, studentIds: l.studentIds } : null;
+    const valid = (l.sources ?? []).filter(id => { const row = lessonOf(id); return Boolean(row && mergeableDone(row)); });
+    pick = { mergeId: l.id, origSources: [...(l.sources ?? [])], anchor, current: null, picked: new Set(valid) };
   } else {
-    const student = l.kind ? '' : l.student ?? '';
-    const picked = mergeable(student).filter(x => x.id === l.id || (reported(x) && x.date === l.date && Boolean(x.kind) === Boolean(l.kind)));
-    pick = { mergeId: null, student, current: l.id, picked: new Set(picked.map(x => x.id)) };
+    const anchor: StudentAnchor | null = !l.kind && hasStudentAnchor(l) ? { student: l.student, studentIds: l.studentIds } : null;
+    const picked = mergeable(anchor).filter(x => x.id === l.id || (mergeableDone(x) && x.date === l.date && Boolean(x.kind) === Boolean(l.kind)));
+    pick = { mergeId: null, origSources: null, anchor, current: l.id, picked: new Set(picked.map(x => x.id)) };
   }
   render();
 }
@@ -391,22 +414,28 @@ function openPick(l: Lesson) {
 function submitPick() {
   if (!pick) return;
   const all = S!.lessons;
-  const ids = [...pick.picked].filter(id => all.some(x => x.id === id && reported(x)))
+  const ids = [...pick.picked].filter(id => all.some(x => x.id === id && mergeableDone(x)))
     .sort((a, b) => all.find(x => x.id === a)!.startAt - all.find(x => x.id === b)!.startAt);
   if (ids.length < 2) return;
-  const id = pick.mergeId ?? `merged-${[...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('')}`;
+  const existing = pick.mergeId ? { id: pick.mergeId, sources: pick.origSources ?? [] } : null;
+  const { id } = resolveMergeTargetId(existing, ids, () => `merged-${[...crypto.getRandomValues(new Uint8Array(8))].map(b => b.toString(16).padStart(2, '0')).join('')}`);
   pick = null;
+  mergeErr = null;
   merging = { id, ids };
   if (sel) flushSave(sel);
   sel = id;
   drafts.delete(id);
   render();
   const attempted = lessonOf(id);
-  call('merge_lessons', { mergeId: id, lessonIds: ids }).catch(err => {
+  call('merge_lessons', { mergeId: id, lessonIds: ids }).then(() => {
+    if (mergeErr?.id === id) mergeErr = null;
+  }, err => {
+    const text = String(err);
+    mergeErr = { id, text };
     if (attempted && S?.teacher && ids.every(source => S!.lessons.some(l => l.id === source))) {
       failedMerge = { ...attempted, status: 'failed' };
     }
-    showErr(String(err));
+    showErr(text);
   }).finally(() => { merging = null; render(); });
 }
 
@@ -498,6 +527,7 @@ app.addEventListener('click', e => {
   else if (act === 'end-cancel') { endAsk = false; render(); }
   else if (act === 'split') { const l = lessonOf(sel); if (l) { releasePlayer(); openReview(l, lessons()); } }
   else if (act === 'merge' || act === 'merge-again') { const l = lessonOf(sel); if (l) openPick(l); }
+  else if (act === 'merge-err-close') { mergeErr = null; render(); }
   else if (act === 'merge-cancel') { pick = null; render(); }
   else if (act === 'merge-ok') submitPick();
   else if (act === 'report') void call('open_report', { lessonId });
@@ -669,6 +699,7 @@ subscribe(s => {
   if (S?.teacher && (S.teacher.id !== s.teacher?.id || S.teacher.name !== s.teacher?.name)) {
     closeReview();
     failedMerge = null;
+    mergeErr = null;
   }
   if (failedMerge && s.lessons.some(l => l.id === failedMerge!.id)) failedMerge = null;
   // 服务端已经是草稿内容时，草稿完成使命。

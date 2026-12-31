@@ -10,7 +10,7 @@
     "tauri": "tauri",
     "app:dev": "tauri dev",
     "app:build": "tauri build",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test tests/*.test.ts src/desktop/format.test.ts",
     "build:fupan": "vite build fupan --base=/fupan/ --outDir ../dist-fupan --emptyOutDir",
     "check:fupan": "npm test && npm run build:fupan && FUPAN_BUILT=1 node tests/fupan-web.mjs",
     "deploy:fupan": "node ../../scripts/deploy-preflight.mjs && npm run build:fupan && tcb hosting deploy dist-fupan /fupan -e jingshi-test-d5gp401i44a0fa7a7",
