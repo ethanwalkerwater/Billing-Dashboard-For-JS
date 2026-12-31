@@ -986,9 +986,9 @@ export async function processManualUpload(uploadId: string) {
     if (!u.summary || !u.report || !L.archiveUsable(u.archive, u.transcript)) {
       const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId, summaryModel: u.summaryModel };
       const { prompts, version, styleAt } = await lessonPrompts(u.teacherOpenId);
-      const model = reportModel(doc, true);
       const run = new ReportRun(L.archiveSrc(JSON.stringify([uploadId, u.transcript, prompts, L.ARCHIVE_RULES])),
         u.reportRun, reportRun => patch({ reportRun, summaryModel: doc.summaryModel }), remaining, true);
+      const model = reportModel(doc, true, run.state);
       if (!L.archiveUsable(u.archive, u.transcript, prompts.rules)) {
         const archive = await run.extract(u.transcript!, prompts, model, u.audioSec ?? 0);
         run.state.blocks = {};

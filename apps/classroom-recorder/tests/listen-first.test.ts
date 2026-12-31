@@ -24,7 +24,7 @@ const summary = JSON.stringify({
   report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "本课已学习", evidence: "老师讲解复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
 });
 const archive = {
-  segments: [{ start: 0, end: 600, kind: "讲解", title: "复述", detail: "练习复述" }, { start: 600, end: 1200, kind: "练习", title: "造句", detail: "用新词造句" }],
+  segments: [{ start: 0, end: 600, kind: "讲解", focus: "复述", line: 1, title: "复述", detail: "练习复述" }, { start: 600, end: 1200, kind: "练习", title: "造句", detail: "用新词造句" }],
   moments: [], facts: [], stats: { first: 0, last: 1200, learn: 1200, brk: 0, chat: 0, share: 1 },
 };
 const base = {
@@ -69,7 +69,7 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH" && o.markFails && body!.includes("summaryModel")) return ok({ message: "upstream" }, 503);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
-      if (url.includes("lockedUntil=lt.")) Object.assign(lesson, JSON.parse(body!));
+      if (url.includes("lockedUntil=lt.") || body?.includes('"summaryModel"')) Object.assign(lesson, JSON.parse(body!));
       if (url.includes("select=contentRevision")) {
         const rev = Number(lesson.contentRevision ?? 0);
         const patch = JSON.parse(body!);
@@ -540,10 +540,92 @@ test("管理员重试只补四块中失败的一块，合并归章失败也不�
   handler=(url,method,body)=>url.startsWith("https://ai/") && body!.includes("归成") && failures++<2
     ? Response.json({}, {status:503}) : normal(url,method,body);
   await main({action:"tick",lessonId:merged._id});
-  assert.ok(patches(mergeCalls).some(p=>p.stage==="failed"));
-  const before=ai(mergeCalls).length;
-  await retry(merged._id);
-  const after=ai(mergeCalls).slice(before);
-  assert.ok(after.length && after.every(c=>c.body!.includes("归成")));
+  // 归章连续两次 503 后确定性由程序生成章节，直接完成且不重写草稿
+  assert.equal(failures, 2);
+  assert.ok(!patches(mergeCalls).some(p=>p.stage==="failed"));
   assert.ok(patches(mergeCalls).some(p=>p.stage==="done"));
+});
+
+test("Step 四块内容均不合格，续跑仅用 DeepSeek 纠错并完成报告", async t => {
+  process.env.SUMMARY_MODEL = "step-5";
+  process.env.STEPFUN_API_KEY = "offline";
+  t.after(()=>{ delete process.env.SUMMARY_MODEL; delete process.env.STEPFUN_API_KEY; });
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const transcript = Array.from({length:40},(_,i)=>{
+    const minute = Math.floor(i/10)*25 + i%10*2;
+    return `[老师 ${minute}:00-${minute+1}:00] 复述`;
+  }).join("\n");
+  const calls = fakeCloud({...base,transcript});
+  const inner = handler;
+  let steps = 0, repairs = 0;
+  handler = (url,method,body)=>{
+    if (url.includes("step_plan")) {
+      if (++steps===4) t.mock.timers.tick(250_000);
+      return Response.json({choices:[{message:{content:"{}"}}]});
+    }
+    if (url.startsWith("https://ai/") && body!.includes("切成环节")) {
+      repairs++;
+      const prompt = JSON.parse(body!).messages[0].content;
+      assert.match(prompt,/注意：segments/);
+      const start = Number(prompt.match(/^\[老师 (\d+):/m)[1]);
+      const segments = [{kind:"讲解",title:"复述",start:start+":00",end:(start+25)+":00"}];
+      return Response.json({choices:[{message:{content:JSON.stringify({segments})}}]});
+    }
+    return inner(url,method,body);
+  };
+  await main({action:"tick",lessonId:"recA"});
+  assert.deepEqual([steps,repairs],[4,0]);
+  assert.ok(patches(calls).some(p=>p.reportRun?.fallback));
+  assert.ok(!patches(calls).some(p=>p.stage==="failed"));
+  await main({action:"tick",lessonId:"recA"});
+  assert.deepEqual([steps,repairs],[4,4]);
+  assert.ok(patches(calls).some(p=>p.summaryModel==="mixed"));
+  assert.ok(patches(calls).some(p=>p.stage==="done"));
+});
+
+test("正式课写作纠错跨 tick 时不丢提示，第二次仍能清理 A7 并发布",async t=>{
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const calls = fakeCloud(base);
+  const inner = handler;
+  const requests: string[] = [];
+  handler=(url,method,body)=>{
+    if (url.startsWith("https://ai/") && !/切成环节|归成/.test(body!)) {
+      requests.push(body!);
+      if (requests.length===1) t.mock.timers.tick(250_000);
+      const data=JSON.parse(summary);
+      data.parentSummary+=requests.length===1?" 联系 teacher@example.com":"今天专注度很高。";
+      return Response.json({choices:[{message:{content:JSON.stringify(data)}}]});
+    }
+    return inner(url,method,body);
+  };
+  await main({action:"tick",lessonId:"recA"});
+  assert.equal(requests.length,1);
+  const saved=patches(calls).find(p=>p.reportRun?.writingRetry)?.reportRun;
+  assert.equal(saved.tries.writing,1);
+  assert.doesNotMatch(JSON.stringify(saved),/teacher@example/);
+  await main({action:"tick",lessonId:"recA"});
+  assert.equal(requests.length,2);
+  assert.match(JSON.parse(requests[1]).messages.at(-1).content,/上次.*联系方式/);
+  assert.doesNotMatch(requests[1],/teacher@example/);
+  assert.equal(patches(calls).find(p=>p.summary)?.summary,JSON.parse(summary).parentSummary);
+  assert.ok(patches(calls).some(p=>p.stage==="done"));
+});
+
+test("归章预留时课程版本冲突直接停下，不降级发布",async()=>{
+  const calls=fakeCloud(base);
+  const inner=handler;
+  let conflicts=0;
+  handler=(url,method,body)=>{
+    if(method==="PATCH" && url.includes("select=contentRevision") && JSON.parse(body!).reportRun?.tries.chapters){
+      conflicts++;
+      return Response.json([]);
+    }
+    return inner(url,method,body);
+  };
+  await main({action:"tick",lessonId:"recA"});
+  assert.equal(conflicts,1);
+  assert.ok(!patches(calls).some(p=>p.stage==="done" || p.stage==="failed"));
+  assert.ok(!ai(calls).some(c=>c.body!.includes("归成")));
 });

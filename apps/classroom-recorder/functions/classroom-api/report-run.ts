@@ -1,17 +1,43 @@
 import * as L from "../../src/server/logic";
-import { checkInput } from "../../src/server/report-evidence";
+import { ArchiveError, checkInput } from "../../src/server/report-evidence";
 
 export class ReviewRequired extends Error {
-  constructor(reason: string) { super("待核对：" + reason); }
+  constructor(reason: string) {
+    super("待核对：" + reason);
+    console.warn("报告生成", { code: "REVIEW_REQUIRED", reason });
+  }
 }
 export class NeedMoreTime extends Error {}
 
+type Issue = { code: string; reason: string };
 export type RunState = {
   key: string;
   tries: Record<string, number>;
   blocks: Record<string, string>;
+  issues?: Record<string, Issue>;
+  fallback?: boolean;
+  writingRetry?: L.WritingRetryState;
+  chapterRepair?: { problem: string; chapters: L.Chapter[] };
   draft?: Awaited<ReturnType<typeof L.writeSummary>>;
 };
+
+// JSON 解析异常和上游错误正文可能包含转写或模型输出，只取已知的错误类别。
+function diagnose(error: unknown, parsing: boolean): Issue {
+  if (parsing) {
+    if (error instanceof ArchiveError) return { code: "ARCHIVE", reason: error.message };
+    return { code: "JSON", reason: "请输出完整的档案 JSON" };
+  }
+  const message = error instanceof Error ? error.message : "";
+  const status = message.match(/^(?:(?:大模型|step-5 )调用失败：|HTTP )?([45]\d\d)\b/)?.[1];
+  if (status) return { code: "HTTP_" + status, reason: "模型请求失败 " + status };
+  if (error instanceof Error && ["TimeoutError","AbortError"].includes(error.name))
+    return { code: "TIMEOUT", reason: "模型请求超时" };
+  if (/^(模型输出被截断|step-5 调用失败：200 length)/.test(message))
+    return { code: "TRUNCATED", reason: "模型输出被截断" };
+  return { code: "TRANSPORT", reason: "模型请求失败" };
+}
+
+const unit = (key: string) => key === "writing" ? "写作" : key === "chapters" ? "归章" : "第 " + key.split("/")[1] + " 块";
 
 /** 一份生成任务的实际模型请求。初次、重发、换模型和跨调用续跑共享额度。 */
 export class ReportRun {
@@ -25,12 +51,23 @@ export class ReportRun {
     this.state = previous?.key === key ? previous : { key, tries: {}, blocks: {} };
   }
 
-  async reserve(keys: string[]) {
-    const { tries } = this.state;
-    const used = Object.values(tries).reduce((n, v) => n + v - 1, 0);
-    if (keys.some(k => tries[k] >= 2) || used + keys.filter(k => tries[k]).length > 2) {
+  private failed(key: string, issue: Issue) {
+    (this.state.issues ??= {})[key] = issue;
+    this.state.fallback = true;
+    console.warn("报告生成", { unit: unit(key), attempt: this.state.tries[key], ...issue });
+  }
+
+  private async reserve(keys: string[], isExtract = false) {
+    const { tries, issues } = this.state;
+    // 合并课的源课也共享最多四次提取补发；单块上限 2 次天然约束小课补发次数；写作和归章各保留一次。
+    const used = Object.keys(tries).filter(k => k.includes("/") && tries[k] >= 2).length;
+    const left = Math.max(0, 4 - used);
+    const retries = keys.filter(k => tries[k]);
+    const unitExhausted = retries.some(k => tries[k] >= 2);
+    if (unitExhausted || (isExtract && retries.length > left)) {
       await this.save(this.state);
-      throw new ReviewRequired("请求预算已用完，请检查 " + keys.join("、"));
+      const reasons = retries.map(k => unit(k) + " " + (issues?.[k]?.reason ?? "未取得有效结果"));
+      throw new ReviewRequired((!unitExhausted && isExtract ? "提取补发剩余 " + left + " 次，" : "") + reasons.join("；"));
     }
     if (this.remaining() < 40_000) {
       await this.save(this.state);
@@ -42,13 +79,24 @@ export class ReportRun {
 
   // 写作和章节本身各有一次格式修复机会。传输失败的补发也占用同一个名额。
   model(key: "writing" | "chapters", chat: L.Chat): L.Chat {
+    let returned = false;
     return async (...args) => {
-      await this.reserve([key]);
-      try { return await chat(...args); }
-      catch (e) {
-        if (e instanceof NeedMoreTime || this.deferTransportRetry) throw e;
+      if (returned) this.failed(key, { code: "CONTENT", reason: "首次输出未通过内容校验" });
+      for (;;) {
         await this.reserve([key]);
-        return chat(...args);
+        try {
+          const raw = await chat(...args);
+          returned = true;
+          return raw;
+        } catch (e) {
+          if (e instanceof NeedMoreTime) throw e;
+          const issue = diagnose(e, false);
+          this.failed(key, issue);
+          if (!this.deferTransportRetry && this.state.tries[key] < 2) continue;
+          await this.save(this.state);
+          if (this.state.tries[key] >= 2) throw new ReviewRequired(unit(key) + " " + issue.reason);
+          throw new Error(issue.reason);
+        }
       }
     };
   }
@@ -63,51 +111,57 @@ export class ReportRun {
     const pending = chunks.flatMap((_,i) => blocks[keys[i]] ? [] : [i]);
     for (let offset = 0; offset < pending.length; offset += 4) {
       let batch = pending.slice(offset, offset + 4);
-      const issues = new Map<number, string>();
       while (batch.length) {
-        await this.reserve(batch.map(i => keys[i]));
-        // 不在单块里面递归并发重试。等本批全部结束，保存成功块，再判断能否补余下的块。
+        await this.reserve(batch.map(i => keys[i]), true);
         const results = await Promise.allSettled(batch.map(async i => {
-          const prompt = L.archivePrompt(chunks[i], prompts.rules, issues.get(i));
-          const raw = await chat([{ role: "user", content: prompt }], true, 8000);
+          const key = keys[i];
+          const prior = this.state.issues?.[key];
+          const hint = prior && (prior.code === "ARCHIVE" || prior.code === "JSON") ? prior.reason : "";
+          const prompt = L.archivePrompt(chunks[i], prompts.rules, hint);
+          let parsing = false;
           try {
-            const a = L.parseArchive(raw, chunks[i]);
-            // 暂存通过校验的结构化字段，丢弃模型的附加文本。合并时依据全课行号重新绑定。
+            const raw = await chat([{ role: "user", content: prompt }], true, 8000);
+            parsing = true;
+            // 只暂存校验通过的纠错短引，合并时依据全课行号重新绑定。
+            const quotes = new Map<L.Segment, string>();
+            const a = L.parseArchive(raw, chunks[i], quotes);
             const time = (t: number) => Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
             const item = (v: L.Archive["facts"][number]) => ({ ...v, time: time(v.time) });
-            blocks[keys[i]] = JSON.stringify({
-              segments: a.segments.map(s => ({ ...s, start: time(s.start), end: time(s.end) })),
+            blocks[key] = JSON.stringify({
+              segments: a.segments.map(s => ({ ...s, quote: quotes.get(s), start: time(s.start), end: time(s.end) })),
               moments: a.moments.map(item), facts: a.facts.map(item),
             });
-          }
-          catch (e) {
-            issues.set(i, e instanceof SyntaxError ? "请输出完整 JSON" : (e as Error).message);
+            delete this.state.issues?.[key];
+          } catch (e) {
+            if (!(e instanceof NeedMoreTime)) this.failed(key, diagnose(e, parsing));
             throw e;
           }
         }));
+        for (const result of results) {
+          if (result.status === "rejected" && result.reason instanceof NeedMoreTime) {
+            await this.save(this.state);
+            throw result.reason;
+          }
+        }
         batch = batch.filter((_, i) => results[i].status === "rejected");
-        if (batch.length && batch.some(i => this.state.tries[keys[i]] >= 2)) {
-          await this.save(this.state);
-          const i = batch[0];
-          throw new ReviewRequired(`${source} 第 ${i+1} 块，${issues.get(i) ?? "模型请求失败"}`);
+      }
+    }
+    try {
+      const archive = L.parseArchive(keys.map(k => blocks[k]), text);
+      for (const {chunk,line,offset} of fragments) {
+        const segment = archive.segments.find(s=>s.line===line);
+        const part = L.parseArchive(blocks[keys[chunk]],chunks[chunk]);
+        for (const {focus, line: local} of part.segments) {
+          if (!focus || !local) continue;
+          if (!segment) throw new ArchiveError("长句分片的教学依据无法关联原句");
+          if (segment.focus !== focus) (segment.continuations ??= []).push({focus,line,offset});
         }
       }
-    }
-    let archive: L.Archive;
-    try { archive = L.parseArchive(keys.map(k => blocks[k]), text); }
-    catch (error) {
+      return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(text), promptSrc: L.archiveSrc(prompts.rules) };
+    } catch (error) {
+      for (const key of keys) delete blocks[key];
       await this.save(this.state);
-      throw new ReviewRequired("拼接档案未通过核对，" + (error as Error).message);
+      throw new ReviewRequired("拼接档案未通过核对，" + diagnose(error, true).reason);
     }
-    for (const {chunk,line,offset} of fragments) {
-      const segment = archive.segments.find(s=>s.line===line);
-      const part = L.parseArchive(blocks[keys[chunk]],chunks[chunk]);
-      for (const {focus, line: local} of part.segments) {
-        if (!focus || !local) continue;
-        if (!segment) throw new ReviewRequired("长句分片的教学依据无法关联原句");
-        if (segment.focus !== focus) (segment.continuations ??= []).push({focus,line,offset});
-      }
-    }
-    return { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(text), promptSrc: L.archiveSrc(prompts.rules) };
   }
 }

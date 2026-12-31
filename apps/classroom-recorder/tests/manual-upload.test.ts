@@ -567,6 +567,8 @@ function mockCloud(t: TestContext) {
     deleted: [] as string[],
     aiFails: false,
     writingFails: false,
+    chapterFails: false,
+    chapterCalls: 0,
     loseOnPublish: false,
   };
   t.mock.method(feishu(), "getRecord", async () => {
@@ -636,6 +638,10 @@ function mockCloud(t: TestContext) {
       if (message.includes("切成环节")) {
         const archive = { segments: [{ start: "00:00", end: "10:00", kind: "讲解", title: "复述", detail: "练习复述" }], facts: [], moments: [] };
         return Response.json({ choices: [{ message: { content: JSON.stringify(archive) } }] });
+      }
+      if (message.includes("归成")) {
+        state.chapterCalls++;
+        if (state.chapterFails) return Response.json({}, { status: 503 });
       }
       if (state.writingFails && !message.includes("归成")) return Response.json({}, { status: 503 });
       const out = message.includes("归成")
@@ -955,7 +961,7 @@ test("总结失败从已存档案续跑，完整发布后才发给归属老师�
     audioSec: 600,
     archive: {
       rules: L.ARCHIVE_RULES, src: L.archiveSrc("[老师 00:00-10:00] 练习复述"), promptSrc: L.archiveSrc(L.DEFAULT_PROMPTS.rules),
-      segments: [{ start: 0, end: 600, kind: "讲解", title: "复述", detail: "练习复述" }],
+      segments: [{ start: 0, end: 600, kind: "讲解", focus: "复述", line: 1, title: "复述", detail: "练习复述" }],
       moments: [],
       facts: [],
       stats: { first: 0, last: 600, learn: 600, brk: 0, chat: 0, share: 1 },
@@ -1634,4 +1640,23 @@ test("手动替换重抽旧档案，写作 503 后不得以旧候选发布", asy
   assert.deepEqual([publishes(), dm.mock.callCount()], [1, 1]);
   assert.equal(state.task.summary, "今天练习复述。");
   assert.equal(state.task.report.topic, "复述");
+});
+
+test("手动上传归章跨轮次连续两次 503，保留草稿并由程序归章，只发布一次", async t => {
+  const state = mockCloud(t);
+  Object.assign(process.env, { AI_API_KEY: "offline", AI_MODEL: "offline", AI_BASE_URL: "https://offline.invalid" });
+  const dm = t.mock.method(feishu(), "sendMessage", async () => ({}));
+  Object.assign(state.task, {
+    status: "summarizing", asrTaskId: 2, audioSec: 600, styleAt: 100,
+    transcript: "[老师 00:00-10:00] 练习复述",
+  });
+  state.chapterFails = true;
+  await manual.processManualUpload(uid);
+  assert.equal(state.task.reportRun.draft.parentSummary, "今天练习复述。");
+  assert.deepEqual([state.chapterCalls, state.task.attempts, dm.mock.callCount()], [1, 1, 0]);
+  state.writingFails = true;
+  await manual.processManualUpload(uid);
+  assert.equal(state.task.status, "published");
+  assert.equal(state.task.report.chapters[0].title, "复述");
+  assert.deepEqual([state.chapterCalls, dm.mock.callCount(), state.calls.filter(c => c.includes("publish_manual_upload")).length], [2, 1, 1]);
 });

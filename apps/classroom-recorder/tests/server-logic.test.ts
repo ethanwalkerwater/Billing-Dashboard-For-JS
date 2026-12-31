@@ -872,11 +872,13 @@ test("原话按学习环节过滤，合并课移到各节时间线上，课前�
 });
 
 test("教学原话进入两份报告的共同输入，核验知识点时间；宽松重试仍拦截空洞长课", async () => {
-  const t = Array.from({ length: 40 }, (_, i) => `[学生 21:${10+i}-21:${11+i}] 回答${i}`).join("\n");
+  const t = Array.from({ length: 40 }, (_, i) => `[学生 21:${10+i}-21:${11+i}] 配方法回答${i}`).join("\n");
   const a = L.parseArchive(JSON.stringify(archiveJson()));
   const p = L.withStyle(L.DEFAULT_PROMPTS, { parent: "给家长写一封信" });
   const data = validJson();
-  Object.assign(data.report.mastery[0], { time: "21:10" });
+  Object.assign(a.segments[2], { focus: "配方法", line: 1 });
+  data.report.content = ["配方法"];
+  Object.assign(data.report.mastery[0], { time: "21:10", status: "本课已学习", evidence: "讨论配方法" });
   const out = await L.writeSummary(async messages => {
     assert.match(messages[1].content, /回答0[\s\S]*回答39/);
     return JSON.stringify(data);
