@@ -3,7 +3,7 @@ import { openReview, closeReview } from './review';
 import { call, isMeeting, leftMin, on, onLevel, subscribe, type AppState, type Lesson } from './bridge';
 import { addDays, dateLabel, esc, holdToEnd, MIC_SVG, ordered, shanghaiToday, tick } from './format';
 import { mountPlayer, playerHtml, playerKey, releasePlayer } from './player';
-import { SHARED_WAIT, summaryFailureNote } from './player-note';
+import { SHARED_WAIT, summaryFailureNote, mergeProgressHtml } from './player-note';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.className = 'main';
@@ -253,8 +253,7 @@ function renderDetail(l: Lesson | undefined) {
       <div class="acts"><button class="primary" data-act="pause">暂停</button><button class="ghost" data-act="stop">结束录制</button></div></div>
       <p class="empty">可以关掉这个窗口，录音会继续；屏幕顶部的胶囊会一直陪着你。</p>`;
   } else if (l.kind === 'merged' && l.status !== 'done') {
-    body = `<div class="hero"><div class="sub lead">${!busy && l.status === 'failed' ? '合并反馈未完成' : '正在合并课堂反馈…'}</div>
-      <div class="sub">${busy ? '大约 15 秒；不用重新转写，直接用各节已经整理好的课堂记录' : l.status === 'failed' ? '生成没成功，可以点「重新选课程」再试一次' : '生成没成功，云端会在 30 分钟内自动重试；也可以点「重新选课程」再试一次'}</div>${busy ? '' : '<div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div>'}</div>`;
+    body = mergeProgressHtml(l.status, busy);
   } else if (l.status === 'failed') {
     body = `<div class="hero"><div class="sub lead">没能生成总结</div><div class="sub">${summaryFailureNote(Boolean(player))}</div></div>`;
   } else if (l.status === 'processing' && l.uploadFailed) {

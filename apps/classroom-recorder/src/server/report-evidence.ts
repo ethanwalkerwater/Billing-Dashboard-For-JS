@@ -111,7 +111,7 @@ export function requiredTopics(a: Archive) {
 
 const answer = (l: Line) => l.who === "学生" && !/^(?:嗯+|哦+|好[的吧]?|是[的啊]?|对[的啊]?|行|OK|yes|知道了|明白了|听懂了|没[有懂]?|不会|不知道)[。！!,.，？?]*$/i.test(l.text.trim()) && !privateText(l.text);
 const noAnswer = /(?:不知[道晓]|不会|不懂|不明白|没听懂|没弄懂|没学会|没想出来|不确定|不清楚|忘了|不知道怎么|做不出来|算不出来)|(?:do not|don['’]?t) know|not sure|no idea/i;
-const claims = /独立(?:完成|解出|答对|掌握|解决|做对)|(?:已经?|基本|完全|熟练)掌握|掌握了|自行(?:完成|解出|答对)/;
+export const claims = /独立(?:完成|解出|答对|掌握|解决|做对)|(?:已经?|基本|完全|熟练)掌握|掌握了|自行(?:完成|解出|答对)/;
 
 export class MissingContent extends Error {
   constructor(readonly field: "parentSummary" | "report" | "both", parent: string[], report: string[]) {

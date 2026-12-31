@@ -1611,7 +1611,11 @@ function generationRun(doc: LessonDoc, prompts: L.Prompts) {
 }
 
 async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc> | null> {
-  if (step.action === "retry") return { stage: step.stage };
+  if (step.action === "retry") {
+    // 只有管理员重试会将失败次数归零。领取租约后刷新额度，保留同版已验收的块和草稿。
+    if (doc.attempts === 0 && doc.reportRun) return { stage: step.stage, reportRun: { ...doc.reportRun, tries: {} } };
+    return { stage: step.stage };
+  }
   if (step.action === "incomplete") return { stage: "empty", error: doc.finish ? "录音分段未传齐" : "未收到录音结束清单" };
   if (step.action === "direct") {
     const name = `${doc._id}/${L.AUDIO_FILE}`;
@@ -1886,8 +1890,11 @@ async function processLesson(id: string, deadline: number) {
       await save({ stage: "failed", failedStage: "summarizing", attempts: L.MAX_ATTEMPTS, error: "SOURCES_CHANGED" });
       return;
     }
-    const reason = error instanceof MissingContent ? "正文缺少教学依据，请核对" + error.field :
-      doc.stage === "summarizing" && !(error instanceof ReviewRequired) ? "报告生成未通过，检查提取、正文或章节" : (error as Error).message?.slice(0, 500) ?? String(error);
+    const reason = error instanceof MissingContent
+      ? "正文缺少教学依据，请核对" + ({ parentSummary: "家长总结", report: "学情报告", both: "家长总结和学情报告" })[error.field]
+      : doc.stage === "summarizing" && !(error instanceof ReviewRequired)
+        ? "报告生成未通过，检查提取、正文或章节"
+        : (error as Error).message?.slice(0, 500) ?? String(error);
     console.error("处理失败", id, reason);
     const attempts = error instanceof ReviewRequired ? L.MAX_ATTEMPTS : (doc.attempts ?? 0) + 1;
     await save({ stage: "failed", failedStage: doc.stage as Stage, attempts, error: reason });
@@ -2771,7 +2778,7 @@ async function adminRoute(method: string, path: string, event: HttpEvent, query:
         : { diar: { ...row.diar, tencentSubmit: "ok" as const }, asrTaskId: taskId, stage: "transcribing" as const, attempts: 0 };
       if (!(await pg("PATCH", LESSONS, `${unsure}&select=_id`, { ...patch, updatedAt: Date.now() })).length) return fail(409, "NOT_UNSURE", "这节课已经不在待核对状态，请刷新");
     }
-    await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed&activeManualUploadId=is.null&lockedUntil=lt.${Date.now()}`, { attempts: 0, reportRun: null }, "return=minimal");
+    await pg("PATCH", LESSONS, `_id=${eq(m[1])}&stage=eq.failed&activeManualUploadId=is.null&lockedUntil=lt.${Date.now()}`, { attempts: 0 }, "return=minimal");
     // 从失败的那一步重跑：投给另一次调用（step-5 写总结约 50 s，会撞后台页面的超时）；投不出去才在本次请求里跑 40 秒，没跑完的交给回调 / 定时器
     if (!(await dispatchTick(m[1]))) await processLesson(m[1], Date.now() + 40_000);
     return json(200, { ok: true });

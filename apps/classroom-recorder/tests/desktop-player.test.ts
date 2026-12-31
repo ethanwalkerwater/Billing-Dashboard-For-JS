@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Lesson } from "../src/desktop/bridge";
-import { clock, summaryFailureNote, playerNote, quietSpans, type LocalInfo } from "../src/desktop/player-note";
+import { clock, mergeProgressHtml, summaryFailureNote, playerNote, quietSpans, type LocalInfo } from "../src/desktop/player-note";
 
 const lesson = (p: Partial<Lesson> = {}) => ({ id: "recA", status: "processing", localSec: 3130, ...p }) as Lesson;
 const info = (p: Partial<LocalInfo> = {}): LocalInfo => ({ sec: 3130, levels: Array(3130).fill(60), bad: [], note: "", pauses: [], ...p });
@@ -62,4 +62,11 @@ test("待核对和耗尽重试都显示处理方式，不猜测重试次数", ()
     assert.match(note, /已通知管理员.*飞书/);
     assert.equal(note.includes("可以先听"), local);
   }
+});
+test("合并任务重开后仍在处理，终局失败才提示重新选择", () => {
+  for (const html of [mergeProgressHtml("processing", false), mergeProgressHtml("failed", true)]) {
+    assert.match(html, /正在合并/);
+    assert.doesNotMatch(html, /失败|没成功|merge-again/);
+  }
+  assert.match(mergeProgressHtml("failed", false), /合并反馈未完成.*merge-again/);
 });

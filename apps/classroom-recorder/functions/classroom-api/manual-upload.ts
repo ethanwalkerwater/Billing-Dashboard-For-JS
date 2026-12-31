@@ -74,6 +74,7 @@ type Upload = {
   lesson: Lesson;
   studentIds?: string[];
   assembledHash?: string;
+  summary?: string | null;
   report?: L.LessonDoc["report"];
   promptVersion?: number;
   styleAt?: number | null;
@@ -978,7 +979,7 @@ export async function processManualUpload(uploadId: string) {
       await patch({ transcript: await withRoles(text), status: "summarizing", attempts: 0, errorCode: null, error: "" });
     }
     failure = "SUMMARY_FAILED";
-    if (!u.report || !L.archiveUsable(u.archive, u.transcript)) {
+    if (!u.summary || !u.report || !L.archiveUsable(u.archive, u.transcript)) {
       const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId, summaryModel: u.summaryModel };
       const { prompts, version, styleAt } = await lessonPrompts(u.teacherOpenId);
       const model = reportModel(doc, true);
@@ -987,7 +988,8 @@ export async function processManualUpload(uploadId: string) {
       if (!L.archiveUsable(u.archive, u.transcript, prompts.rules)) {
         const archive = await run.extract(u.transcript!, prompts, model, u.audioSec ?? 0);
         run.state.blocks = {};
-        await patch({ archive, reportRun: run.state, summaryModel: doc.summaryModel });
+        // 只清理手动任务中的旧候选，避免写作失败后把旧正文和新档案一起发布。
+        await patch({ archive, summary: null, report: null, reportRun: run.state, summaryModel: doc.summaryModel });
       }
       if (!L.learnSegments(u.archive!).length) {
         await stop("EMPTY_RECORDING", "没有可用于生成课堂总结的学习环节");

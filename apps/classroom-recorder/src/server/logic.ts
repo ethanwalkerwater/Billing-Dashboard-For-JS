@@ -1,4 +1,4 @@
-import { bindEvidence, requiredTopics, checkWriting, checkVisible, MissingContent, privateText } from "./report-evidence";
+import { bindEvidence, requiredTopics, checkWriting, checkVisible, claims, MissingContent, privateText } from "./report-evidence";
 import { createHash } from "node:crypto";
 
 import { coverage, seconds, timedLine, timedLines } from "../transcript-coverage";
@@ -1310,6 +1310,8 @@ export function buildChapters(raw: string, archive: Archive, points: string[]): 
     const topics = learn.slice(c.from, c.to + 1).flatMap(s => s.focus ? [s.focus] : []);
     const point = c.cat === "学习规划" ? PLAN_POINT : !topics.length ? (archive.rules === ARCHIVE_RULES || archive.parts ? "课堂学习" : lastPoint) :
       new Set(topics).size > 1 ? "课堂学习" : points.find(p => p === c.point && topics.some(t => p.includes(t) || t.includes(p))) ?? topics[0];
+    // 归章不接收作答证据，标题只描述教学主题。
+    if (claims.test(c.title)) c.title = topics.find(t => !claims.test(t)) ?? "课堂学习";
     if (!full) return { start: learn[c.from].start, end: learn[c.to].end, real: secs(c), cat: c.cat, title: c.title, point };
     const start = i ? learn[c.from].start : archive.stats.first;
     const next = i < cs.length - 1 ? learn[cs[i + 1].from].start : archive.stats.last;

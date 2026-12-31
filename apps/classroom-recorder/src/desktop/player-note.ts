@@ -65,3 +65,9 @@ export function playerNote(l: Lesson, info: LocalInfo | null, online: boolean): 
   if (l.status === 'processing') return { text: '正在整理课堂内容，总结好了会出现在上面', warn: false };
   return null;
 }
+
+export function mergeProgressHtml(status: Lesson['status'], busy: boolean) {
+  return !busy && status === 'failed'
+    ? '<div class="hero"><div class="sub lead">合并反馈未完成</div><div class="sub">请重新选课程再试一次。</div><div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div></div>'
+    : '<div class="hero"><div class="sub lead">正在合并课堂反馈…</div><div class="sub">完成后可在这里查看。</div></div>';
+}

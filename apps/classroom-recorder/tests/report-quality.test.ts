@@ -268,3 +268,39 @@ test("家长总结、知识点、作业拦截连续和分隔号码",async()=>{
     assert.throws(()=>L.assembleReport(L.parseSummary(JSON.stringify(good()),[]).report,a,"{}"),/联系方式/);
   }
 });
+test("纯教师讲解的章节不能新增学生独立完成的判断", async () => {
+  const {writeReport}=await import("../functions/classroom-api/index");
+  const source="[老师 00:00-05:00] 力矩讲解";
+  const archive=L.parseArchive(JSON.stringify({segments:[{kind:"讲解",title:"力矩",start:"00:00",end:"05:00"}]}),source);
+  const data=good();
+  data.parentSummary="本课学习力矩。";
+  data.report.content=["老师讲解力矩"];
+  data.report.mastery[0].name="力矩";
+  let calls=0;
+  const out=await writeReport(meta,archive,prompts,async()=>JSON.stringify(++calls===1 ? data : {
+    chapters:[{from:0,to:0,title:"学生独立完成力矩计算",cat:"例题精讲",point:"力矩"}],
+  }),[source]);
+  assert.equal(calls,2);
+  assert.equal(out.report.chapters?.[0].title,"力矩");
+  assert.equal(out.parentSummary,data.parentSummary);
+  assert.deepEqual(out.report.content,data.report.content);
+});
+
+test("默认版式只有第一段学习内容能证明家长总结覆盖主题", async () => {
+  for (const section of [1, 2, 4]) {
+    const archive = parse();
+    const data = good();
+    const topics = "条件概率、正态分布和力矩";
+    const homework = section === 4 ? "复习" + topics : "复习例题";
+    archive.facts = [{ time: 9000, type: "作业", text: homework }];
+    data.parentSummary = [
+      "1️⃣ 本节学习内容\n学习" + (section === 1 ? topics : "例题"),
+      "2️⃣ 课堂表现与掌握情况\n听讲并记录" + (section === 2 ? topics : "步骤"),
+      "3️⃣ 后续建议\n先核对符号。",
+      "4️⃣ 课后任务\n" + homework,
+    ].join("\n\n");
+    const result = L.writeSummary(async () => JSON.stringify(data), meta, archive, L.DEFAULT_PROMPTS, [transcript]);
+    if (section === 1) assert.match((await result).parentSummary, /1️⃣ 本节学习内容\n学习条件概率/);
+    else await assert.rejects(result, /家长总结正文缺少.*条件概率/);
+  }
+});

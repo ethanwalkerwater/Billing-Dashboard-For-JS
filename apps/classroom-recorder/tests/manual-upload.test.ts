@@ -566,6 +566,7 @@ function mockCloud(t: TestContext) {
     garbage: [key],
     deleted: [] as string[],
     aiFails: false,
+    writingFails: false,
     loseOnPublish: false,
   };
   t.mock.method(feishu(), "getRecord", async () => {
@@ -628,6 +629,7 @@ function mockCloud(t: TestContext) {
         const archive = { segments: [{ start: "00:00", end: "10:00", kind: "讲解", title: "复述", detail: "练习复述" }], facts: [], moments: [] };
         return Response.json({ choices: [{ message: { content: JSON.stringify(archive) } }] });
       }
+      if (state.writingFails && !message.includes("归成")) return Response.json({}, { status: 503 });
       const out = message.includes("归成")
         ? { chapters: [{ from: 0, to: 0, cat: "新知讲解", title: "练习", point: "复述" }] }
         : {
@@ -1597,4 +1599,31 @@ test("网页和桌面并发保存相同总结基线时只有一次成功，旧�
   assert.equal(state.doc.editedSummary, responses[0].status === 200 ? "网页" : "桌面");
   assert.equal((await save("", "旧桌面")).status, 200);
   assert.equal(state.doc.editedSummary, "旧桌面");
+});
+test("手动替换重抽旧档案，写作 503 后不得以旧候选发布", async t => {
+  const state = mockCloud(t);
+  Object.assign(process.env, { AI_API_KEY: "offline", AI_MODEL: "offline", AI_BASE_URL: "https://offline.invalid" });
+  const dm = t.mock.method(feishu(), "sendMessage", async () => ({}));
+  const original = { reportToken: "原链接", editedSummary: "教师手改稿" };
+  state.doc = { ...original };
+  Object.assign(state.task, {
+    status: "summarizing", isReplace: true, asrTaskId: 2, audioSec: 600, styleAt: 100,
+    transcript: "[老师 00:00-10:00] 练习复述", archive: { rules: 2 },
+    summary: "旧稿只打印", report: { topic: "打印" },
+  });
+  const publishes = () => state.calls.filter(c => c.includes("publish_manual_upload")).length;
+  state.writingFails = true;
+  await manual.processManualUpload(uid);
+  assert.equal(state.task.archive.rules, L.ARCHIVE_RULES);
+  assert.equal(state.task.attempts, 1);
+  assert.deepEqual([state.task.summary, state.task.report], [null, null]);
+  assert.deepEqual(state.doc, original);
+  assert.deepEqual([publishes(), dm.mock.callCount()], [0, 0]);
+  state.writingFails = false;
+  await manual.processManualUpload(uid);
+  await manual.processManualUpload(uid);
+  assert.equal(state.task.status, "published");
+  assert.deepEqual([publishes(), dm.mock.callCount()], [1, 1]);
+  assert.equal(state.task.summary, "今天练习复述。");
+  assert.equal(state.task.report.topic, "复述");
 });

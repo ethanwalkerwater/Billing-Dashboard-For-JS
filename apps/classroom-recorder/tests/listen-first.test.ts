@@ -57,6 +57,7 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     // 发私信前回查课表定收件名单（课表没读到不算送达）：这节只有唐老师
     if (url.includes("/tables/table/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: ["唐"] } } } });
     if (url.includes("/open-apis/im/v1/messages")) return o.feishuFails ? ok({ code: 230002, msg: "bot not in chat" }) : ok({ code: 0, data: {} });
+    if (url.includes("/rdb/rest/classroom_admin_sessions")) return ok([{openId:"ou_boss0000001",expiresAt:Date.now()+60000}]);
     if (url.includes("/rdb/rest/classroom_sessions")) return ok([{ _id: sha256("tok"), openId: o.sessionOpenId ?? TEACHER, name: "唐老师", scheduleName: "唐" }]);
     // 用老师自己的写法（不套标准版式的段名校验），测的是流水线顺序，不是总结格式
     if (url.includes("/rdb/rest/classroom_teacher_styles")) return ok([{ teacherOpenId: TEACHER, teacherName: "唐老师", parent: "写成一封信", updatedAt: 100, updatedBy: "唐老师" }]);
@@ -67,7 +68,7 @@ function fakeCloud(lesson: Record<string, unknown>, o: { feishuFails?: boolean; 
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH" && o.markFails && body!.includes("summaryModel")) return ok({ message: "upstream" }, 503);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "GET") return ok([url.includes("select=notify,notifiedAt") ? { notify: o.raceNotify } : lesson]);
     if (url.includes("/rdb/rest/classroom_lessons") && method === "PATCH") {
-      if (url.includes("lockedUntil=lt.")) lesson.lockedUntil = JSON.parse(body!).lockedUntil;
+      if (url.includes("lockedUntil=lt.")) Object.assign(lesson, JSON.parse(body!));
       if (url.includes("select=contentRevision")) {
         const rev = Number(lesson.contentRevision ?? 0);
         const patch = JSON.parse(body!);
@@ -425,7 +426,7 @@ test("验收失败或写入时人工版本变化，不能发布或通知", async
     await main({action:"tick",lessonId:"recA"});
     assert.equal(messages(calls).length,0);
     assert.ok(!patches(calls).some(p=>p.summary || p.stage==="done" || p.notify));
-    if (!conflict) assert.ok(patches(calls).some(p=>p.stage==="failed"));
+    if (!conflict) assert.equal(patches(calls).find(p => p.stage === "failed")?.error, "正文缺少教学依据，请核对家长总结");
   }
 });
 
@@ -499,4 +500,49 @@ test("会议生成后在本轮用递增后的版本首发通知", async()=>{
   await main({action:"tick",lessonId:"recA"});
   assert.ok(calls.some(c=>c.url.includes("notify=is.null")&&c.url.includes("contentRevision=eq.8")));
   assert.equal(messages(calls).length,1);
+});
+test("管理员重试只补四块中失败的一块，合并归章失败也不重写草稿", async t => {
+  t.mock.method(CommonClient.prototype, "request", async () => ({}));
+  const retry = async (id: string) => {
+    const response = await main({httpMethod:"POST",path:"/classroom-api/admin/lessons/"+id+"/retry",headers:{authorization:"Bearer tok"},body:"{}"});
+    assert.ok("statusCode" in response && response.statusCode === 200);
+    await main({action:"tick",lessonId:id});
+  };
+  const transcript=Array.from({length:40},(_,i)=>{
+    const minute=Math.floor(i/10)*25 + i%10*2;
+    return "[老师 "+minute+":00-"+(minute+1)+":00] 复述";
+  }).join("\n");
+  const calls=fakeCloud({...base,transcript});
+  const inner=handler;
+  const starts:number[]=[];
+  handler=(url,method,body)=>{
+    if (url.startsWith("https://ai/") && body!.includes("切成环节")) {
+      const start=Number(JSON.parse(body!).messages[0].content.match(/^\[老师 (\d+):/m)[1]);
+      starts.push(start);
+      const segments=start===25 && starts.length<=5?[]:[{kind:"讲题",title:"复述",start:start+":00",end:(start+25)+":00"}];
+      return Response.json({choices:[{message:{content:JSON.stringify({segments})}}]});
+    }
+    return inner(url,method,body);
+  };
+  await main({action:"tick",lessonId:"recA"});
+  assert.deepEqual(starts,[0,25,50,75,25]);
+  assert.ok(patches(calls).some(p=>p.stage==="failed" && p.attempts===L.MAX_ATTEMPTS));
+  await retry("recA");
+  assert.deepEqual(starts.slice(5),[25]);
+  assert.ok(patches(calls).some(p=>p.stage==="done"));
+
+  const merged={...base,_id:"merged-0123456789abcdef",kind:"merged",sources:["recX","recY"]};
+  const sources=merged.sources.map((_id,i)=>({...base,_id,stage:"done",archive:checked,startAt:i*7200000,endAt:i*7200000+3600000}));
+  const mergeCalls=fakeCloud(merged,{sources});
+  const normal=handler;
+  let failures=0;
+  handler=(url,method,body)=>url.startsWith("https://ai/") && body!.includes("归成") && failures++<2
+    ? Response.json({}, {status:503}) : normal(url,method,body);
+  await main({action:"tick",lessonId:merged._id});
+  assert.ok(patches(mergeCalls).some(p=>p.stage==="failed"));
+  const before=ai(mergeCalls).length;
+  await retry(merged._id);
+  const after=ai(mergeCalls).slice(before);
+  assert.ok(after.length && after.every(c=>c.body!.includes("归成")));
+  assert.ok(patches(mergeCalls).some(p=>p.stage==="done"));
 });
