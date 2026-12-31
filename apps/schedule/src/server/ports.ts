@@ -70,7 +70,7 @@ export interface Snap { get(key: string): Promise<unknown | null>; put(key: stri
 
 export interface Deps {
   store: Store; feishu: Feishu; snap: Snap;
-  llm?: (prompt: string) => Promise<string>;
+  llm?: (prompt: string, task?: "week") => Promise<string>;
   /** 小程序 wx.login 的 code 换 openid */
   wx?: (code: string) => Promise<string>;
   /** 第 1 步：只有教务能进，老师和家长的登录、邀请都关着 */

@@ -3,7 +3,7 @@ import test from "node:test";
 import { assemble } from "../src/domain/feishu";
 import type { Row } from "../src/domain/feishu";
 import type { Person } from "../src/domain/types";
-import { scheduleRows } from "../src/web/staff/model";
+import { matchesLesson, scheduleRows } from "../src/web/staff/model";
 import type { Block } from "../src/web/staff/model";
 
 test("只列有可见日程的师生，手选对比保留没有日程的人", () => {
@@ -20,4 +20,14 @@ test("只列有可见日程的师生，手选对比保留没有日程的人", ()
   const students: Person[] = ["s1", "s2"].map((id) => ({ id, name: id, role: "student", active: true }));
   assert.deepEqual(scheduleRows(entries, students, "student", []).rows.map(([p]) => p.id), ["s1"]);
   assert.equal(scheduleRows(entries, students, "student", students).rows.length, 2);
+});
+
+test("分日建议只匹配同一对师生、同一完整时段的有效一对一课", () => {
+  const [lesson] = assemble([{ rid: "1", startsAt: 1800000000000, endsAt: 1800003600000, place: "文定", teachers: ["甲"], students: ["s1"], types: ["物理"], method: "1v1", price: "", cancel: "", promo: "", info: "", tz: null, calendar: "" }]);
+  assert.ok(matchesLesson(lesson, lesson, "甲", "s1"));
+  assert.ok(!matchesLesson(lesson, lesson, "乙", "s1"));
+  assert.ok(!matchesLesson(lesson, lesson, "甲", "s2"));
+  assert.ok(!matchesLesson(lesson, { ...lesson, endsAt: lesson.endsAt + 60000 }, "甲", "s1"));
+  assert.ok(!matchesLesson({ ...lesson, kind: "group" }, lesson, "甲", "s1"));
+  assert.ok(!matchesLesson({ ...lesson, seats: [{ ...lesson.seats[0], cancel: "提前取消-0%" }] }, lesson, "甲", "s1"));
 });

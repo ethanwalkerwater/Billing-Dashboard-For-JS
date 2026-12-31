@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { Conflict } from "@/domain/conflict";
 import type { Entry, Person, Plan } from "@/domain/types";
 
@@ -27,6 +27,15 @@ export interface PeopleData { people: Person[]; accounts: AccountRow[] }
 
 /** 页面级缓存：切页回来先给旧的，再悄悄更新。改动后按前缀作废 */
 const cache = new Map<string, unknown>();
+
+// 方案只观察课表、编辑器已经读取的月份，切换建议不触发请求。
+export function useCached<T>(path: string | null) {
+  return useSyncExternalStore(useCallback((notify: () => void) => {
+    const listener = (key: string) => { if (path && key === "!" + path) notify(); };
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  }, [path]), () => path ? cache.get(path) as T | undefined : undefined);
+}
 /** 换人登录前清掉，免得看到上一个人的数据 */
 export const forget = () => cache.clear();
 const listeners = new Set<(prefix: string) => void>();
@@ -43,7 +52,10 @@ export function useGet<T>(path: string | null): { data: T | undefined; error: st
     try {
       const old = cache.get(path) as { stamp?: string } | undefined;
       const got = await call<T & { same?: boolean }>("GET", old?.stamp ? `${path}&have=${old.stamp}` : path);
-      if (!got.same) cache.set(path, got);
+      if (!got.same) {
+        cache.set(path, got);
+        listeners.forEach(f => f("!" + path));
+      }
       if (current.current === path) setError(""); } catch (e) { if (current.current === path) setError((e as Error).message); }
     if (current.current === path) tick((n) => n + 1);
   }, [path]);

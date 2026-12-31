@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, ArrowUp, Check, Sparkles, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { clock, fromMinutes, dayLabel, WEEKDAYS, weekday } from "@/domain/time";
 import { itemsOf, splitAhead } from "@/domain/plan";
@@ -10,6 +10,7 @@ import type { Idea } from "@/server/ideas";
 import { call, invalidate } from "../client";
 import { ConflictMark, useToast, undoLast } from "../ui";
 import type { Block } from "./model";
+import { WeekAdvice, useSavedLessons } from "./WeekAdvice";
 import { conflictText, useStaff } from "./model";
 
 const TRY = ["给叶知秋排 3 节晚上的课，下周一江予安，周二裴南星，周三温以宁", "给林听澜下个月每周二、四晚上排两小时IG数学", "Emma Zhou 明天请假", "周六下午 3 点到 5 点哪些老师有空", "取消林听澜周五的课", "按最近的规律起草下个月课表"];
@@ -40,10 +41,15 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo, onCompar
   const look = () => call<{ ideas: Idea[] }>("GET", "/ai/ideas").then((r) => setIdeas(r.ideas), () => setIdeas([]));
   useEffect(() => { void look(); }, []);
   const box = useRef<HTMLTextAreaElement>(null), latest = useRef<HTMLParagraphElement>(null);
-  useEffect(() => { if (past.length) latest.current?.scrollIntoView({ block: "start", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" }); }, [past.length, p]);
+  const advice = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (p?.compare) advice.current?.scrollIntoView({ block: "start" });
+    else if (past.length) latest.current?.scrollIntoView({ block: "start", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" });
+  }, [past.length, p]);
   useEffect(() => { box.current?.focus({ preventScroll: true }); return () => onGhosts([]); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const show = (q: Proposal, sel: Record<number, number>, skip: Set<number>) => {
+  const saved = useSavedLessons(p, pick);
+  const show = useCallback((q: Proposal, sel: Record<number, number>, skip: ReadonlySet<number>) => {
     const ghosts: Block[] = [], moving: string[] = [];
     q.groups.forEach((g, i) => {
       if (skip.has(i)) return;
@@ -53,15 +59,20 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo, onCompar
       for (const c of option?.changes ?? []) if (c.op !== "create") moving.push(c.id);
     });
     onGhosts(ghosts, moving);
-  };
-  const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && pick[i] !== undefined);
+  }, [onGhosts]);
+  useEffect(() => {
+    if (!p?.compare) return;
+    if (overlay) show(p, pick, new Set(saved.keys()));
+    else onGhosts([]);
+  }, [p, pick, overlay, saved, show, onGhosts]);
+  const left = (p?.groups ?? []).map((_, i) => i).filter((i) => !done.has(i) && !saved.has(i) && pick[i] !== undefined);
   const review = (q: Proposal, sel: Record<number, number>, index = -1) => {
     const row = q.compare?.rows[index];
     const first = q.groups.flatMap((g, i) => ghostsOf(g.options[sel[i]]))[0];
     const teacher = q.compare?.teacher ?? (first && teachersOf(first)[0]);
     const day = row?.suggestedDay ?? row?.day ?? first?.startsAt ?? q.compare?.rows[0]?.day;
     if (day && teacher) onCompare(row?.student ?? teacher, row ? "student" : "teacher", day);
-    if (overlay || !q.compare) show(q, sel, new Set());
+    if (!q.compare) show(q, sel, new Set());
   };
   const locate = (i: number) => {
     if (!p) return;
@@ -130,54 +141,25 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo, onCompar
       <div className="ai-body" aria-live="polite">
         {!said && ideas && ideas.length > 0 && <section className="ideas"><h3>要处理的事</h3><ul>{ideas.map((x, i) => <li key={x.key} style={{ "--i": i } as CSSProperties}><button onClick={() => open(x)}><b>{x.text}</b><ArrowRight size={16} /></button></li>)}</ul></section>}
         {!said && ideas && !ideas.length && <p className="ideas-none"><Check size={16} />接下来两周没有要处理的事</p>}
-        {!said && <section className="try-sec"><h3>试试这样问</h3><ul className="tries">{(demo ? TRY.slice(0, 4) : TRY.slice(5)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul></section>}
+        {!said && <section className="try-sec"><h3>试试这样问</h3>
+          {!demo && <p className="quiet">分日排课可以这样写，替换成实际姓名即可。<br/>给张老师排 3 节晚课，下周一小明，周二小林，周三小陈。</p>}<ul className="tries">{(demo ? TRY.slice(0, 4) : TRY.slice(5)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul></section>}
         {past.map((x, i) => <div className="earlier" key={i}><p className="said">{x.said}</p>{x.got && <p>{x.got}</p>}</div>)}
         {said && (idea ? <h3 className="idea-now">{said}</h3> : <p className="said" ref={latest}>{said}</p>)}
-        {busy && !p && <p className="thinking"><i /><i /><i /><span className="sr">正在找时间</span></p>}
+        {busy && !p && <p className="thinking"><i /><i /><i /><span>正在核对课表…</span></p>}
         {err && <p className="why">{err}</p>}
-        {p?.compare ? <section className="advice">
+        {p?.compare ? <section className="advice" ref={advice}>
           <div>
             <h3>{name(p.compare.teacher)} · 一对一排课方案</h3>
             <p className="quiet">{p.heard}</p>
           </div>
+          <p className="quiet">{p.by === "model" ? demo ? "DeepSeek 实测回放" : "DeepSeek 方案" : demo ? "模拟课表" : "课表规则建议"}{p.compare.syncedAt > 0 ? " · " + dayLabel(p.compare.syncedAt) + " " + clock(p.compare.syncedAt) + " 同步" : " · 本地课表"}</p>
           <div className="compare-tools">
             <button className="week-link" onClick={() => locate(-1)}>查看老师周课表 <ArrowRight size={14} /></button>
-            <label><input type="checkbox" checked={overlay} onChange={e => {
-              setOverlay(e.target.checked);
-              if (e.target.checked) show(p, pick, new Set()); else onGhosts([]);
-            }} />显示建议</label>
+            <label><input type="checkbox" checked={overlay} onChange={e => setOverlay(e.target.checked)} />显示建议</label>
           </div>
-          {(["按原日新建", "先确认改期", "待协调"] as const).map((title, section) => {
-            const rows = p.compare!.rows.map((r, i) => ({ ...r, i, date: r.suggestedDay ?? r.day }))
-              .filter(r => section === (r.suggestedDay ? 1 : p.groups[r.i].options.length ? 0 : 2))
-              .sort((a, b) => a.date - b.date);
-            if (!rows.length) return null;
-            return <section className="steps-for-day" data-pending={section > 0 || undefined} key={title}>
-              <h4>{title} · {rows.length} 节</h4>
-              {rows.map(({ i, day, date, student, suggestedDay }) => {
-                const g = p.groups[i], option = g.options[pick[i]];
-                return <div className="suggestion" key={day}>
-                  <button className="inspect" aria-pressed={viewing === student} onClick={() => locate(i)}>
-                    <span>{dayLabel(date)} {WEEKDAYS[weekday(date)]}</span>
-                    <strong>{name(student)} <ArrowRight size={14} /></strong>
-                  </button>
-                  {option && <div className="advice-time"><b>{option.title}</b>
-                    {g.options.length > 1 && <label>换时间 <span aria-hidden>⌄</span>
-                      <select aria-label={name(student) + "的备选时间"} value={pick[i]} onChange={e => {
-                        const next = { ...pick, [i]: Number(e.target.value) };
-                        setPick(next); review(p, next, viewing === student ? i : -1);
-                      }}>{g.options.map((o,k) => <option key={k} value={k}>{k ? "备选" : "推荐"}　{o.title}</option>)}</select>
-                    </label>}
-                  </div>}
-                  {suggestedDay && <p>先问学生能否从{WEEKDAYS[weekday(day)]}改到{WEEKDAYS[weekday(date)]}。</p>}
-                  {g.title && <small>{suggestedDay && WEEKDAYS[weekday(day)]}{g.title}</small>}
-                  {option?.detail && <small className="warnline">{option.detail}</small>}
-                </div>;
-              })}
-            </section>;
-          })}
-          {left.length > 0 && <p className="advice-help">{me.phase < 3 ? "课表只读，请在飞书中排课。" : overlay ? "点课表中的虚线时段，核对师生、科目和校区后手动保存。" : "打开「显示建议」可在课表中定位时段。"}{p.compare.rows.some(r => r.suggestedDay) && "橙色时段请先确认改期。"}</p>}
-          <p className="quiet">{p.by === "model" ? demo ? "DeepSeek 实测回放" : "DeepSeek 方案" : demo ? "模拟课表" : "课表规则建议"}{p.compare.syncedAt > 0 && " · " + dayLabel(p.compare.syncedAt) + " " + clock(p.compare.syncedAt) + " 同步"}</p>
+          <WeekAdvice compare={p.compare} groups={p.groups} pick={pick} locate={locate} viewing={viewing} saved={saved}
+            onPick={(i, k) => setPick({ ...pick, [i]: k })} />
+          {left.length > 0 && <p className="advice-help">{me.phase < 3 ? "课表只读，请在飞书中排课。" : overlay ? "点课表中的虚线时段，核对师生、科目和校区后手动保存。" : "打开「显示建议」可在课表中定位时段。"}{p.compare.rows.some((r, i) => !saved.has(i) && r.suggestedDay) && "橙色时段请先确认改期。"}</p>}
         </section> : p && <div className="answer">
           {p.heard && <p className="heard">{p.heard}</p>}
           {p.ask && <p>{p.ask}</p>}

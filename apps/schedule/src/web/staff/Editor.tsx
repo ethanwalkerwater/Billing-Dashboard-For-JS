@@ -80,16 +80,19 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const re = useMemo(() => (entry && redo && !missing ? redoChanges(full, entry, was, later, dates, people) : null), [entry, redo, missing, full, was, later, dates, people]), fresh = re?.add ?? [];
   const changes = useMemo(() => (re ? re.changes : entry ? [...base, ...along.flatMap((x) => { const by = later.includes(x) ? 0 : day - dayStart(entry.startsAt); return followChange({ ...full, startsAt: full.startsAt - by, endsAt: full.endsAt - by }, entry, x, people); })] : dates.flatMap((d) => base.map((c) => onDay(c, d, day)))), [base, dates, day, entry, along, re, full, later, people]); // eslint-disable-line react-hooks/exhaustive-deps
   // 哪几天撞课：重复的预览里标出来，可以只去掉那几天
+  const occupied = useMemo(() => [...new Map([...(near.entries ?? []), ...(along.length || redo ? ahead.entries ?? [] : [])].map((e) => [e.id, e])).values(), ...soft0],
+    [near.entries, ahead.entries, along, redo, soft0]);
+  const skip = useMemo(() => new Set([...mine, ...(redo ? later : along).map((x) => x.id)]), [mine, redo, later, along]);
   const bad = useMemo(() => {
-    const all = [...new Map([...(near.entries ?? []), ...(along.length || redo ? ahead.entries ?? [] : [])].map((e) => [e.id, e])).values(), ...soft0], skip = new Set([...mine, ...(redo ? later : along).map((x) => x.id)]), out = new Map<number, Conflict[]>();
-    for (const c of changes) if (c.op !== "remove") { const hit = findConflicts({ ...c.entry, id: undefined }, all, skip); if (hit.length) out.set(dayStart(c.entry.startsAt), [...(out.get(dayStart(c.entry.startsAt)) ?? []), ...hit]); }
+    const out = new Map<number, Conflict[]>();
+    for (const c of changes) if (c.op !== "remove") { const hit = findConflicts({ ...c.entry, id: undefined }, occupied, skip); if (hit.length) out.set(dayStart(c.entry.startsAt), [...(out.get(dayStart(c.entry.startsAt)) ?? []), ...hit]); }
     return out;
-  }, [changes, near.entries, ahead.entries, mine, along, redo, later, soft0]);
+  }, [changes, occupied, skip]);
   // 提示框会盖住日历下半截：头一次撞课时把撞的那天滚出来
   const firstBad = [...bad].find(([, l]) => l.some((c) => c.level === "stop"))?.[0];
   useEffect(() => { if (firstBad && dates.length > 1) requestAnimationFrame(() => document.querySelector(`.rep .mc [data-d="${firstBad}"]`)?.closest(".mc")?.scrollIntoView({ block: "center", behavior: document.documentElement.dataset.motion === "on" ? "smooth" : "auto" })); }, [firstBad]); // eslint-disable-line react-hooks/exhaustive-deps
   // 打开一节本来就撞着的课：还没改也要先说出来
-  const held = useMemo(() => (entry && !base.length && !missing ? was.flatMap((e) => findConflicts({ ...e, id: undefined }, near.entries ?? [], mine)) : []), [entry, base, missing, was, near.entries, mine]);
+  const held = useMemo(() => (entry && !base.length && !missing ? was.flatMap((e) => findConflicts({ ...e, id: undefined }, occupied, skip)) : []), [entry, base, missing, was, occupied, skip]);
   const clash = [...bad.values()].flat().concat(held), stop = clash.some((c) => c.level === "stop"), badDays = [...bad].filter(([, l]) => l.some((c) => c.level === "stop")).map(([d]) => d);
 
   const free = f.kind === "one" || f.kind === "group" ? f.students.filter((s) => !full.prices[s] && !f.cancels[s]) : [];
@@ -98,7 +101,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
   const say = (l: Conflict[]) => [...new Set(l.map((c) => conflictText(c, name)))], hard = say(clash.filter((c) => c.level === "stop"));
   const soft = say(clash.filter((c) => c.level !== "stop")).concat(!missing && free.length ? [`${free.map(name).join("、")}没有单价`] : [], !missing && base[0] && base[0].op !== "remove" ? f.teachers.map((t) => unusual((base[0] as { entry: EntryInput }).entry, t, people)).filter(Boolean) : [], !missing && f.kind === "evening" && gaps.length ? [`${gaps.map(([x, y]) => `${fromMinutes(x)}–${fromMinutes(y)}`).join("，")} 没有老师值班`] : []);
   // 只排一次又撞了：当天还有哪几个时间不撞，直接给出来
-  const other = useMemo(() => { if (party) return []; const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, near.entries ?? [], now, mine) : []; }, [stop, dates.length, changes, near.entries, now, mine, was]);
+  const other = useMemo(() => { if (party) return []; const one = changes.length === 1 && changes[0].op !== "remove" ? changes[0].entry : !changes.length && was.length === 1 ? was[0] : null; return stop && dates.length === 1 && one ? freeStarts(one, occupied, now, skip) : []; }, [party, stop, dates.length, changes, occupied, now, skip, was]);
   // 约会议：大家哪天几点都空；凑不齐就给来的人最多的，说清缺谁
   const plan1 = party && dates.length === 1 && base.length === 1 && base[0].op !== "remove" ? base[0].entry : null;
   const meets = useMemo(() => (plan1 && near.entries ? meetSlots({ ...plan1, startsAt: seek, endsAt: seek + plan1.endsAt - plan1.startsAt }, near.entries.filter((e) => !mine.has(e.id)), now) : []), [plan1, near.entries, now, mine, seek]);

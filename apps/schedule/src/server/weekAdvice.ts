@@ -3,8 +3,8 @@ import { propose } from "../domain/solver";
 import { DAY, MINUTE, WEEKDAYS, weekday, dayLabel, dayStart, fromMinutes, monthKey, span, weekStart } from "../domain/time";
 import { isCancelled } from "../domain/types";
 import type { Entry, Person } from "../domain/types";
-import type { Proposal, ProposalOption } from "./assistant";
-import type { Settings } from "./ports";
+import type { Availability, Proposal, ProposalOption } from "./assistant";
+import type { Deps, Settings } from "./ports";
 
 interface Context {
   people: Person[];
@@ -12,7 +12,7 @@ interface Context {
   settings: Settings;
   load: (a: number, b: number) => Promise<Entry[]>;
   drafts: (a: number, b: number) => Promise<Entry[]>;
-  llm?: (prompt: string) => Promise<string>;
+  llm?: Deps["llm"];
 }
 
 /** 每个星期几绑定各自的学生。不能把不同日子的名单合并成一节班课。 */
@@ -52,8 +52,20 @@ export async function weekAdvice(text: string, ctx: Context): Promise<Proposal |
   const entries = [...live, ...drafts].filter(e => !isCancelled(e));
   function inspect({ day, student }: { day: number; student: string }) {
     const related = entries.filter(e => e.seats.some(s => !s.cancel && (s.teachers.includes(teacher) || s.students.includes(student))));
-    const busy = related.filter(e => e.startsAt < day + window[1] * MINUTE && e.endsAt > day + window[0] * MINUTE);
+    const start = day + window[0] * MINUTE, end = day + window[1] * MINUTE;
+    const busy = related.filter(e => e.startsAt < end && e.endsAt > start).sort((a, b) => a.startsAt - b.startsAt);
     const rest = settings.rests.some(([a, b]) => day >= a && day < b);
+    // 时间条和最长空档共用同一份日程，不能把分散的空档拼成一节课。
+    const availability: Availability = { day, teacher: [], student: [], free: [], rest };
+    let cursor = Math.max(start, Math.ceil(now / MINUTE) * MINUTE);
+    for (const e of busy) {
+      const a = Math.max(start, e.startsAt), b = Math.min(end, e.endsAt);
+      if (e.seats.some(s => !s.cancel && s.teachers.includes(teacher))) availability.teacher.push([a, b]);
+      if (e.seats.some(s => !s.cancel && s.students.includes(student))) availability.student.push([a, b]);
+      if (!rest && a > cursor) availability.free.push([cursor, a]);
+      cursor = Math.max(cursor, b);
+    }
+    if (!rest && cursor < end) availability.free.push([cursor, end]);
     const options: ProposalOption[] = rest ? [] : propose({
       students: [student], teachers: [teacher], kind: "one", types: [i.subject || "一对一"], place: i.place,
       minutes, perWeek: 1, from: day, to: day + DAY, weekdays: [], window, adjacentChoices: true,
@@ -68,29 +80,25 @@ export async function weekAdvice(text: string, ctx: Context): Promise<Proposal |
     if (rest) title = "当天放假";
     else if (day + DAY <= now) title = "日期已过";
     else if (!options.length) {
-      let start = Math.max(day + window[0] * MINUTE, now), longest = 0;
-      for (const e of busy.sort((a, b) => a.startsAt - b.startsAt)) {
-        longest = Math.max(longest, e.startsAt - start);
-        start = Math.max(start, e.endsAt);
-      }
-      const free = Math.floor(Math.max(longest, day + window[1] * MINUTE - start) / MINUTE);
+      const free = Math.floor(Math.max(0, ...availability.free.map(([a, b]) => b - a)) / MINUTE);
       const why = free < minutes ? `最长空档 ${free} 分钟` : "没有合适的完整时段";
       title = [why, title].filter(Boolean).join(" · ");
     }
-    return { title, options };
+    return { title, options, availability };
   }
-  const groups = rows.map(inspect);
+  const inspected = rows.map(inspect);
+  const groups = inspected.map(({ title, options }) => ({ title, options }));
+  const compared = rows.map((r, j) => ({ ...r, availability: [inspected[j].availability] }));
   const result: Proposal = {
-    by: "rules", groups, compare: { teacher, rows, syncedAt: Math.min(...rows.map(r => settings.syncedAt[monthKey(r.day)] ?? 0)) },
+    by: "rules", groups, compare: { teacher, window, rows: compared, syncedAt: Math.min(...rows.map(r => settings.syncedAt[monthKey(r.day)] ?? 0)) },
     heard: [explicit ? "" : "暂按" + (next ? "下周" : "本周"), (i.minutes ? "" : "暂按") + "每节 " + minutes + " 分钟", window.map(fromMinutes).join("–")].filter(Boolean).join(" · "),
   };
   if (!ctx.llm) return result;
 
   // 原日期有空就只允许原日。改期由教务另行确认，不能挤占其他学生的指定日期。
   const choices = groups.map((g, j) => {
-    const { day, student } = rows[j];
-    if (g.options.length) return [{ day, options: g.options }];
-    return otherDays.map(d => ({ day: d, options: inspect({ day: d, student }).options })).filter(c => c.options.length);
+    if (g.options.length) return [inspected[j]];
+    return otherDays.map(day => inspect({ day, student: rows[j].student })).filter(c => c.options.length);
   });
   if (!choices.some(c => c.length)) return result;
   const label = (day: number) => WEEKDAYS[weekday(day)];
@@ -98,7 +106,7 @@ export async function weekAdvice(text: string, ctx: Context): Promise<Proposal |
     原日: label(row.day),
     操作: groups[j].options.length ? "新建" : choices[j].length ? "确认改期" : "待协调",
     可用: choices[j].map(c => ({
-      日期: label(c.day),
+      日期: label(c.availability.day),
       时段: c.options.map(o => o.title + (o.detail ? "（间隔短）" : "")),
     })),
   }));
@@ -111,28 +119,46 @@ export async function weekAdvice(text: string, ctx: Context): Promise<Proposal |
     JSON.stringify(requests),
   ].join("\n");
   try {
-    const plan = JSON.parse(await ctx.llm(prompt))?.plan;
+    const plan = JSON.parse(await ctx.llm(prompt, "week"))?.plan;
     if (!Array.isArray(plan) || plan.length !== rows.length) return result;
     const used = new Set<number>();
-    const checked = rows.map((row, j) => {
+    const checked = compared.map((row, j) => {
       const line = plan.find(l => l?.原日 === label(row.day));
       if (!line) return null;
       if (line.操作 === "待协调") {
-        if (line.日期 || line.开始 || line.结束 || groups[j].options.length) return null;
+        if (line.日期 !== "" || line.开始 !== "" || line.结束 !== "" || groups[j].options.length) return null;
         return { ...row, options: [] };
       }
-      const choice = choices[j].find(c => label(c.day) === line.日期);
-      if (!choice || used.has(choice.day)) return null;
-      const moved = choice.day !== row.day;
+      const choice = choices[j].find(c => label(c.availability.day) === line.日期);
+      if (!choice || used.has(choice.availability.day)) return null;
+      const moved = choice.availability.day !== row.day;
       if (line.操作 !== (moved ? "确认改期" : "新建")) return null;
       if (typeof line.开始 !== "string" || typeof line.结束 !== "string") return null;
       const selected = choice.options.find(o => o.title === line.开始 + "–" + line.结束);
       if (!selected) return null;
-      used.add(choice.day);
-      return { ...row, ...(moved ? { suggestedDay: choice.day } : {}), options: [selected, ...choice.options.filter(o => o !== selected)] };
+      used.add(choice.availability.day);
+      return { ...row, ...(moved ? { suggestedDay: choice.availability.day, availability: [...row.availability, choice.availability] } : {}), options: [selected, ...choice.options.filter(o => o !== selected)] };
     });
     // 整份方案通过后再替换，避免前几行已生效、后面才发现漏人或时间错误。
-    if (checked.some((r, j) => !r || (!r.options.length && choices[j].some(c => !used.has(c.day))))) return result;
+    if (checked.some(r => !r)) return result;
+    // 只检查剩余日期可能漏掉互换后能排满的解。这里只匹配同周最多五个备选日。
+    const owner = new Map<number, number>();
+    function assign(j: number, seen: Set<number>): boolean {
+      for (const { availability: { day } } of choices[j]) {
+        if (seen.has(day)) continue;
+        seen.add(day);
+        const prior = owner.get(day);
+        if (prior === undefined || assign(prior, seen)) {
+          owner.set(day, j);
+          return true;
+        }
+      }
+      return false;
+    }
+    if (used.size < rows.length) {
+      for (const j of choices.keys()) assign(j, new Set());
+      if (owner.size > used.size) return result;
+    }
     const valid = checked.filter(r => r !== null);
     return {
       ...result, by: "model",
