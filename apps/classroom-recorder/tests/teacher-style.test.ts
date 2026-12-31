@@ -22,7 +22,7 @@ const archive = {
 };
 const summary = JSON.stringify({
   parentSummary: "小宇爸爸妈妈好\n\n今天练了复述。",
-  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "基本掌握", evidence: "能复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
+  report: { topic: "复述", lead: "能复述", content: ["复述"], mastery: [{ name: "复述", status: "本课已学习", evidence: "老师讲解复述" }], performance: "好", issue: { title: "filler", fix: "列提纲" }, review: "复习", questions: [] },
 });
 
 function fakeCloud(o: { me?: string; style?: Record<string, unknown> | null; patchRows?: number; deleteRows?: number; insertStatus?: number; insertCode?: string; lesson?: Record<string, unknown>; promptVersion?: number } = {}) {
@@ -101,7 +101,15 @@ test("总结风格接口：老师只能改自己的；保存、恢复都带版�
 });
 
 test("试写：只能用目标老师自己的、有档案的课；没有风格时和通用版一字不差就按通用版跑", async () => {
-  const lesson = { _id: "recA", teacherOpenId: TEACHER, stage: "done", kind: "lesson", student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: 0, endAt: 3_600_000, archive, summary: "当时的总结" };
+  const transcript = "[老师 00:00-00:05] 今天复述";
+  const current = { ...archive, rules: L.ARCHIVE_RULES, src: L.archiveSrc(transcript), promptSrc: L.archiveSrc(L.DEFAULT_PROMPTS.rules),
+    segments: [{...archive.segments[0], focus:"复述",line:1}] };
+  const lesson = { _id: "recA", teacherOpenId: TEACHER, stage: "done", kind: "lesson", student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: 0, endAt: 3_600_000, transcript, archive: current, summary: "当时的总结" };
+  for (const stale of [{ ...current,rules:2 },{ ...current,src:"other" }]) {
+    const mock = fakeCloud({ lesson: {...lesson,archive:stale} });
+    assert.equal((await call("POST", "/admin/styles/preview", { parent: "写成一封信", lessonId: "recA", openId: TEACHER })).status,400);
+    assert.equal(mock.ai.length,0);
+  }
   fakeCloud({ lesson: { ...lesson, teacherOpenId: OTHER } });
   assert.equal((await call("POST", "/admin/styles/preview", { parent: "写成一封信", lessonId: "recA", openId: TEACHER })).status, 404);
   fakeCloud({ me: "ou_boss0000001", lesson });
@@ -145,4 +153,9 @@ test("改转写：写总结前失败的课（有档案没总结）清掉档案�
   const busy = await call("PUT", `/admin/lessons/${base._id}/transcript`, { transcript: "新", base: sha256("旧") });
   assert.deepEqual([busy.status, busy.body.error], [409, "BUSY"]);
   assert.ok(!calls.some((c) => c.method === "PATCH" && !c.body!.includes("lockedUntil")));
+});
+
+test("试跑提示词非法时不退回线上版本", async () => {
+  const out = await main({ action:"rebuild", lessonId:"recA", prompts:{ ...L.DEFAULT_PROMPTS, report:"" } });
+  assert.deepEqual(out, {ok:false,error:"重建提示词无效，请检查试跑版本"});
 });

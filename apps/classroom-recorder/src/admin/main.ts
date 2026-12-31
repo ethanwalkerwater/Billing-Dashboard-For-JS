@@ -6,6 +6,7 @@
  * 接口：classroom-api 的 /admin/*，飞书登录后 token 放 localStorage。
  */
 import './styles.css';
+import { coverage } from '../transcript-coverage';
 import { keepPages } from '../web/offline';
 import * as snapshot from '../web/snapshot';
 import { createRisksController, type RiskDetail, type RiskListRow, type RisksBootPrefetch } from './risks';
@@ -1226,7 +1227,7 @@ function renderTab() {
       $('#tabbody').innerHTML = `<div class="card panel"><div class="summary">${esc(txt)}</div></div>`;
     } else if (detailTab === 'archive') {
       $('#tabact').innerHTML = '<span class="muted edhint">只读预览 · 历史版本时间档案</span>';
-      $('#tabbody').innerHTML = archiveView({ ...d, archive: pv.archive });
+      $('#tabbody').innerHTML = archiveView({ ...d, archive: pv.archive, transcript: pv.transcript });
     } else {
       $('#tabact').innerHTML = '<span class="muted edhint">只读预览</span>';
       $('#tabbody').innerHTML = renderPreviewReportCard(pv.report, pv);
@@ -1305,6 +1306,7 @@ function archiveView(d: Detail) {
   const planned = d.kind === 'lesson' || d.kind === 'merged';
   const late = Math.round((d.recStart + st.first * 1000 - d.startAt) / 60_000);
   const low = st.share < LEARN_SHARE;
+  const counts = coverage(d.transcript ?? '', segs);
   const by = KIND_ORDER.map((k) => [k, segs.filter((s) => s.kind === k).reduce((sum, s) => sum + s.end - s.start, 0)] as const).filter(([, v]) => v);
   const kv = [
     ['计划', a.parts ? `${a.parts.length} 节共 ${mins(plan)}` : d.kind === 'lesson' ? `${clockOf(d.startAt)}–${clockOf(d.endAt)}` : '随时录制'],
@@ -1314,9 +1316,11 @@ function archiveView(d: Detail) {
     ['学习时间', `${mins(st.learn)} · ${Math.round(st.share * 100)}%`],
     ['课堂交流', mins(st.chat)],
     ['课间', st.brk ? mins(st.brk) : '无'],
+    ...(counts.total ? [['档案覆盖的转写', `${counts.covered} / ${counts.total} 条`]] : []),
     ['环节 / 课堂瞬间', `${segs.length} / ${a.moments.length}`],
   ];
   return `<div class="card panel arch">
+    ${counts.issue ? `<div class="note warn">请核对报告和转写。${esc(counts.issue)}。</div>` : ''}
     <div class="note ${low ? 'warn' : 'ok'}">${low
       ? `课堂交流 ${mins(st.chat)}，学习时间只占上课时间（不含课间）的 ${Math.round(st.share * 100)}%。家长报告不显示「比计划多」，时长只算学习时间；闲聊的内容不会出现在家长报告里。`
       : `学习时间占上课时间（不含课间）的 ${Math.round(st.share * 100)}%。家长报告的时长按整节课算${span - plan >= 180 && planned ? `，并显示「比计划多 ${Math.round((span - plan) / 60)} 分钟」` : ''}。`}</div>

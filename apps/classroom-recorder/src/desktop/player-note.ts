@@ -1,5 +1,6 @@
 // 录音条第二行：此刻老师最需要知道的一件事。纯函数，tests/desktop-player.test.ts 覆盖。
 import type { Lesson } from './bridge';
+import { esc } from './format';
 
 /** local_info 的返回：可播秒数、每秒电平（旧录音为空）、读不出来的段、不完整类型、暂停时段（录音里的秒） */
 export interface LocalInfo { sec: number; levels: number[]; bad: number[]; note: '' | 'tail' | 'gap' | 'bad'; pauses: Array<[number, number]> }
@@ -10,6 +11,9 @@ export const QUIET_LEVEL = 25;
 export const QUIET_MIN_SEC = 180;
 /** 合上的课另一位老师先录了，这台的录音在等（主窗口、录音条同一句） */
 export const SHARED_WAIT = '另一位老师在录，录音先留在本机';
+
+export const summaryFailureNote = (local: boolean) =>
+  (local ? '录音在这台电脑上，可以先听一下。' : '录音还在。') + '已通知管理员处理，总结生成后会通过飞书发给你。';
 
 export const clock = (s: number) => {
   const t = Math.max(0, Math.floor(s));
@@ -61,4 +65,10 @@ export function playerNote(l: Lesson, info: LocalInfo | null, online: boolean): 
   if (l.status === 'empty') return l.phase === 'little' ? { text: '识别到的课堂内容较少，没有生成总结', warn: false } : { text: '云端还没收到，联网后自动补传', warn: false };
   if (l.status === 'processing') return { text: '正在整理课堂内容，总结好了会出现在上面', warn: false };
   return null;
+}
+
+export function mergeProgressHtml(status: Lesson['status'], busy: boolean, reason = '') {
+  return !busy && status === 'failed'
+    ? `<div class="hero"><div class="sub lead">合并反馈未完成</div><div class="sub">${reason ? esc(reason) + "。" : ""}请重新选课程再试一次。</div><div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div></div>`
+    : '<div class="hero"><div class="sub lead">正在合并课堂反馈…</div><div class="sub">完成后可在这里查看。</div></div>';
 }

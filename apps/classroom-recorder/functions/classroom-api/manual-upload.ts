@@ -33,9 +33,9 @@ import {
   submitAsr,
   asrApi,
   withRoles,
-  withSummaryModel,
+  reportModel, remaining, ReviewRequired,
   lessonPrompts,
-  extractArchive,
+
   metaOf,
   writeReport,
   sendNotice,
@@ -44,6 +44,8 @@ import {
   type AdminSession,
   type HttpEvent,
 } from "./index";
+
+import { ReportRun, type RunState } from "./report-run";
 
 const UPLOADS = "classroom_manual_uploads";
 const VERSIONS = "classroom_lesson_versions";
@@ -72,6 +74,7 @@ type Upload = {
   lesson: Lesson;
   studentIds?: string[];
   assembledHash?: string;
+  summary?: string | null;
   report?: L.LessonDoc["report"];
   promptVersion?: number;
   styleAt?: number | null;
@@ -86,6 +89,7 @@ type Upload = {
   audioSec?: number | null;
   transcript?: string;
   archive?: L.Archive;
+  reportRun?: RunState;
   asrTaskId?: number | null;
   tencentSubmit?: "started" | "ok" | "failed";
   error: string;
@@ -979,16 +983,24 @@ export async function processManualUpload(uploadId: string) {
       await patch({ transcript: await withRoles(text), status: "summarizing", attempts: 0, errorCode: null, error: "" });
     }
     failure = "SUMMARY_FAILED";
-    if (!u.report) {
-      const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId };
+    if (!u.summary || !u.report || !L.archiveUsable(u.archive, u.transcript)) {
+      const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId, summaryModel: u.summaryModel };
       const { prompts, version, styleAt } = await lessonPrompts(u.teacherOpenId);
-      if (!u.archive) await patch({ archive: await withSummaryModel(doc, (c) => extractArchive(u.transcript!, prompts, c, u.audioSec ?? 0), true) });
+      const model = reportModel(doc, true);
+      const run = new ReportRun(L.archiveSrc(JSON.stringify([uploadId, u.transcript, prompts, L.ARCHIVE_RULES])),
+        u.reportRun, reportRun => patch({ reportRun, summaryModel: doc.summaryModel }), remaining, true);
+      if (!L.archiveUsable(u.archive, u.transcript, prompts.rules)) {
+        const archive = await run.extract(u.transcript!, prompts, model, u.audioSec ?? 0);
+        run.state.blocks = {};
+        // 只清理手动任务中的旧候选，避免写作失败后把旧正文和新档案一起发布。
+        await patch({ archive, summary: null, report: null, reportRun: run.state, summaryModel: doc.summaryModel });
+      }
       if (!L.learnSegments(u.archive!).length) {
         await stop("EMPTY_RECORDING", "没有可用于生成课堂总结的学习环节");
         return;
       }
-      const out = await withSummaryModel(doc, (c) => writeReport(metaOf(u.lesson), u.archive!, prompts, c), true);
-      await patch({ status: "summarizing", error: "", errorCode: null, summary: out.parentSummary, report: { ...out.report, gapMinutes: 0 },
+      const out = await writeReport(metaOf(u.lesson), u.archive!, prompts, model, [u.transcript!], run);
+      await patch({ status: "summarizing", error: "", errorCode: null, summary: out.parentSummary, reportRun: null, report: { ...out.report, gapMinutes: 0 },
         promptVersion: version, styleAt, summaryModel: doc.summaryModel ?? null });
     }
     // 飞书暂时不可用时保留已完成报告，等待下一轮兜底。
@@ -1023,7 +1035,8 @@ export async function processManualUpload(uploadId: string) {
       return;
     }
     const attempts = u.attempts + 1;
-    if (attempts >= L.MAX_ATTEMPTS) await stop(failure);
+    if (error instanceof ReviewRequired) await stop(failure, error.message);
+    else if (attempts >= L.MAX_ATTEMPTS) await stop(failure);
     else await patch({ attempts, errorCode: failure, error: "处理暂时失败，将自动重试" }).catch(e => {
       if ((e as Error).message !== "LEASE_LOST") throw e;
     });

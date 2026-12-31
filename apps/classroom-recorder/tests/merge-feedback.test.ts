@@ -121,3 +121,17 @@ test("合并反馈首次新建：普通插入；同号并发时先到的那组�
   fakeDb({ lessons: ls, insertWinner: old(["recB", "recA"]) });
   assert.equal((await post(ID, ["recA", "recB"])).status, 200); // 同一组课的两次提交：都接受，生成只跑一份（租约）
 });
+
+test("合并重出不提前擦掉手改总结，手改学情直接保留", async () => {
+  const lessons = [lesson("recA","小明"),lesson("recB","小明")];
+  const ids = lessons.map(l=>l._id);
+  const merged = { ...old(ids), editedSummary: "手改版", contentRevision: 9 };
+  let calls = fakeDb({ lessons, merged });
+  assert.equal((await post(ID,ids)).status,200);
+  const [save] = writes(calls);
+  assert.match(save.url,/contentRevision=eq.9/);
+  for(const k of ["rawReport","editedSummary","report","reportToken","summary","copied"]) assert.ok(!(k in save.body));
+  calls = fakeDb({ lessons, merged: { ...merged, rawReport: {} } });
+  assert.equal((await post(ID,ids)).status,409);
+  assert.equal(writes(calls).length,0);
+});
