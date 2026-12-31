@@ -49,8 +49,19 @@ export function scheduleStats(records: Array<{ fields: Record<string, unknown> }
     if (!readNumber(fields["课程单价"]) || length <= 0 || cancelled) continue;
     lessons += 1;
     hours += length;
-    const ids = (fields["学生"] as { link_record_ids?: unknown } | undefined)?.link_record_ids;
-    if (Array.isArray(ids)) for (const id of ids) students.add(String(id));
+    const rawStudent = fields["学生"];
+    const ids = Array.isArray(rawStudent)
+      ? rawStudent.flatMap((item) => {
+          const rec = item && typeof item === "object" ? (item as { record_ids?: unknown; link_record_ids?: unknown }) : null;
+          return [...(Array.isArray(rec?.record_ids) ? rec.record_ids : []), ...(Array.isArray(rec?.link_record_ids) ? rec.link_record_ids : [])];
+        })
+      : rawStudent && typeof rawStudent === "object"
+        ? [
+            ...(Array.isArray((rawStudent as { link_record_ids?: unknown }).link_record_ids) ? (rawStudent as { link_record_ids: unknown[] }).link_record_ids : []),
+            ...(Array.isArray((rawStudent as { record_ids?: unknown }).record_ids) ? (rawStudent as { record_ids: unknown[] }).record_ids : []),
+          ]
+        : [];
+    for (const id of ids) if (typeof id === "string" && id.trim()) students.add(id.trim());
   }
   return { lessons, students: students.size, hours: Math.round(hours * 10) / 10 };
 }

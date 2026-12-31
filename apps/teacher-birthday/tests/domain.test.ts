@@ -51,6 +51,7 @@ test("scheduleStats: 只算有单价、时长>0、非临时取消、一年内的
     [
       lesson({}),
       lesson({ 学生: { link_record_ids: ["s1", "s2"] }, 课程时长: { type: 2, value: [1.5] } }),
+      lesson({ 学生: [{ record_ids: ["s2", "s3"], text: "示例学生" }], 课程时长: 1 }),
       lesson({ 临时取消: "6h-30%" }),
       lesson({ 课程单价: "" }),
       lesson({ 上课时间: today - 400 * 86_400_000 }),
@@ -59,7 +60,7 @@ test("scheduleStats: 只算有单价、时长>0、非临时取消、一年内的
     "汤朔",
     today,
   );
-  assert.deepEqual(stats, { lessons: 2, students: 2, hours: 3.5 });
+  assert.deepEqual(stats, { lessons: 3, students: 3, hours: 4.5 });
 });
 
 test("scheduleStats: 课表老师多选，合课每位老师各记 1 节、全时长；contains 查回来的别人的课本地筛掉", () => {

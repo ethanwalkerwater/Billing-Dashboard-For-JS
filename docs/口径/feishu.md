@@ -20,6 +20,10 @@
 
 ## 多维表格 API 怪癖
 
+- **两套读取接口返回形状不同（2026-12-30 线上合并反馈全量失效根因）**：
+  - `POST /records/search`：关联字段返回 `{ link_record_ids: ["rec…"] }`，公式/数字列返回 `{ type, value: […] }`。
+  - `GET /records/:id`、`GET /records`（list）、`POST /records/batch_get`：关联字段返回数组 `[{ record_ids: ["rec…"], table_id, text, text_arr, type }]`，公式列返回 `[{ text, type }]`，数字列返回纯数字或字符串。
+  - 解析关联字段**必须同时兼容 `record_ids`（数组元素）与 `link_record_ids`（对象）**（参见 `apps/classroom-recorder/src/server/feishu-fields.ts` 的 `readLinkIds`）；**单测 mock `GET /records/:id` 必须使用真实 `[{ record_ids }]` 形状**，禁止拿 `{ link_record_ids }` 凑数。
 - 数字字段在列表和单条 GET 里都返回**字符串**（如 `"267"`），解析要兼容，否则防重逻辑会失效。
 - 新建多维表格自带 5 行空记录，导入前删掉。
 - 表单分享：接口给的 `/share/base/shrcn…` 要登录，匿名可填用 `/share/base/form/shrcn…`。

@@ -429,7 +429,11 @@ async function credentials(u: Upload, part?: number) {
 }
 async function live(id: string) {
   const record = await feishu().getRecord({ ...schedule(), recordId: id });
-  return record ? W.parseLesson(record) : null;
+  const row = record ? W.parseLesson(record) : null;
+  if (record && row && L.isUnparsedLinkField(record.fields?.["学生"], row[3])) {
+    console.error("飞书课表「学生」关联字段未解析出 record_id", { lessonId: id, source: "manual-live", shape: L.linkFieldShape(record.fields?.["学生"]) });
+  }
+  return row;
 }
 function scheduleError(u: Upload, row: W.LessonRow | null, admin?: AdminSession) {
   if (!row || row[9]) return "LESSON_CANCELLED";

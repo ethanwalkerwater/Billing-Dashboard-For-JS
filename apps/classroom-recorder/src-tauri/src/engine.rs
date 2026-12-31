@@ -63,9 +63,12 @@ pub struct Lesson {
     /// 随时录制已结束、还在等老师填主题（只出现在本机快照里）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub needs_name: bool,
-    /// 课表里的课有学生；App 按它找同一个学生的课来合并反馈
+    /// 课表里的课有学生；App 按 studentIds（旧版按 student）找同一个学生的课来合并反馈
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub student: String,
+    /// 规范化后的飞书学生关联 record_id，用于改名或多人组展示顺序变化时识别同一学生组
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub student_ids: Vec<String>,
     /// 合并反馈（kind = "merged"）由哪几节课合并
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
@@ -102,6 +105,9 @@ pub struct Lesson {
     /// 通过复查的老师端课堂回看提醒数（仅本人录制的课表课和随时录制下发）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub risk_count: i64,
+    /// 历史旧课表课缺少持久化 studentIds，服务端暂不允许合并（需回填后再合并）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unmergeable: bool,
 }
 
 fn is_zero(v: &i64) -> bool {
@@ -1743,11 +1749,18 @@ impl Core {
     }
 }
 
+fn same_student_identity(a: &Lesson, b: &Lesson) -> bool {
+    if !a.student_ids.is_empty() || !b.student_ids.is_empty() {
+        return !a.student_ids.is_empty() && a.student_ids == b.student_ids;
+    }
+    a.student.trim() == b.student.trim()
+}
+
 fn keep_lesson_status(schedule: &mut Vec<Lesson>, previous: &[Lesson]) {
     let by_id: HashMap<_, _> = previous.iter().filter(|lesson| lesson.kind.is_none()).map(|lesson| (&lesson.id, lesson)).collect();
     for lesson in schedule.iter_mut() {
         if let Some(old) = by_id.get(&lesson.id) {
-            if !matches!(old.status.as_str(), "upcoming" | "cancelled") {
+            if same_student_identity(old, lesson) && !matches!(old.status.as_str(), "upcoming" | "cancelled") {
                 lesson.status.clone_from(&old.status);
                 lesson.topic.clone_from(&old.topic);
                 lesson.summary.clone_from(&old.summary);
@@ -1756,6 +1769,7 @@ fn keep_lesson_status(schedule: &mut Vec<Lesson>, previous: &[Lesson]) {
                 lesson.report_url.clone_from(&old.report_url);
                 lesson.copied = old.copied;
                 lesson.risk_count = old.risk_count;
+                lesson.unmergeable = old.unmergeable;
             }
         }
     }
@@ -2041,6 +2055,61 @@ mod tests {
         assert!(scheduled[0].copied);
         assert_eq!(scheduled[1].status, "cancelled");
         assert_eq!(scheduled[2], previous[2]);
+    }
+
+    #[test]
+    fn background_schedule_drops_report_status_on_student_reassignment() {
+        let mk = |id: &str, status: &str, student: &str, ids: &[&str]| Lesson {
+            id: id.into(),
+            status: status.into(),
+            student: student.into(),
+            student_ids: ids.iter().map(|s| (*s).into()).collect(),
+            ..Default::default()
+        };
+        let mut scheduled = vec![
+            mk("recReassigned", "upcoming", "学生乙", &["recStuB"]),
+            mk("recMissingId", "upcoming", "学生甲", &[]),
+            mk("recRenamed", "upcoming", "学生甲新名", &["recStuA"]),
+        ];
+        let previous = vec![
+            Lesson {
+                summary: Some("学生甲总结".into()),
+                report_url: Some("https://r/a".into()),
+                recorded: true,
+                risk_count: 2,
+                ..mk("recReassigned", "done", "学生甲", &["recStuA"])
+            },
+            Lesson {
+                summary: Some("学生甲旧总结".into()),
+                report_url: Some("https://r/old".into()),
+                recorded: true,
+                ..mk("recMissingId", "done", "学生甲", &["recStuA"])
+            },
+            Lesson {
+                summary: Some("改名前总结".into()),
+                report_url: Some("https://r/same".into()),
+                recorded: true,
+                unmergeable: true,
+                ..mk("recRenamed", "done", "学生甲旧名", &["recStuA"])
+            },
+        ];
+        keep_lesson_status(&mut scheduled, &previous);
+        // 改派给另一名学生：绝不继承旧学生的报告与状态
+        assert_eq!(scheduled[0].status, "upcoming");
+        assert_eq!(scheduled[0].summary, None);
+        assert_eq!(scheduled[0].report_url, None);
+        assert!(!scheduled[0].recorded);
+        assert_eq!(scheduled[0].risk_count, 0);
+        // 单边缺失 student_ids：同样不继承
+        assert_eq!(scheduled[1].status, "upcoming");
+        assert_eq!(scheduled[1].summary, None);
+        assert!(!scheduled[1].recorded);
+        // 同一学生改名（student_ids 一致）：正常继承报告与状态
+        assert_eq!(scheduled[2].status, "done");
+        assert_eq!(scheduled[2].summary.as_deref(), Some("改名前总结"));
+        assert_eq!(scheduled[2].report_url.as_deref(), Some("https://r/same"));
+        assert!(scheduled[2].recorded);
+        assert!(scheduled[2].unmergeable);
     }
 
     #[test]

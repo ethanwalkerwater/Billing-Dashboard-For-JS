@@ -521,10 +521,12 @@ test("合并反馈：几节的档案接成一条时间线（两节之间 5 分�
   assert.deepEqual([row.title, row.kind, row.sources, row.status, row.reportUrl], ["浩然 · 合并反馈", "merged", ["recA", "recB"], "done", "https://x/report.html?t=tok"]);
   assert.ok(L.isMergedId(row.id) && !L.isAdhocId(row.id));
 
-  // 随时录制没有学生名，跟谁都能合；课表课只能是同一个学生
-  assert.equal(L.mergeStudent([{ student: "浩然" }, { kind: "adhoc", student: "" }]), "浩然");
-  assert.equal(L.mergeStudent([{ kind: "adhoc" }, { kind: "adhoc" }]), "");
-  assert.equal(L.mergeStudent([{ student: "浩然" }, { student: "子涵" }, { kind: "adhoc" }]), null);
+  // 随时录制没有学生，跟谁都能合；课表课按规范化 studentIds 认同一个学生组（支持改名与重排，拒绝缺 ID 或不同 ID）
+  assert.deepEqual(L.mergeStudent([{ student: "浩然", studentIds: ["rec1"] }, { kind: "adhoc", student: "" }]), { student: "浩然", studentIds: ["rec1"] });
+  assert.deepEqual(L.mergeStudent([{ student: "浩然旧名", studentIds: ["rec2", "rec1"] }, { student: "浩然新名", studentIds: ["rec1", "rec2"] }]), { student: "浩然新名", studentIds: ["rec1", "rec2"] });
+  assert.deepEqual(L.mergeStudent([{ kind: "adhoc" }, { kind: "adhoc" }]), { student: "", studentIds: [] });
+  assert.equal(L.mergeStudent([{ student: "浩然", studentIds: ["rec1"] }, { student: "子涵", studentIds: ["rec2"] }, { kind: "adhoc" }]), null);
+  assert.equal(L.mergeStudent([{ student: "浩然" }, { student: "浩然", studentIds: ["rec1"] }]), null);
   const adhocOnly = L.mergedLesson({ _id: "merged-0123456789abcdef", student: "", course: "雅思口语", startAt: START, endAt: START + HOUR_MS, stage: "done" } as unknown as LessonDoc, "https://x/report.html");
   assert.equal(adhocOnly.title, "雅思口语 · 合并反馈");
 });
