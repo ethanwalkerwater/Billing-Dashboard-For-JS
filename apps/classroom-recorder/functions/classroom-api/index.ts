@@ -556,6 +556,9 @@ async function scheduledLesson(id: string, session: Session) {
   const lesson = record ? L.parseScheduleRecord(record) : null;
   if (!lesson || lesson.cancelled) return "LESSON_NOT_FOUND";
   if (!lesson.teachers.includes(session.scheduleName)) return "NOT_YOUR_LESSON";
+  if (L.isUnparsedLinkField(record?.fields?.["学生"], lesson.studentIds ?? [])) {
+    console.error("飞书课表「学生」关联字段未解析出 record_id", { lessonId: id, source: "scheduledLesson", shape: L.linkFieldShape(record?.fields?.["学生"]) });
+  }
   return { student: lesson.student, studentIds: lesson.studentIds, course: lesson.course, location: lesson.location, startAt: lesson.startAt, endAt: lesson.endAt };
 }
 
@@ -763,9 +766,11 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   if (rows.length !== ids.length || mine.includes(false) || rows.some((r) => r.stage !== "done" || !["lesson", "adhoc"].includes(r.kind ?? "lesson") || r.startAt < from)) {
     return fail(400, "NOT_MERGEABLE", "只能合并最近 7 天已出报告的课，请刷新后重选");
   }
-  const student = L.mergeStudent(rows);
-  const groups = new Set(rows.filter(r => (r.kind ?? "lesson") === "lesson").map(r => JSON.stringify(L.studentIds(r.studentIds))));
-  if (student === null || groups.has("[]") || groups.size > 1) return fail(400, "NOT_MERGEABLE", "课表里的课只能合并同一个学生的（随时录制的不限）");
+  rows.sort((a, b) => a.startAt - b.startAt);
+  // 以规范化后的学生关联 ID 为唯一身份判据：同一学生改名或多人组展示顺序变化时仍可合并；缺 ID 或不同 ID 一律拒绝
+  const mergedWho = L.mergeStudent(rows);
+  if (!mergedWho) return fail(400, "NOT_MERGEABLE", "课表里的课只能合并同一个学生的（随时录制的不限）");
+  const { student, studentIds: mergedStudentIds } = mergedWho;
   // App 等 150 秒：本请求里每次调大模型都在开始后 130 秒内结束，回包赶在 App 超时之前
   const started = Date.now();
   hardStop = Math.min(hardStop, started + 130_000);
@@ -778,13 +783,12 @@ async function saveMerge(event: HttpEvent, session: Session, id: string) {
   const refused = existing && conflict(existing);
   if (refused) return refused;
   if (existing?.rawReport != null) return fail(409, "CONFLICT", "老师已修改学情报告，保留原稿");
-  rows.sort((a, b) => a.startAt - b.startAt);
   const last = rows.at(-1)!;
   const now = Date.now();
   // 日期、时间跟最后一节：App 列表里排在它后面，最后一节还在「最近 7 天」里它就一直在
   const row = {
     _id: id, teacherOpenId: session.openId, teacherName: session.name, student, course: last.course, location: "", kind: "merged",
-    studentIds: rows.find(r => r.kind === "lesson" && r.studentIds?.length)?.studentIds ?? null,
+    studentIds: mergedStudentIds.length ? mergedStudentIds : null,
     sourceVersions: Object.fromEntries(rows.map(r => [r._id, mergeInput(r)])),
     sources: rows.map((r) => r._id), startAt: last.startAt, endAt: last.endAt,
     stage: "summarizing", attempts: 0, lockedUntil: 0, error: "", reportRun: null,

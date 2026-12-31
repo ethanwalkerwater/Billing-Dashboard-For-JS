@@ -1,5 +1,6 @@
 // 录音条第二行：此刻老师最需要知道的一件事。纯函数，tests/desktop-player.test.ts 覆盖。
 import type { Lesson } from './bridge';
+import { esc } from './format';
 
 /** local_info 的返回：可播秒数、每秒电平（旧录音为空）、读不出来的段、不完整类型、暂停时段（录音里的秒） */
 export interface LocalInfo { sec: number; levels: number[]; bad: number[]; note: '' | 'tail' | 'gap' | 'bad'; pauses: Array<[number, number]> }
@@ -66,8 +67,8 @@ export function playerNote(l: Lesson, info: LocalInfo | null, online: boolean): 
   return null;
 }
 
-export function mergeProgressHtml(status: Lesson['status'], busy: boolean) {
+export function mergeProgressHtml(status: Lesson['status'], busy: boolean, reason = '') {
   return !busy && status === 'failed'
-    ? '<div class="hero"><div class="sub lead">合并反馈未完成</div><div class="sub">请重新选课程再试一次。</div><div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div></div>'
+    ? `<div class="hero"><div class="sub lead">合并反馈未完成</div><div class="sub">${reason ? esc(reason) + "。" : ""}请重新选课程再试一次。</div><div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div></div>`
     : '<div class="hero"><div class="sub lead">正在合并课堂反馈…</div><div class="sub">完成后可在这里查看。</div></div>';
 }

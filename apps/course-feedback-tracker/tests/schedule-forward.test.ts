@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 
-import { feishuSignature, forwardToBlacklist, scheduleActionsToForward, verifyFeishuEvent } from "../functions/feedback-api/feishu-event";
+import { feishuSignature, forwardToBlacklist, forwardToSchedule, scheduleActionsToForward, verifyFeishuEvent } from "../functions/feedback-api/feishu-event";
 
 const opts = { scheduleTableId: "tblSched", watchedFieldIds: ["fldT", "fldS", "fldStart"] };
 const payload = (table_id: string, action_list: unknown[]) => ({ event: { table_id, action_list } }) as never;
@@ -77,4 +77,16 @@ test("验签和转发接起来：带签名头且验过才转；只有加密报�
     assert.equal((await forwardToBlacklist({ payload: verified.payload, actions, key: "k", signed: verified.signed, call: async () => (called++, { ok: true }) })).status, 200);
   }
   assert.equal(called, 1, "没签名头的课表事件不调用 blacklist-api");
+});
+
+test("转给菁仕课表：不按字段筛，只带 record_id；没配密钥或没验签不转；失败要让飞书重推", async () => {
+  const payload = { event: { table_id: "tblS", action_list: [{ action: "record_edited", record_id: "recA" }, { action: "record_deleted", record_id: "recB" }, { action: "record_edited", record_id: "recA" }] } } as never;
+  const calls: Record<string, unknown>[] = [];
+  const base = { payload, scheduleTableId: "tblS", key: "k", signed: true, call: async (d: Record<string, unknown>) => (calls.push(d), { ok: true }) };
+  assert.equal(await forwardToSchedule(base), true);
+  assert.deepEqual(calls, [{ action: "feishu-change", key: "k", rids: ["recA", "recB"] }]);
+  for (const skip of [{ key: undefined }, { signed: false }, { scheduleTableId: "tblOther" }]) assert.equal(await forwardToSchedule({ ...base, ...skip }), true);
+  assert.equal(calls.length, 1);
+  assert.equal(await forwardToSchedule({ ...base, call: async () => ({ ok: false }) }), false);
+  assert.equal(await forwardToSchedule({ ...base, call: async () => { throw new Error("超时"); } }), false);
 });

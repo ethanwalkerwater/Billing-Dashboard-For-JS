@@ -1,0 +1,36 @@
+{
+  "name": "@jingshi/schedule",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "菁仕课表：课程、会议、占用分开管理，下月排课先走草稿，和飞书课表并行运行；网页 + 微信小程序",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 4192",
+    "demo": "vite build --mode demo --outDir dist-demo",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "build:mini": "node scripts/build-mini.mjs",
+    "build:functions": "node scripts/build-functions.mjs",
+    "deploy:functions": "npm run build:functions && node scripts/deploy-function.mjs",
+    "deploy:web": "node ../../scripts/deploy-preflight.mjs && npm run build && tcb hosting deploy dist /schedule -e jingshi-test-d5gp401i44a0fa7a7",
+    "demo:mini": "node scripts/build-mini.mjs --demo"
+  },
+  "dependencies": {
+    "@cloudbase/js-sdk": "^3.9.4",
+    "@cloudbase/node-sdk": "^3.18.3",
+    "lucide-react": "^1.47.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "@types/react": "^19.1.12",
+    "@types/react-dom": "^19.1.9",
+    "@vitejs/plugin-react": "^5.0.2",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.20.5",
+    "typescript": "^5.9.2",
+    "vite": "^7.1.4"
+  }
+}

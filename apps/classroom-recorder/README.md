@@ -220,6 +220,20 @@ node apps/classroom-recorder/scripts/deploy-function.mjs --build-only   # 只打
 npm run deploy:functions -w @jingshi/classroom-recorder   # 打包 + tcb fn deploy；线上定时器单独切换
 npm run deploy:web -w @jingshi/classroom-recorder         # 报告网页 + 后台 + 工作台 → 静态托管 /classroom
 
+# 存量 studentIds 回填与上线后巡检（202612300001）
+# 运维成本说明：0 个新增定时器/轮询、单老师正常课表与合并链路 0 新增 DB 查询；
+#   一次性上线总开销按 PG 活跃计费格（14.25 点/5 分钟格）估算：若 SQL、干跑、补漏、实时抽检、自然新课验收分散在 3–5 个计费格约 42.75–71.25 点（占月配额 0.11%–0.18%），集中在同一窗口或与常规业务重叠时更低；
+#   修复解析后，多老师合上的课会恢复原本因空 studentIds 被跳过的老师表读取与飞书通知（正常业务成本），列表响应增加少量 studentIds 流量。
+# 须严格按顺序执行：先发云函数 → 若刚改过学员名单先打开 /work/ 刷新有效 roster（syncedAt>0）→ SQL 回填 8 天前历史课 → 干跑核对 → 补漏写入（含全部活跃 7 天窗口直查实时飞书 batch_get）→ 记录回填完成时间 → 活跃窗口巡检 + 实时飞书抽检 → 自然新课产生后严格验收（仅抽检 audioSource=app）
+tcb db execute -e jingshi-test-d5gp401i44a0fa7a7 --sql "$(cat apps/classroom-recorder/migrations/202612300001_classroom_backfill_student_ids.sql)"
+node apps/classroom-recorder/scripts/backfill-student-ids.mjs --all            # 干跑核对：确认 matched 与剩余空行合理再执行 --apply
+node apps/classroom-recorder/scripts/backfill-student-ids.mjs --all --apply    # 批量 batch_get（含 automatic_fields=true）补漏 7 天活跃窗口与缓存未命中历史课，并同步补齐依赖的 merged 行
+BACKFILL_DONE_MS=$(node -e 'console.log(Date.now())')                          # 记录最后一次回填完成时间，避免回填掩盖上线后新写入失败
+node apps/classroom-recorder/scripts/backfill-student-ids.mjs --check --since "$BACKFILL_DONE_MS" --window 7   # 核对 7 天合并窗口（班课/同名/晚建档等有意跳过项完整列在 windowManualReviewDetails，按需人工核对飞书后单条补录）
+node apps/classroom-recorder/scripts/backfill-student-ids.mjs --verify-live --window 7                         # 核对 7 天内已回填课表课的 studentIds 与实时飞书一致（存在任何 mismatch/notFound/malformed 均返回非零）
+# 等线上自然产生至少 1 节桌面端新录课表课（audioSource=app）后，用 BACKFILL_DONE_MS 严格验证新写入链路未损坏：
+node apps/classroom-recorder/scripts/backfill-student-ids.mjs --check --since "$BACKFILL_DONE_MS" --window 7 --require-recent
+
 # 桌面 App
 npm run app:dev -w @jingshi/classroom-recorder     # 本地调试
 npm run app:build -w @jingshi/classroom-recorder   # 本机打包

@@ -91,3 +91,35 @@ export function holdToEnd(root: HTMLElement, done: () => void, ms = 1000) {
 }
 
 export const MIC_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/></svg>';
+
+export type StudentAnchor = Pick<Lesson, 'student' | 'studentIds'>;
+const normIds = (ids?: string[]) => [...new Set((ids ?? []).map(x => x.trim()).filter(Boolean))].sort();
+
+/** 合并反馈选课时的同一学生组判断：任一方带 studentIds 时严格按规范化 ID 集合比对，否则兼容旧端按学生名比对 */
+export function sameMergeStudent(a?: StudentAnchor | null, b?: StudentAnchor | null): boolean {
+  if (!a || !b) return false;
+  const ai = normIds(a.studentIds), bi = normIds(b.studentIds);
+  if (ai.length || bi.length) return ai.length > 0 && JSON.stringify(ai) === JSON.stringify(bi);
+  return Boolean(a.student?.trim()) && a.student!.trim() === b.student?.trim();
+}
+
+export function hasStudentAnchor(a?: StudentAnchor | null): boolean {
+  return Boolean(a && (normIds(a.studentIds).length > 0 || a.student?.trim()));
+}
+
+export function sameSourceIds(a?: string[] | null, b?: string[] | null): boolean {
+  const x = new Set(a ?? []), y = new Set(b ?? []);
+  return x.size === y.size && [...x].every(v => y.has(v));
+}
+
+/** 重新选课程提交时的目标合并编号：来源集合未变则原地重出（保留家长链接），变化则新建编号保留原报告与链接 */
+export function resolveMergeTargetId(
+  existing: Pick<Lesson, 'id' | 'sources'> | null | undefined,
+  pickedIds: string[],
+  makeId: () => string,
+): { id: string; reused: boolean } {
+  if (existing && sameSourceIds(existing.sources, pickedIds)) {
+    return { id: existing.id, reused: true };
+  }
+  return { id: makeId(), reused: false };
+}

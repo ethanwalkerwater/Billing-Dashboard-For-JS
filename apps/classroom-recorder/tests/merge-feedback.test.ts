@@ -51,6 +51,29 @@ test("同名课缺历史学生 ID 或双方 ID 不同均不能合并", async () 
   }
 });
 
+test("同一学生改名或多人组 ID 顺序不同，只要规范化 studentIds 一致即可合并（取较晚一节的显示名）", async () => {
+  const renamed = [
+    { ...lesson("recA", "示例学生甲"), studentIds: ["recStu01"], startAt: now - 7200_000 },
+    { ...lesson("recB", "示例学生甲-新名"), studentIds: ["recStu01"], startAt: now - 3600_000 },
+  ];
+  let calls = fakeDb({ lessons: renamed });
+  const r1 = await post(ID, ["recA", "recB"]);
+  assert.equal(r1.status, 200);
+  const w1 = writes(calls).find((c) => c.method === "POST")!.body[0];
+  assert.equal(w1.student, "示例学生甲-新名");
+  assert.deepEqual(w1.studentIds, ["recStu01"]);
+
+  const reorderedGroup = [
+    { ...lesson("recA", "甲、乙"), studentIds: ["recStu2", "recStu1"], startAt: now - 7200_000 },
+    { ...lesson("recB", "乙、甲"), studentIds: ["recStu1", "recStu2"], startAt: now - 3600_000 },
+  ];
+  calls = fakeDb({ lessons: reorderedGroup });
+  const r2 = await post(ID, ["recA", "recB"]);
+  assert.equal(r2.status, 200);
+  const w2 = writes(calls).find((c) => c.method === "POST")!.body[0];
+  assert.deepEqual(w2.studentIds, ["recStu1", "recStu2"]);
+});
+
 test("合并反馈重新选课程：换了课一律 409、不写库，旧链接不动", async () => {
   // 两节课表课都没填学生名（从前靠学生名判断不出来）；同名异人；全是随时录制
   const cases = [

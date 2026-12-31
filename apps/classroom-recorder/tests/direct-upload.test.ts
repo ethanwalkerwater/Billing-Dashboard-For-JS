@@ -42,7 +42,7 @@ function fakeCloud(lesson: Record<string, unknown> | undefined, opts: { size?: n
     if (url.includes("/object/upload/sign/classroom/")) return ok({ fullUrl: `https://storage/${url.split("/upload/sign/classroom/")[1]}?token=t` });
     if (method === "HEAD") return opts.size == null ? ok(null, 404) : new Response(null, { status: 200, headers: { "content-length": String(opts.size) } });
     if (url.includes("tenant_access_token")) return ok({ code: 0, tenant_access_token: "t", expire: 7200 });
-    if (url.includes("/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: opts.teachers ?? ["王"], 上课时间: Date.now(), 学生: { link_record_ids: ["recStudent"] } } } } });
+    if (url.includes("/records/recA")) return ok({ code: 0, data: { record: { record_id: "recA", fields: { 老师: opts.teachers ?? ["王"], 上课时间: Date.now(), 学生: [{ record_ids: ["recStudent"], table_id: "tblStudent", text: "示例学员-0001", text_arr: ["示例学员-0001"], type: "text" }] } } } });
     throw new Error(`没有预料到的请求 ${method} ${url}`);
   }) as typeof fetch;
   return calls;

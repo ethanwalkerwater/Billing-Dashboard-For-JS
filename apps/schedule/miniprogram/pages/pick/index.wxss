@@ -1,0 +1,4 @@
+.title { font-size: 17px; } .find { display: flex; align-items: center; gap: 10px; flex: none; height: 46px; margin: 4px 20px 8px; padding: 0 14px; border-radius: 12px; background: var(--fill); color: var(--muted); } .find input { color: var(--ink); height: 46px; }
+.chosen { flex: none; height: 46px; } .row { display: inline-flex; gap: 8px; padding: 2px 20px 8px; } .tok { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 12px; border-radius: 17px; background: var(--tint); color: var(--tint-ink); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.list { padding: 0 20px 24px; } .pp { display: flex; align-items: center; min-height: 54px; border-bottom: 1px solid var(--line); } .sub { margin-left: 10px; } .tick { color: var(--brand); } .foot { flex: none; padding: 12px 20px 0; border-top: 1px solid var(--line); }
+.ev { padding: 5px 10px; color: var(--brand); font-size: 15px; font-weight: 550; }

@@ -2,7 +2,7 @@
  * 菁仕工作台的纯逻辑：飞书课表 / 学员信息 → 紧凑行，学情报告 → 工作台用的单节学情，月报和画像建议的提示词与校验。
  * 云函数（functions/classroom-api/workbench.ts）和网页（src/workbench/main.js）共用这里的常量。
  */
-import { readTeachers } from "./feishu-fields";
+import { readLinkIds, readTeachers } from "./feishu-fields";
 import type { ClassReport } from "./logic";
 
 const HOUR = 3_600_000;
@@ -117,11 +117,10 @@ export function parseLesson(record: { record_id: string; fields: Record<string, 
   // 没有课程也没有老师的是整天的占位行；「空出」「可排课」这类是给排课占的时段，都不算课
   if (startAt == null || (!course && !teachers.length) || PLACEHOLDER.test(course)) return null;
   const hours = Number(str(f["课程时长"])) || 1;
-  const link = f["学生"] as { link_record_ids?: string[] } | undefined;
   const discount = str(f["价格优惠"]);
   const row: LessonRow = [
     record.record_id, startAt, ms(f["下课时间"]) ?? startAt + hours * HOUR,
-    Array.isArray(link?.link_record_ids) ? link.link_record_ids : [],
+    readLinkIds(f["学生"]),
     labelName(str(f["老师课程ID"])), course, teachers[0] ?? "", str(f["上课地点"]), str(f["授课类型"]), str(f["临时取消"]),
     discount.startsWith("试听") || course.includes("试听") ? 1 : 0,
   ];

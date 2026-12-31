@@ -1,0 +1,6 @@
+<view class="mw"><text wx:for="{{['一', '二', '三', '四', '五', '六', '日']}}" wx:key="*this">{{item}}</text></view>
+<swiper class="ms {{still ? 'still' : ''}}" style="height: {{(months[index] ? months[index].days.length / 7 : 5) * 48 + 6}}px" current="{{index}}" bindchange="turn" duration="{{still ? 0 : 260}}" easing-function="easeOutCubic">
+  <swiper-item wx:for="{{months}}" wx:key="id" wx:for-index="i"><view class="mg" wx:if="{{i >= index - 1 && i <= index + 1}}">
+    <view wx:for="{{item.days}}" wx:key="d" wx:for-item="x" class="d {{x.today ? 'now' : ''}} {{x.sel ? 'sel' : ''}} {{x.out ? 'out' : ''}}" data-d="{{x.d}}" bindtap="day" hover-class="down" aria-role="button" aria-label="{{x.n}} 日，{{x.wait ? '有课还没进课表' : x.count + ' 个日程'}}{{x.bad ? '，有撞课' : ''}}"><view class="wg">{{x.n}}<view wx:if="{{x.bad}}" class="bang">!</view></view><view wx:if="{{num}}" class="wn">{{x.count ? x.count + ' 节' : ''}}</view><view wx:elif="{{x.wait}}" class="wd wait"><view></view></view><view wx:else class="wd"><view wx:for="{{x.dots}}" wx:key="*this" wx:for-item="z"></view></view></view>
+  </view></swiper-item>
+</swiper>

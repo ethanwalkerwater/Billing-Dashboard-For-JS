@@ -573,7 +573,15 @@ function mockCloud(t: TestContext) {
     if (state.scheduleDown) throw new Error("飞书 502");
     return {
       record_id: id,
-      fields: { 老师: state.names, 课程类型: "英语", 上课时间: start, 下课时间: now, 临时取消: state.cancelled ? "取消" : "", 学生: { link_record_ids: state.ids }, 老师课程ID: "10:00-11:00｜" + state.student + "｜英语" },
+      fields: {
+        老师: state.names,
+        课程类型: ["英语"],
+        上课时间: start,
+        下课时间: now,
+        临时取消: state.cancelled ? "取消" : null,
+        学生: state.ids.length ? [{ record_ids: state.ids, table_id: "tblStudent", text: state.student + "-0001", text_arr: [state.student + "-0001"], type: "text" }] : [],
+        老师课程ID: [{ text: "10:00-11:00｜" + state.student + "｜英语", type: "text" }],
+      },
     };
   });
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit = {}) => {

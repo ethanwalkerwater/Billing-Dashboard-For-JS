@@ -68,5 +68,6 @@ test("合并任务重开后仍在处理，终局失败才提示重新选择", ()
     assert.match(html, /正在合并/);
     assert.doesNotMatch(html, /失败|没成功|merge-again/);
   }
+  assert.match(mergeProgressHtml("failed", false, "学生<不同>"), /学生&#60;不同&#62;.*merge-again/);
   assert.match(mergeProgressHtml("failed", false), /合并反馈未完成.*merge-again/);
 });

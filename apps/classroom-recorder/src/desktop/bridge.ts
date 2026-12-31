@@ -12,8 +12,10 @@ export interface Lesson {
   kind?: 'adhoc' | 'meeting' | 'merged';
   /** 随时录制已结束、等老师填主题 */
   needsName?: boolean;
-  /** 课表里的课有学生，按它找同一个学生的课来合并 */
+  /** 课表里的课有学生，按 studentIds（旧版按 student）找同一个学生的课来合并 */
   student?: string;
+  /** 规范化后的飞书学生关联 record_id（去重排序），用于改名或多人组重排时识别同一学生组 */
+  studentIds?: string[];
   /** 合并反馈由哪几节课合并 */
   sources?: string[];
   /** 本机已录完、录音还没交给云端（断网时恢复后自动上传） */
@@ -34,6 +36,8 @@ export interface Lesson {
   onlineClass?: boolean;
   /** 通过复查的老师端课堂回看提醒数（仅本人录制的课表课和随时录制下发） */
   riskCount?: number;
+  /** 历史旧课表课缺少持久化 studentIds：可查看报告，但暂不可合并 */
+  unmergeable?: boolean;
 }
 /** 还差几分钟没传到云端（向上取整） */
 export const leftMin = (l?: Lesson) => Math.ceil(Math.max(0, (l?.audioSec ?? 0) - (l?.cloudSec ?? 0)) / 60);

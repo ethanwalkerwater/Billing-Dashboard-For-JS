@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 
 import { coverage, seconds, timedLine, timedLines } from "../transcript-coverage";
 import { reminderText } from "../lesson-reminder";
-import { readTeachers, text } from "./feishu-fields";
+import { isUnparsedLinkField, linkFieldShape, parseLinkField, readLinkIds, readTeachers, studentIds, text } from "./feishu-fields";
 import type { DiarState } from "./local-diar";
 
-export { readTeachers, text };
+export { isUnparsedLinkField, linkFieldShape, parseLinkField, readLinkIds, readTeachers, studentIds, text };
 /**
  * 菁仕课堂云端的纯逻辑（不碰飞书 / 数据库 / 腾讯云），云函数 classroom-api 负责 IO。
  * 课表字段名与 jingshi-vocal、取消课程模块一致；「老师课程ID」公式 = [请假前缀｜]HH:MM-HH:MM｜学生｜课程类型｜授课类型。
@@ -102,10 +102,18 @@ export const isAdhocId = (id: string) => /^adhoc-[0-9a-f]{16}$/.test(id);
 export const isMergedId = (id: string) => /^merged-[0-9a-f]{16}$/.test(id);
 /** 合并反馈最多选几节 */
 export const MERGE_MAX = 8;
-/** 合并反馈的学生：课表里的课只能是同一个学生；随时录制没有学生名，跟谁都能合。全是随时录制时为空，课表课不止一个学生时为 null */
-export function mergeStudent(rows: Array<{ kind?: LessonKind; student?: string }>): string | null {
-  const names = new Set(rows.filter((r) => (r.kind ?? "lesson") === "lesson").map((r) => r.student ?? ""));
-  return names.size > 1 ? null : ([...names][0] ?? "");
+/** 合并反馈的学生身份校验（唯一真源）：课表课必须全部具有非空且一致的规范化 studentIds（支持改名与多人组重排）；随时录制不限。合法返回展示姓名与规范化 ID，非法返回 null */
+export function mergeStudent(
+  rows: Array<{ kind?: LessonKind; student?: string; studentIds?: string[] | null }>,
+): { student: string; studentIds: string[] } | null {
+  const scheduled = rows.filter((r) => (r.kind ?? "lesson") === "lesson");
+  if (!scheduled.length) return { student: "", studentIds: [] };
+  const groups = new Set(scheduled.map((r) => JSON.stringify(studentIds(r.studentIds))));
+  if (groups.has("[]") || groups.size > 1) return null;
+  return {
+    student: scheduled.at(-1)!.student ?? "",
+    studentIds: studentIds(scheduled[0].studentIds),
+  };
 }
 /** 合并反馈的来源是否同一组课（按编号去重、不看顺序） */
 export const sameSources = (a: string[], b: string[]) => { const x = new Set(a), y = new Set(b); return x.size === y.size && [...x].every((v) => y.has(v)); };
@@ -147,8 +155,10 @@ export interface Lesson {
   summary?: string;
   reportUrl?: string;
   kind?: "adhoc" | "meeting" | "merged";
-  /** 课表里的课有学生；App 按它找同一个学生的课来合并 */
+  /** 课表里的课有学生；App 按 studentIds（旧版按 student）找同一个学生的课来合并 */
   student?: string;
+  /** 规范化后的飞书学生关联 record_id（去重排序）；改名或多人组展示顺序变化时仍认作同一学生组 */
+  studentIds?: string[];
   /** 合并反馈由哪几节课合并（按上课时间） */
   sources?: string[];
   /** 云端整理到哪一步（0.1.16 起；旧 App 不认，status 照旧）：见 phaseOf */
@@ -159,6 +169,8 @@ export interface Lesson {
   onlineClass?: boolean;
   /** 通过复查的老师端课堂回看提醒数（仅本人录制的课表课和随时录制下发，>0 才带） */
   riskCount?: number;
+  /** 历史旧课表课缺少持久化 studentIds：允许本人查看报告，但服务端会拒绝合并（需回填后再合并） */
+  unmergeable?: boolean;
 }
 
 /** transcribing = 还没有总结；report = 总结已出、学情在做；report-failed = 学情终局失败、总结可用；little = 识别过但内容太少（empty） */
@@ -346,8 +358,6 @@ export function studentFromLabel(label: string): string {
   return index >= 0 ? parts[index + 1] ?? "" : "";
 }
 
-export const studentIds = (ids: string[] | null | undefined) => [...new Set((ids ?? []).map(id => id.trim()).filter(Boolean))].sort();
-
 export function sameStudent(doc: Pick<LessonDoc, "studentIds">, currentIds: string[] | null | undefined) {
   const stored = studentIds(doc.studentIds);
   return stored.length > 0 && JSON.stringify(stored) === JSON.stringify(studentIds(currentIds));
@@ -358,11 +368,10 @@ export function parseScheduleRecord(record: { record_id: string; fields: Record<
   const startAt = readMs(f["上课时间"]);
   if (startAt == null) return null;
   const hours = readNumber(f["课程时长"]);
-  const ids = (f["学生"] as { link_record_ids?: string[] } | undefined)?.link_record_ids;
   return {
     id: record.record_id,
     teachers: readTeachers(f["老师"]),
-    studentIds: Array.isArray(ids) ? studentIds(ids) : [],
+    studentIds: readLinkIds(f["学生"]),
     student: studentFromLabel(text(f["老师课程ID"])) || text(f["学生"]),
     course: text(f["课程类型"]),
     location: text(f["上课地点"]),
@@ -459,10 +468,11 @@ export function adhocLesson(doc: LessonDoc, reportBaseUrl: string, riskCount = 0
 
 /** 合并反馈 → 老师端列表里的一项：日期、时间跟最后一节，排在它后面 */
 export function mergedLesson(doc: LessonDoc, reportBaseUrl: string): Lesson {
+  const sids = studentIds(doc.studentIds);
   const lesson: Lesson = {
     id: doc._id, date: shDate(doc.startAt), start: shTime(doc.startAt), end: shTime(doc.endAt), startAt: doc.startAt, endAt: doc.endAt,
     title: `${doc.student || doc.course || "随时录制"} · 合并反馈`, topic: doc.course, status: stageStatus(doc), copied: Boolean(doc.copied),
-    kind: "merged", student: doc.student, sources: doc.sources ?? [],
+    kind: "merged", student: doc.student, ...(sids.length ? { studentIds: sids } : {}), sources: doc.sources ?? [],
   };
   if (lesson.status === "done") {
     lesson.summary = doc.editedSummary || doc.summary || "";
@@ -486,6 +496,7 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
       !(me && doc.teacherOpenId === me && !studentIds(doc.studentIds).length)) doc = undefined;
   const other = doc && me && doc.teacherOpenId !== me ? doc : undefined;
   const status = other?.stage === "recording" ? "processing" : lessonStatus(schedule, doc);
+  const sids = studentIds(schedule.studentIds);
   const lesson: Lesson = {
     id: schedule.id,
     date: shDate(schedule.startAt),
@@ -501,6 +512,7 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     status,
     copied: Boolean(doc?.copied),
     student: schedule.student,
+    ...(sids.length ? { studentIds: sids } : {}),
   };
   if (isOnlineClass(schedule.location)) lesson.onlineClass = true;
   if (doc) {
@@ -512,6 +524,9 @@ export function toLesson(schedule: ScheduleLesson, doc: LessonDoc | undefined, r
     if (!other) {
       lesson.recorded = true; // 只算自己录的：App 凭它放行本机没有归属的旧录音
       if (riskCount > 0) lesson.riskCount = riskCount;
+    }
+    if (status === "done" && !studentIds(doc.studentIds).length) {
+      lesson.unmergeable = true;
     }
   }
   return lesson;
