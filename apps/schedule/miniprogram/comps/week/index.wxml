@@ -1,7 +1,7 @@
-<swiper class="weeks {{pick ? 'pick' : ''}}" current="{{index}}" bindchange="turn" duration="260" easing-function="easeOutCubic">
-  <swiper-item wx:for="{{weeks}}" wx:key="id">
-    <view class="wk">
-      <view wx:for="{{item.days}}" wx:key="d" wx:for-item="x" class="d {{x.today ? 'now' : ''}} {{x.sel ? 'sel' : ''}} {{!x.count && !x.wait && !pick ? 'none' : ''}}" data-d="{{x.d}}" data-off="{{!x.count && !x.wait && !pick}}" bindtap="day" hover-class="{{!x.count && !x.wait && !pick ? 'none' : 'down'}}" aria-role="button" aria-label="周{{x.w}} {{x.n}} 日，{{x.wait ? '有课等你确认' : x.count + ' 个日程'}}"><text class="wn">{{x.w}}</text><view class="wg">{{x.n}}<view wx:if="{{x.bad}}" class="bang">!</view></view><view wx:if="{{pick}}" class="wc">{{x.count ? x.count + ' 节' : ''}}</view><view wx:elif="{{x.wait}}" class="wd wait"><view></view></view><view wx:else class="wd"><view wx:for="{{x.dots}}" wx:key="*this" wx:for-item="z"></view></view></view>
+<swiper class="weeks {{still ? 'still' : ''}} {{pick ? 'pick' : ''}}" current="{{index}}" bindchange="turn" duration="{{still ? 0 : 260}}" easing-function="easeOutCubic">
+  <swiper-item wx:for="{{weeks}}" wx:key="id" wx:for-index="i">
+    <view class="wk" wx:if="{{i >= index - 1 && i <= index + 1}}">
+      <view wx:for="{{item.days}}" wx:key="d" wx:for-item="x" class="d {{x.today ? 'now' : ''}} {{x.sel ? 'sel' : ''}} {{x.out || (!x.count && !x.wait && !pick) ? 'none' : ''}}" data-d="{{x.d}}" data-off="{{x.out || (!x.count && !x.wait && !pick)}}" bindtap="day" hover-class="{{x.out || (!x.count && !x.wait && !pick) ? 'none' : 'down'}}" aria-role="button" aria-label="周{{x.w}} {{x.n}} 日，{{x.wait ? '有课等你确认' : x.count + ' 个日程'}}"><text class="wn">{{x.w}}</text><view class="wg">{{x.n}}<view wx:if="{{x.bad}}" class="bang">!</view></view><view wx:if="{{pick}}" class="wc">{{x.count ? x.count + ' 节' : ''}}</view><view wx:elif="{{x.wait}}" class="wd wait"><view></view></view><view wx:else class="wd"><view wx:for="{{x.dots}}" wx:key="*this" wx:for-item="z"></view></view></view>
     </view>
   </swiper-item>
 </swiper>

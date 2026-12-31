@@ -1,5 +1,5 @@
 <wxs src="./index.wxs" module="drag" />
-<view class="wrap {{shown ? 'on' : ''}}" wx:if="{{mounted}}" catchtouchmove="stop">
+<view class="wrap {{still ? 'still' : ''}} {{shown ? 'on' : ''}}" wx:if="{{mounted}}" catchtouchmove="stop">
   <view class="mask" bindtap="close" aria-role="button" aria-label="关闭"></view>
   <view class="panel" bindtransitionend="gone" aria-role="dialog">
     <view class="sh-h" bindtouchstart="{{drag.start}}" catchtouchmove="{{drag.move}}" bindtouchend="{{drag.end}}"><view class="grab"></view><view class="sh-t">{{title}}</view></view>

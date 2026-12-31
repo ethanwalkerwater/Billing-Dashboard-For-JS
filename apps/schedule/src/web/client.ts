@@ -20,7 +20,7 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 export const requestId = () => crypto.randomUUID();
 
 export interface Me { role: "staff" | "teacher" | "family"; name: string; people: { id: string; name: string }[]; phase: number; now: number }
-export interface AccountRow { id: string; role: Me["role"]; name: string; people: string[]; active: boolean; bound: number; invited: boolean }
+export interface AccountRow { id: string; role: Me["role"]; name: string; people: string[]; ver: number; pending: boolean }
 export interface PlanRow extends Plan { conflicts: Record<string, Conflict[]> }
 export interface TeacherLesson { id: string; kind: Entry["kind"]; title: string; startsAt: number; endsAt: number; place: string; cancelled: boolean; teachers: string[]; info?: string; students?: { name: string; cancelled: boolean }[]; tz?: number | null; child?: string }
 export interface PeopleData { people: Person[]; accounts: AccountRow[] }

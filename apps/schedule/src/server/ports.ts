@@ -4,7 +4,7 @@ import type { ChangeRequest, Entry, LogRow, Person, Plan } from "../domain/types
 
 /** 切换到哪一步：1 只看；2 草稿可以发布进飞书；3 可以直接改课表；4 飞书停用 */
 export type Phase = 1 | 2 | 3 | 4;
-export interface Settings { phase: Phase; aiAuto: boolean; syncedAt: Record<string, number>; checked: { month: string; at: number; rows: number; diffs: number } | null; moved: string[]; /** 放假的日子 [从, 到)，起草时避开 */ rests: [number, number][] }
+export interface Settings { phase: Phase; aiAuto: boolean; syncedAt: Record<string, number>; checks: Record<string, { at: number; rows: number; diffs: number; unreadable: number }>; moved: string[]; /** 放假的日子 [从, 到)，起草时避开 */ rests: [number, number][] }
 
 export interface Account {
   id: string;
@@ -19,6 +19,9 @@ export interface Account {
   inviteUntil: number;
   wx: string[];
   feishuUid: string | null;
+  /** 微信教务只能查看日历 */
+  viewer?: boolean;
+  pending?: boolean;
 }
 export interface OpRow { id: string; state: "pending" | "done"; actor: string; result: unknown }
 

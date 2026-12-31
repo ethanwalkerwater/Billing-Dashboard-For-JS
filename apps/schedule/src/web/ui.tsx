@@ -29,7 +29,7 @@ export function Segmented<T extends string>({ value, options, onChange, label, w
     const measure = () => setThumb({ x: el.offsetLeft, w: el.offsetWidth });
     measure();
     const o = new ResizeObserver(measure);
-    o.observe(el);
+    o.observe(el, { box: "border-box" });
     return () => o.disconnect();
   }, [value, options.length]);
   return (
@@ -152,7 +152,7 @@ export function MonthCal({ month, setMonth, now, value, marks, onPick, minDay, m
 export function DatePick({ value, onChange, now, label = "日期", min, max, year }: { value: number; onChange: (d: number) => void; now: number; label?: string; min?: number; max?: number; year?: boolean }) {
   const [open, setOpen] = useState(false), [m, setM] = useState(monthKey(value)), ref = useRef<HTMLButtonElement>(null);
   return <><button type="button" ref={ref} className="popup date" aria-label={`${label} ${dayLabel(value)}`} aria-expanded={open} onClick={() => { setM(monthKey(value)); setOpen(!open); }}
-    onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0; if (d && !open) { e.preventDefault(); onChange(value + d * DAY); } }}><span>{year ? `${dateKey(value).slice(0, 4)}年` : ""}{dayLabel(value)} {WEEKDAYS[weekday(value)]}</span></button>
+    onKeyDown={(e) => { const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0; if (d && !open) { e.preventDefault(); const next = value + d * DAY; if ((min === undefined || next >= min) && (max === undefined || next <= max)) onChange(next); } }}><span>{year ? `${dateKey(value).slice(0, 4)}年` : ""}{dayLabel(value)} {WEEKDAYS[weekday(value)]}</span></button>
     {open && <Pop at={ref} onClose={() => setOpen(false)} label={label} className="cal"><MonthCal month={m} setMonth={setM} now={now} value={dayStart(value)} minDay={min} maxDay={max} onPick={(d) => { onChange(d); setOpen(false); ref.current?.focus(); }} /></Pop>}</>;
 }
 
@@ -181,7 +181,7 @@ export const Switch = ({ on, onChange, label, disabled }: { on: boolean; onChang
 export const Stepper = ({ value, onChange, min = 1, max = 60, label }: { value: number; onChange: (v: number) => void; min?: number; max?: number; label: string }) => <span className="stepper" role="group" aria-label={label}><button type="button" aria-label="减一" disabled={value <= min} onClick={() => onChange(value - 1)}><Minus size={14} strokeWidth={2.4} /></button><b aria-live="polite">{value}</b><button type="button" aria-label="加一" disabled={value >= max} onClick={() => onChange(value + 1)}><Plus size={14} strokeWidth={2.4} /></button></span>;
 
 /** 浮在页面上的右侧面板。Esc 关、焦点圈在里面，关上后回到原来的位置 */
-export function Sheet({ title, onClose, children, footer, dirty, head, onSubmit }: { /** ⌘回车 */ onSubmit?: () => void; dirty?: boolean; title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; head?: ReactNode }) {
+export function Sheet({ title, onClose, children, footer, dirty, head, onSubmit, onSave, saveHint }: { /** ⌘回车 */ onSubmit?: () => void; onSave?: () => void; saveHint?: string; dirty?: boolean; title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; head?: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [leaving, setLeaving] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -204,7 +204,7 @@ export function Sheet({ title, onClose, children, footer, dirty, head, onSubmit 
       <div className="sheet-in" tabIndex={-1}>
         <header><h2>{title}</h2>{head}<button className="icon round" onClick={leave} aria-label="关闭"><X size={16} strokeWidth={2.4} /></button></header>
         <div className="sheet-body">{children}</div>
-        {asking ? <footer className="asking" role="alertdialog" aria-label="还没保存"><b>改动还没保存</b><div className="grow" /><button className="btn" onClick={close}>不要了</button><button className="btn primary" autoFocus onClick={() => setAsking(false)}>接着改</button></footer> : footer && <footer>{footer}</footer>}
+        {asking ? <footer className="asking" role="alertdialog" aria-label="还没保存"><div className="ask-msg"><b>改动还没保存</b>{!onSave && saveHint && <span className="why">{saveHint}</span>}</div><div className="grow" /><button className="btn" onClick={close}>不保存</button><button className="btn" autoFocus={!onSave} onClick={() => setAsking(false)}>继续改</button>{onSave && <button className="btn primary" autoFocus onClick={() => { setAsking(false); onSave(); }}>保存</button>}</footer> : footer && <footer>{footer}</footer>}
       </div>
     </dialog>, document.body);
 }

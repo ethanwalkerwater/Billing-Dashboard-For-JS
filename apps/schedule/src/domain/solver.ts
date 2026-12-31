@@ -23,6 +23,8 @@ export interface Ask {
   window: [number, number];
   /** 要避开的日子 */
   off?: [number, number][];
+  /** 分日建议要比较相邻的半小时，常规备选则尽量拉开。 */
+  adjacentChoices?: boolean;
 }
 export interface Option { teacher: string; slots: EntryInput[]; /** 固定的那天排不进去的日子 */
   missed: number[]; warnings: Conflict[]; pattern: { weekday: number; start: number }[] }
@@ -109,7 +111,8 @@ export function propose(ask: Ask, entries: Entry[], now: number, limit = 3): Opt
   // 只有一位老师时，换掉已给出的时段，再给一两种不同的排法
   const banned = new Set<string>();
   while (options.length && options.length < limit && ask.teachers.length < limit) {
-    for (const o of options) for (const p of o.pattern) for (let d = -60; d <= 60; d += 30) banned.add(`${p.weekday}|${p.start + d}`);
+    const radius = ask.adjacentChoices ? 0 : 60;
+    for (const o of options) for (const p of o.pattern) for (let d = -radius; d <= radius; d += 30) banned.add(`${p.weekday}|${p.start + d}`);
     const o = build(ask.teachers[0], banned);
     if (!o) break;
     options.push(o);

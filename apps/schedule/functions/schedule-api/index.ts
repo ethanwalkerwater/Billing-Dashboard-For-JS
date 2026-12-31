@@ -3,7 +3,7 @@
  *
  * HTTP（app.jsjy.asia/schedule-api，带自签登录凭证）：教务、老师、家长网页和小程序的全部请求。
  * callFunction：
- *   { action: "login" }                     飞书登录后换登录凭证（教务名单 SCHEDULE_STAFF_OPEN_IDS，其他人在「老师信息」里且在职才能进）
+ *   { action: "login" }                     飞书登录后换登录凭证（教务沿用反馈工作台管理员，其他人在「老师信息」里且在职才能进）
  *   { action: "feishu-change", key, rids }  feedback-api 验过签名后转来的课表变更，只带 record_id，内容回读飞书
  *   { action: "feed", key, from, to }      还在读飞书的下游改从这里读，返回和飞书查询接口一样的行；单独一把只读的钥匙
  * 没有定时器。
@@ -41,9 +41,10 @@ function wire() {
   return (ready = { deps, rest, api: createApi(deps) });
 }
 
-/** 只在规则读不懂时才调；姓名已经换成代号 */
+/** 只在手动提问后解析脱敏需求或比较候选时段 */
 async function chat(prompt: string): Promise<string> {
-  const r = await fetch(`${process.env.AI_BASE_URL || "https://api.deepseek.com"}/chat/completions`, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { authorization: `Bearer ${env("AI_API_KEY")}`, "content-type": "application/json" }, body: JSON.stringify({ model: process.env.AI_MODEL || "deepseek-chat", temperature: 0, max_tokens: 400, response_format: { type: "json_object" }, messages: [{ role: "user", content: prompt }] }) });
+  const model = process.env.AI_MODEL || "deepseek-flash";
+  const r = await fetch(`${process.env.AI_BASE_URL || "https://api.deepseek.com"}/chat/completions`, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { authorization: `Bearer ${env("AI_API_KEY")}`, "content-type": "application/json" }, body: JSON.stringify({ model, ...(model.startsWith("deepseek-") ? { thinking: { type: "disabled" } } : {}), temperature: 0, max_tokens: 400, response_format: { type: "json_object" }, messages: [{ role: "user", content: prompt }] }) });
   if (!r.ok) fail(502, "AI 现在没有回应，请稍后再试或手动排");
   return ((await r.json()) as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content ?? "";
 }
@@ -58,9 +59,10 @@ async function login() {
   const user = app.auth().getUserInfo() as { uid?: string; isAnonymous?: boolean } | undefined;
   if (!user?.uid || user.isAnonymous) return { ok: false, error: "请用飞书登录" };
   const { rest, api, deps } = wire();
-  const [who] = await rest<{ feishu_open_id: string | null; display_name: string | null; active: boolean }>(`feedback_admins?select=feishu_open_id,display_name,active&user_id=eq.${encodeURIComponent(user.uid)}`);
+  const [who] = await rest<{ feishu_open_id: string | null; display_name: string | null; active: boolean; role: string }>(`feedback_admins?select=feishu_open_id,display_name,active,role&user_id=eq.${encodeURIComponent(user.uid)}`);
   if (!who?.feishu_open_id || !who.active) return { ok: false, error: "你的飞书账号还没有开通，请联系管理员" };
-  const staff = env("SCHEDULE_STAFF_OPEN_IDS").split(",").map((x) => x.trim()).includes(who.feishu_open_id);
+  const staff = who.role === "admin" || who.role === "super";
+  if (staff && (user.uid.startsWith("pe_") || (await rest(`planner_eval_admins?select=user_id&feedback_access=eq.false&user_id=eq.${encodeURIComponent(user.uid)}`)).length)) return { ok: false, error: "请使用反馈工作台管理员账号" };
   let people = await deps.store.people();
   if (!people.length) { await syncPeople(deps); people = await deps.store.people(); }
   const teacher = people.find((p) => p.role === "teacher" && p.active && p.openId === who.feishu_open_id);

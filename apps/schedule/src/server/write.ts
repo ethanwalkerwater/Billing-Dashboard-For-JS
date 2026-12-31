@@ -34,6 +34,7 @@ export async function apply(deps: Deps, actor: string, changes: Change[], opt: A
   if (op?.state === "done") return op.result as Applied;
   const { phase } = await store.settings();
 
+  if (phase < (opt.via === "plan" ? 2 : opt.via === "undo" ? 2 : 3)) fail(409, "当前阶段不允许改动正式课表");
   const ids = changes.flatMap((c) => (c.op === "create" ? [] : [c.id]));
   if (new Set(ids).size !== ids.length) fail(400, "同一个日程只能改一次");
   const before = new Map((await store.byIds(ids)).map((e) => [e.id, e]));
@@ -175,7 +176,15 @@ async function settle(deps: Deps, rows: Row[], existing: Entry[]): Promise<numbe
 }
 
 export async function refreshMonths(deps: Deps, entries: Pick<Entry, "startsAt">[]) {
-  for (const month of new Set(entries.map((e) => monthKey(e.startsAt)))) await deps.snap.put(`m:${month}`, await loadMonth(deps, month));
+  const months = new Set(entries.map((e) => monthKey(e.startsAt)));
+  const settings = await deps.store.settings();
+  if ([...months].some(m => settings.checks[m])) {
+    const checks = { ...settings.checks };
+    for (const m of months) delete checks[m];
+    await deps.store.saveSettings({ ...settings, checks });
+    await deps.snap.put("core", null);
+  }
+  for (const month of months) await deps.snap.put(`m:${month}`, await loadMonth(deps, month));
 }
 export async function loadMonth(deps: Deps, month: string): Promise<Entry[]> {
   const [from, to] = monthRange(month);
@@ -201,7 +210,7 @@ export async function checkMonth(deps: Deps, month: string): Promise<{ rows: num
   const rows = raw.map(readRow).filter((r): r is Row => r !== null);
   const diffs = reconcile(rows, await loadMonth(deps, month));
   const s = await deps.store.settings();
-  const next: Settings = { ...s, checked: { month, at: deps.now(), rows: raw.length, diffs: diffs.length } };
+  const next: Settings = { ...s, checks: { ...s.checks, [month]: { at: deps.now(), rows: raw.length, diffs: diffs.length, unreadable: raw.length - rows.length } } };
   await deps.store.saveSettings(next);
   await deps.snap.put("core", null);
   return { rows: raw.length, unreadable: raw.length - rows.length, diffs };

@@ -20,6 +20,8 @@ export default defineConfig(({ mode }) => {
 function singleFile() {
   return {
     name: "single-file", enforce: "post" as const,
+    // 直接引用图标会让 Vite 把同一份品牌标志也移到外部文件。
+    transformIndexHtml: { order: "pre" as const, handler: (html: string) => html.replace(/<link rel="icon"[^>]*>/, "") },
     generateBundle(_: unknown, bundle: Record<string, { type: string; code?: string; source?: string | Uint8Array }>) {
       const html = bundle["index.html"];
       let page = String(html.source);

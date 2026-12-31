@@ -1,16 +1,18 @@
-import { ArrowLeft, CalendarPlus, Check, ChevronLeft, ChevronRight, CircleDashed, MapPin, Video } from "lucide-react";
+import { ArrowLeft, CalendarCheck2, CalendarPlus, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, Ellipsis, MapPin, Video } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useLayoutEffect } from "react";
-import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, countText, monthSum, untilText } from "@/domain/agenda";
+import { byDay, dayWord, feeHint, groupPlan, icsOf, localTime, untilText } from "@/domain/agenda";
 import type { Lesson, PlanLesson } from "@/domain/agenda";
 import { DAY, WEEKDAYS, addMonths, clock, dateKey, dayLabel, dayStart, monthKey, monthRange, span, weekStart, weekday } from "@/domain/time";
 import { KINDS, familyOf } from "@/domain/types";
 import type { ChangeRequest, Kind } from "@/domain/types";
 import { call, invalidate, useGet } from "../client";
 import type { Me } from "../client";
-import { Failed, Glyph, MonthCal, Segmented, Sheet, Skeleton, SureButton, useToast } from "../ui";
+import { applyMotion, motionOn } from "../motion";
+import { Failed, Glyph, MonthCal, Pop, Segmented, Sheet, Skeleton, SureButton, Switch, useToast } from "../ui";
 
 interface FamilyPlan { /** 确认后因放假少了几节 */ cut?: number; id: string; studentId: string; month: string; status: string; message: string; note: string; rev: number; items: PlanLesson[] }
 const zh = (s: string) => (/^[\u4e00-\u9fa5]/.test(s) ? s.split(" ")[0] : s);
+const weekRangeLabel = (w: number) => { const a = dayLabel(w), b = dayLabel(w + 6 * DAY); return `${a}–${a.split("月")[0] === b.split("月")[0] ? b.split("月")[1] : b}`; };
 
 /** 开着页面时「还有几分钟」跟着走，只在本机算，不请求服务器 */
 function useNow(start: number) {
@@ -51,10 +53,11 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
   const stateOf = (x: PlanLesson) => (plan?.status === "sent" ? "等你确认" : x.reply && !x.reply.ok ? "等教务改" : "已确认");
   const soft = useMemo(() => { const m = new Map<number, number>(); for (const l of waiting?.items ?? []) m.set(dayStart(l.startsAt), (m.get(dayStart(l.startsAt)) ?? 0) + 1); return m; }, [waiting]);
   const inMonth = view === "month" ? mine.filter((l) => monthKey(l.startsAt) === month && !l.cancelled) : [];
-  // 这个月每门课几节；点一门，日历上只亮那门课的日子
-  const sums = useMemo(() => monthSum(inMonth), [mine, month, view]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [pick, setPick] = useState(""), only = sums.some((x) => x.title === pick) ? pick : "", ahead = inMonth.filter((l) => l.endsAt > now);
-  const lit = useMemo(() => (only ? new Set(inMonth.filter((l) => l.title === only).map((l) => dayStart(l.startsAt))) : null), [only, inMonth]);
+  const ahead = inMonth.filter((l) => l.endsAt > now);
+  const kidBtn = useRef<HTMLButtonElement>(null), [kidOpen, setKidOpen] = useState(false);
+  const moreBtn = useRef<HTMLButtonElement>(null), [moreOpen, setMoreOpen] = useState(false);
+  const [motion, setMotion] = useState(motionOn);
+  const toggleMotion = (v: boolean) => { localStorage.setItem("schedule-motion", v ? "on" : "off"); applyMotion(); setMotion(v); };
   const days = byDay<Lesson & { ask?: string }>([...mine, ...(waiting?.items ?? []).map((x) => ({ ...x, kind: "one", cancelled: false, ask: stateOf(x) }))].filter((l) => l.startsAt >= from && l.startsAt < to));
   const gone = cut ? mine.filter((l) => !l.cancelled && l.startsAt >= week && l.startsAt < dayStart(now)).length : 0;
   const next = mine.filter((l) => !l.cancelled && l.endsAt > now).sort((x, y) => x.startsAt - y.startsAt)[0];
@@ -78,39 +81,87 @@ export function MeApp({ me, logout }: { me: Me; logout: () => void }) {
   // 这天没课：直接说下一节是什么时候
   const after = view === "month" && !days.length ? mine.filter((l) => !l.cancelled && l.startsAt >= Math.max(day, now)).sort((x, y) => x.startsAt - y.startsAt)[0] : undefined;
 
+  const curKidName = zh(me.people.find((p) => p.id === child)?.name ?? me.people[0]?.name ?? "");
   return (
     <div className="me">
-      <header className="me-top">
-        {family && me.people.length > 1 ? <div className="kids" role="tablist" aria-label="孩子">{me.people.map((p) => <button key={p.id} role="tab" aria-selected={p.id === child} onClick={() => setChild(p.id)}>{zh(p.name)}</button>)}</div> : <h1>{zh(family ? me.people[0]?.name ?? "" : me.name)}</h1>}
-        <Segmented label="看多长" value={view} onChange={see} options={[{ id: "week", label: "周" }, { id: "month", label: "月" }]} />
-      </header>
-      {family && plan && plan.status === "sent" && <button className="plan-call" onClick={() => setReview(true)}><b>{Number(nextMonth.slice(5))} 月的课排好了，请看一下</b><ChevronRight size={18} /></button>}
-      {family && plan && (plan.status === "changes" || plan.status === "confirmed") && <p className="plan-state">{plan.status === "confirmed" ? <><Check size={15} />{Number(nextMonth.slice(5))} 月的课已确认{plan.cut ? `，因放假少了 ${plan.cut} 节` : ""}，等教务放进课表</> : `${Number(nextMonth.slice(5))} 月的课已经告诉教务，等回复`}<button onClick={() => setReview(true)}>再看看</button></p>}
-      {family && plan?.status === "adjusting" && <p className="plan-state">{Number(nextMonth.slice(5))} 月的课教务在调整，好了会再请你看</p>}
-      <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : `${dayLabel(week)}至${dayLabel(week + 6 * DAY)}`}{view === "month" && a.data && <span>{inMonth.length ? countText(inMonth) : waiting ? `${waiting.items.length} 节${plan!.status === "sent" ? "等你确认" : "等教务排进课表"}` : month > monthKey(now) ? "还没排课" : "没有课"}</span>}</h2>
-        {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setLeaf(leaf + 1); setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}
-        <button className="icon" aria-label={view === "month" ? "上个月" : "上一周"} onClick={() => flip(-1)}><ChevronLeft size={20} /></button><button className="icon" aria-label={view === "month" ? "下个月" : "下一周"} onClick={() => flip(1)}><ChevronRight size={20} /></button></div>
-      <div className={`me-cal ${turn}`} key={view === "month" ? month : week} ref={cal} {...swipe}>
-        {view === "month" ? <MonthCal big plain month={month} now={now} value={day} marks={(d) => ({ dots: monthKey(d) === month && (!lit || lit.has(d)) ? (lit ? 1 : perDay.get(d) ?? soft.get(d) ?? 0) : 0, soft: !perDay.get(d), label: perDay.get(d) ? `${perDay.get(d)} 个日程` : soft.get(d) ? "还没进课表的课" : "没有课" })} onPick={(d) => { if (monthKey(d) !== month) { if (far(monthKey(d))) return; setTurn(d > day ? "next" : "prev"); setMonth(monthKey(d)); } setDay(d); }} />
-          : <div className="mc big week">{WEEKDAYS.map((w, i) => { const d = week + i * DAY, n = perDay.get(d) ?? soft.get(d) ?? 0, ask = !perDay.get(d) && !!n; return <button key={w} disabled={!n} className={`${d === dayStart(now) ? "today " : ""}${d === sel ? "sel" : ""}`} aria-current={d === sel ? "date" : undefined} onClick={() => jump(d)} aria-label={`${dayLabel(d)} ${n} 个${ask ? "还没进课表的课" : "日程"}`}><span>{w.slice(1)}</span><b>{Number(dateKey(d).slice(8))}</b><i className={ask ? "soft" : ""}>{Array.from({ length: Math.min(3, n) }, (_, k) => <u key={k} />)}</i></button>; })}</div>}
+      <div className={`me-chrome${view === "week" ? " sticky" : ""}`}>
+        <header className="me-top">
+          {family && me.people.length > 1 ? <>
+            <button ref={kidBtn} className="kid-pick" aria-haspopup="dialog" aria-expanded={kidOpen} onClick={() => setKidOpen(!kidOpen)}><span>{curKidName}</span><ChevronDown size={15} strokeWidth={2.4} /></button>
+            {kidOpen && <Pop at={kidBtn} focus label="切换孩子" onClose={() => setKidOpen(false)} className="kid-menu">
+              {me.people.map((p) => <button key={p.id} aria-pressed={p.id === child} onClick={() => { setChild(p.id); setKidOpen(false); setSel(0); setPast(false); }}>
+                {zh(p.name)}{p.id === child && <Check size={15} />}
+              </button>)}
+            </Pop>}
+          </> : <h1>{zh(family ? me.people[0]?.name ?? "" : me.name)}</h1>}
+          <div className="me-top-r">
+            <Segmented label="看多长" value={view} onChange={see} options={[{ id: "week", label: "周" }, { id: "month", label: "月" }]} />
+            <button ref={moreBtn} className="icon" aria-label="更多设置" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><Ellipsis size={18} /></button>
+            {moreOpen && <Pop at={moreBtn} onClose={() => setMoreOpen(false)} label="设置" className="acct-menu">
+              <label><span>动效</span><Switch label="动效" on={motion} onChange={toggleMotion} /></label>
+              {view === "month" && ahead.length > 0 && <a className="menu-a" href={`data:text/calendar;charset=utf-8,${encodeURIComponent(icsOf(...ahead))}`} download={`${Number(month.slice(5))}月课表.ics`} onClick={() => setMoreOpen(false)}><span>把本月剩下 {ahead.length} 节加到日历</span><CalendarPlus size={15} /></a>}
+              <SureButton className="menu-out" sure="确定退出登录" onSure={() => { setMoreOpen(false); logout(); }}>退出登录</SureButton>
+            </Pop>}
+          </div>
+        </header>
+        <div className="me-bar"><h2>{view === "month" ? `${Number(month.slice(5))} 月` : weekRangeLabel(week)}</h2>
+          {(view === "month" ? month !== monthKey(now) || day !== dayStart(now) : week !== weekStart(now)) && <button className="btn sm quietly" onClick={() => { setLeaf(leaf + 1); setTurn(""); setWeek(weekStart(now)); setMonth(monthKey(now)); setDay(dayStart(now)); setSel(0); }}>今天</button>}
+          <button className="icon" aria-label={view === "month" ? "上个月" : "上一周"} onClick={() => flip(-1)}><ChevronLeft size={18} /></button><button className="icon" aria-label={view === "month" ? "下个月" : "下一周"} onClick={() => flip(1)}><ChevronRight size={18} /></button></div>
+        <div className={`me-cal ${turn}`} key={view === "month" ? month : week} ref={cal} {...swipe}>
+          {view === "month" ? <MonthCal big plain month={month} now={now} value={day} marks={(d) => ({ dots: monthKey(d) === month ? (perDay.get(d) ?? soft.get(d) ?? 0) : 0, soft: !perDay.get(d), label: perDay.get(d) ? `${perDay.get(d)} 个日程` : soft.get(d) ? "还没进课表的课" : "没有课" })} onPick={(d) => { if (monthKey(d) !== month) { if (far(monthKey(d))) return; setTurn(d > day ? "next" : "prev"); setMonth(monthKey(d)); } setDay(d); }} />
+            : <div className="mc big week">{WEEKDAYS.map((w, i) => { const d = week + i * DAY, n = perDay.get(d) ?? soft.get(d) ?? 0, ask = !perDay.get(d) && !!n; return <button key={w} disabled={!n} className={`${d === dayStart(now) ? "today " : ""}${d === sel ? "sel" : ""}`} aria-current={d === sel ? "date" : undefined} onClick={() => jump(d)} aria-label={`${dayLabel(d)} ${n} 个${ask ? "还没进课表的课" : "日程"}`}><span>{w.slice(1)}</span><b>{Number(dateKey(d).slice(8))}</b><i className={ask ? "soft" : ""}>{Array.from({ length: Math.min(3, n) }, (_, k) => <u key={k} />)}</i></button>; })}</div>}
+        </div>
       </div>
-      <div className="agenda" {...swipe} key={`${leaf}|${child}`} ref={list}>
-        {cut && gone > 0 && <button className="gone" onClick={() => setPast(true)}>本周上过的 {gone} 节</button>}
-        {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{view === "month" ? (month > monthKey(now) && !inMonth.length && !waiting ? `${Number(month.slice(5))} 月还没排课` : `${dayLabel(day)}没有课`) : week === weekStart(now) ? "这周剩下的几天没有课" : monthKey(week) > monthKey(now) && !mine.some((l) => monthKey(l.startsAt) === monthKey(week)) ? `${Number(monthKey(week).slice(5))} 月还没排课` : "这一周没有课"}</p>{after && <button className="btn" onClick={() => setDay(dayStart(after.startsAt))}>下一节：{dayLabel(after.startsAt)} {WEEKDAYS[weekday(after.startsAt)]} {clock(after.startsAt)}</button>}{view === "week" && week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => (
-          <section key={day} data-day={day}><h2>{dayWord(day, now) || WEEKDAYS[weekday(day)]}<span>{dayLabel(day)}{dayWord(day, now) && ` ${WEEKDAYS[weekday(day)]}`}</span></h2>
-            {ls.map((l) => { if (l.ask) return <button key={l.id} className="ls ask-card" onClick={() => setReview(true)}><time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time><div><b>{l.title}</b><p>{l.teachers.join("、")}</p></div><em>{l.ask === "已确认" ? <Check size={13} strokeWidth={2.6} /> : <CircleDashed size={13} strokeWidth={2.4} />}{l.ask}</em></button>; const asked = reqs.data?.requests.find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child)); const isNext = l === next; return (
-              <button key={l.id} className={`ls k-${l.kind}${isNext ? " next" : ""}${l.cancelled ? " off" : ""}${l.endsAt <= now ? " over" : ""}`} onClick={() => setOpen(l)}>
-                <time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time>
-                <div><b>{l.title}</b><p>{family ? l.teachers.join("、") || KINDS[l.kind as Kind].label : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info}</p>
-                  <p className="where">{l.place === "网课" ? <Video size={14} /> : <MapPin size={14} />}{l.place === "网课" ? "线上" : `${l.place}校区`}{localTime(l) && <span>{localTime(l)}</span>}</p></div>
-                {l.cancelled ? <em>已取消</em> : asked ? <em>{asked.kind === "move" ? "在商量换时间" : "请假处理中"}</em> : isNext && untilText(l, now) ? <em className="soon">{untilText(l, now)}</em> : null}
-                {isNext && l.startsAt <= now && <i className="bar-on" style={{ width: `${((now - l.startsAt) / (l.endsAt - l.startsAt)) * 100}%` }} />}
-              </button>); })}
-          </section>))}
-        {view === "month" && a.data && sums.length > 0 && <section className="sums"><h2>{Number(month.slice(5))} 月</h2><ul>{sums.map((x) => <li key={x.title}><button aria-pressed={only === x.title} onClick={() => setPick(only === x.title ? "" : x.title)}><b>{x.title}</b><span>{x.n} 节</span><span>{x.hours} 小时</span></button></li>)}</ul>
-          {ahead.length > 1 && <a className="btn big" href={`data:text/calendar;charset=utf-8,${encodeURIComponent(icsOf(...ahead))}`} download={`${Number(month.slice(5))}月课表.ics`}><CalendarPlus size={18} />把剩下的 {ahead.length} 节加到手机日历</a>}</section>}
+      <div className="me-body">
+        {family && plan && plan.status === "sent" && <button className="plan-call" onClick={() => setReview(true)}><CalendarCheck2 size={17} /><b>{Number(nextMonth.slice(5))} 月的课排好了，请看一下</b><ChevronRight size={16} /></button>}
+        {family && plan && (plan.status === "changes" || plan.status === "confirmed") && <p className="plan-state">{plan.status === "confirmed" ? <><Check size={15} />{Number(nextMonth.slice(5))} 月的课已确认{plan.cut ? `，因放假少了 ${plan.cut} 节` : ""}，等教务放进课表</> : `${Number(nextMonth.slice(5))} 月的课已经告诉教务，等回复`}<button onClick={() => setReview(true)}>再看看</button></p>}
+        {family && plan?.status === "adjusting" && <p className="plan-state">{Number(nextMonth.slice(5))} 月的课教务在调整，好了会再请你看</p>}
+        <div className="agenda" {...swipe} key={`${leaf}|${child}`} ref={list}>
+          {cut && gone > 0 && <button className="gone" onClick={() => setPast(true)}><ChevronDown size={15} />显示本周上过的 {gone} 节</button>}
+          {!a.data ? a.error ? <Failed text={a.error} retry={a.reload} /> : <Skeleton /> : !days.length ? <div className="empty"><p>{view === "month" ? (month > monthKey(now) && !inMonth.length && !waiting ? `${Number(month.slice(5))} 月还没排课` : `${dayLabel(day)}没有课`) : week === weekStart(now) ? "这周剩下的几天没有课" : monthKey(week) > monthKey(now) && !mine.some((l) => monthKey(l.startsAt) === monthKey(week)) ? `${Number(monthKey(week).slice(5))} 月还没排课` : "这一周没有课"}</p>{after && <button className="btn" onClick={() => setDay(dayStart(after.startsAt))}>下一节：{dayLabel(after.startsAt)} {WEEKDAYS[weekday(after.startsAt)]} {clock(after.startsAt)}</button>}{view === "week" && week <= weekStart(now) && <button className="btn" onClick={() => setWeek(week + 7 * DAY)}>看下一周</button>}</div> : days.map(({ day, list: ls }) => { const liveCount = ls.filter((x) => !x.cancelled).length; return (
+            <section key={day} data-day={day}>
+              <h2><b className={day === dayStart(now) ? "is-today" : ""}>{dayWord(day, now) || WEEKDAYS[weekday(day)]}</b><span>{dayLabel(day)}{dayWord(day, now) && ` ${WEEKDAYS[weekday(day)]}`}</span>{liveCount > 0 && <small>{liveCount} 节</small>}</h2>
+              <div className="day-card">
+                {ls.map((l) => {
+                  if (l.ask) return (
+                    <button key={l.id} className="ls ask-card" onClick={() => setReview(true)}>
+                      <time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time>
+                      <i className="rail" aria-hidden />
+                      <div className="ls-main">
+                        <div className="ls-row1"><b>{l.title}</b><em className="ls-tag ask">{l.ask === "已确认" ? <Check size={11} strokeWidth={2.6} /> : <CircleDashed size={11} strokeWidth={2.4} />}{l.ask}</em></div>
+                        <div className="ls-row2"><span className="ls-who">{l.teachers.join("、")}</span></div>
+                      </div>
+                    </button>
+                  );
+                  const asked = reqs.data?.requests.find((r) => r.entryId === l.id && r.status === "open" && (!l.child || r.personId === l.child));
+                  const isNext = l === next;
+                  const who = family ? l.teachers.join("、") || KINDS[l.kind as Kind].label : l.students?.length ? l.students.map((s) => zh(s.name)).join("、") : l.info;
+                  return (
+                    <button key={l.id} className={`ls k-${l.kind}${isNext ? " next" : ""}${l.cancelled ? " off" : ""}${l.endsAt <= now ? " over" : ""}`} onClick={() => setOpen(l)}>
+                      <time><b>{clock(l.startsAt)}</b><span>{clock(l.endsAt)}</span></time>
+                      <i className="rail" aria-hidden />
+                      <div className="ls-main">
+                        <div className="ls-row1">
+                          {l.kind !== "one" && <span className="ls-glyph"><Glyph kind={l.kind as Kind} size={13} /></span>}
+                          <b>{l.title}</b>
+                          {l.cancelled ? <em className="ls-tag off">已取消</em> : asked ? <em className="ls-tag wait">{asked.kind === "move" ? "在商量换时间" : "请假处理中"}</em> : isNext && untilText(l, now) ? <em className="ls-tag soon">{untilText(l, now)}</em> : null}
+                        </div>
+                        <div className="ls-row2">
+                          {who && <span className="ls-who">{who}</span>}
+                          {who && <span className="ls-dot" aria-hidden>·</span>}
+                          <span className="ls-where">{l.place === "网课" ? <Video size={12} /> : <MapPin size={12} />}{l.place === "网课" ? "线上" : `${l.place}校区`}</span>
+                        </div>
+                        {localTime(l) && <div className="ls-tz">{localTime(l)}</div>}
+                      </div>
+                      {isNext && l.startsAt <= now && <i className="bar-on" style={{ width: `${((now - l.startsAt) / (l.endsAt - l.startsAt)) * 100}%` }} />}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ); })}
+        </div>
       </div>
-      <SureButton className="me-out" sure="确定退出" onSure={logout}>退出登录</SureButton>
       {open && <LessonSheet l={open} me={me} asked={reqs.data?.requests.find((r) => r.entryId === open.id && r.status !== "withdrawn" && (!open.child || r.personId === open.child))} onClose={() => setOpen(null)} />}
       {review && plan && <Review plan={plan} child={zh(me.people.find((p) => p.id === child)?.name ?? "")} onClose={() => { setReview(false); invalidate("/plans"); }} />}
     </div>

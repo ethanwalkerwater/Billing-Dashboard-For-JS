@@ -1,37 +1,54 @@
-<view class="screen {{still}}">
-  <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px">
-    <view wx:if="{{kids.length > 1}}" class="kids" role="tablist"><view wx:for="{{kids}}" wx:key="id" class="kid {{item.id === child ? 'on' : ''}}" data-id="{{item.id}}" bindtap="kid" aria-role="tab">{{item.name}}</view></view>
-    <view wx:else class="t">{{title}}</view>
-    <view class="grow"></view><view class="set" bindtap="out" hover-class="down" aria-role="button">设置</view>
+<view class="screen cal-screen {{still}}">
+  <view class="top-chrome">
+    <view class="nav" style="padding-top: {{bar.top}}px; padding-right: {{bar.right}}px; height: {{bar.top + bar.h}}px">
+      <picker wx:if="{{kids.length > 1}}" range="{{kids}}" range-key="name" value="{{kidIndex}}" bindchange="pickKid"><view class="kid-pick" hover-class="down" aria-role="button" aria-label="切换孩子"><text class="kn">{{curKid}}</text><view class="i s i-chevron-down"></view></view></picker>
+      <view wx:else class="t">{{title}}</view>
+      <view class="grow"></view><view class="set" bindtap="out" hover-class="down" aria-role="button" aria-label="设置"><view class="i i-ellipsis"></view></view>
+    </view>
+    <view class="mh"><text class="mt">{{head}}</text><view class="grow"></view><view wx:if="{{!now}}" class="today rise" bindtap="today" hover-class="down" aria-role="button">今天</view><view class="ar" data-n="-1" bindtap="flip" hover-class="down" aria-role="button" aria-label="往前"><view class="i i-chevron-left"></view></view><view class="ar" data-n="1" bindtap="flip" hover-class="down" aria-role="button" aria-label="往后"><view class="i i-chevron-right"></view></view>
+      <view class="seg vs" role="radiogroup"><view class="thumb" style="width: 40px; transform: translateX({{view === 'month' ? 40 : 0}}px)"></view><view class="sg {{view === 'week' ? 'on' : ''}}" data-v="week" bindtap="see" aria-role="radio" aria-checked="{{view === 'week'}}">周</view><view class="sg {{view === 'month' ? 'on' : ''}}" data-v="month" bindtap="see" aria-role="radio" aria-checked="{{view === 'month'}}">月</view></view></view>
+    <x-month still="{{!!still}}" wx:if="{{view === 'month'}}" class="rise" months="{{mdays}}" index="{{mi}}" bind:turn="page" bind:day="date" />
+    <x-week still="{{!!still}}" wx:else weeks="{{weeks}}" index="{{index}}" bind:turn="turn" bind:day="jump" />
   </view>
-  <view wx:if="{{plan && plan.status === 'sent'}}" class="call" hover-class="down" bindtap="review" aria-role="button"><text>{{planMonth}} 月的课排好了，请看一下</text><view class="i i-chevron-right"></view></view>
-  <view wx:elif="{{plan && plan.status === 'confirmed'}}" class="state"><view class="i i-check"></view><text class="grow">{{planMonth}} 月的课已确认{{plan.cut ? "，因放假少了 " + plan.cut + " 节" : ""}}，等教务放进课表</text><text class="again" bindtap="review">再看看</text></view>
-  <view wx:elif="{{plan && plan.status === 'changes'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课已经告诉教务，等回复</text><text class="again" bindtap="review">再看看</text></view>
-  <view wx:elif="{{plan && plan.status === 'adjusting'}}" class="state"><view class="i i-clock"></view><text class="grow">{{planMonth}} 月的课教务在调整，好了会再请你看</text></view>
-  <view class="mh"><text class="mt">{{head}}</text><text class="quiet">{{sum}}</text><view class="grow"></view><view wx:if="{{!now}}" class="today rise" bindtap="today" hover-class="down" aria-role="button">今天</view><view class="ar" data-n="-1" bindtap="flip" hover-class="down" aria-role="button" aria-label="往前"><view class="i i-chevron-left"></view></view><view class="ar" data-n="1" bindtap="flip" hover-class="down" aria-role="button" aria-label="往后"><view class="i i-chevron-right"></view></view>
-    <view class="seg vs" role="radiogroup"><view class="thumb" style="width: 44px; transform: translateX({{view === 'month' ? 44 : 0}}px)"></view><view class="sg {{view === 'week' ? 'on' : ''}}" data-v="week" bindtap="see" aria-role="radio" aria-checked="{{view === 'week'}}">周</view><view class="sg {{view === 'month' ? 'on' : ''}}" data-v="month" bindtap="see" aria-role="radio" aria-checked="{{view === 'month'}}">月</view></view></view>
-  <x-month wx:if="{{view === 'month'}}" class="rise" months="{{mdays}}" index="{{mi}}" bind:turn="page" bind:day="date" />
-  <x-week wx:else weeks="{{weeks}}" index="{{index}}" bind:turn="turn" bind:day="jump" />
   <scroll-view class="fill" scroll-y enhanced show-scrollbar="{{false}}" scroll-into-view="{{into}}" scroll-with-animation="{{motion}}" refresher-enabled refresher-triggered="{{pulling}}" bindrefresherrefresh="pull">
     <view class="list">
-      <view wx:if="{{gone}}" class="gone" hover-class="down" bindtap="more" aria-role="button">本周上过的 {{gone}} 节</view>
+      <view wx:if="{{plan && plan.status === 'sent'}}" class="call" hover-class="down" bindtap="review" aria-role="button"><view class="i i-calendar-check"></view><text class="grow">{{planMonth}} 月的课排好了，请看一下</text><view class="i s i-chevron-right"></view></view>
+      <view wx:elif="{{plan && plan.status === 'confirmed'}}" class="state"><view class="i s i-check"></view><text class="grow">{{planMonth}} 月的课已确认{{plan.cut ? "，因放假少了 " + plan.cut + " 节" : ""}}，等教务放进课表</text><text class="again" bindtap="review">再看看</text></view>
+      <view wx:elif="{{plan && plan.status === 'changes'}}" class="state"><view class="i s i-clock"></view><text class="grow">{{planMonth}} 月的课已经告诉教务，等回复</text><text class="again" bindtap="review">再看看</text></view>
+      <view wx:elif="{{plan && plan.status === 'adjusting'}}" class="state"><view class="i s i-clock"></view><text class="grow">{{planMonth}} 月的课教务在调整，好了会再请你看</text></view>
+      <view wx:if="{{missing && days.length}}" class="state">{{missing}}</view>
+      <view wx:if="{{gone}}" class="gone" hover-class="down" bindtap="more" aria-role="button"><view class="i s i-chevron-down"></view>显示本周上过的 {{gone}} 节</view>
       <block wx:for="{{[listKey]}}" wx:key="*this" wx:for-item="k"><view class="rise">
         <block wx:if="{{!days}}"><view wx:if="{{error}}" class="empty"><text>{{error}}</text><button class="btn sm" bindtap="load">再试一次</button></view><block wx:else><view class="sk" wx:for="{{4}}" wx:key="*this"></view></block></block>
-        <view wx:elif="{{!days.length}}" class="empty"><text>{{none}}</text><button wx:if="{{then}}" class="btn sm" hover-class="down" bindtap="goNext">{{then.t}}</button><button wx:if="{{view === 'week' && index <= 4}}" class="btn sm" hover-class="down" bindtap="nextWeek">看下一周</button></view>
+        <view wx:elif="{{!days.length}}" class="empty"><text>{{missing || none}}</text><button wx:if="{{then}}" class="btn sm" hover-class="down" bindtap="goNext">{{then.t}}</button><button wx:if="{{view === 'week' && index <= thisWeek}}" class="btn sm" hover-class="down" bindtap="nextWeek">看下一周</button></view>
         <view wx:for="{{days}}" wx:key="day" wx:for-item="g" id="d{{g.day}}">
-          <view class="day-h">{{g.word}}<text>{{g.date}}</text></view>
-          <view wx:for="{{g.list}}" wx:key="id" wx:for-item="l" class="ls k3-{{l.kind}} {{l.cls}}" hover-class="down" data-id="{{l.id}}" data-ask="{{l.ask}}" bindtap="open" aria-role="button">
-            <view><view class="h">{{l.a}}</view><text class="e">{{l.b}}</text></view>
-            <view><view class="n">{{l.title}}</view><view class="p" wx:if="{{l.who}}">{{l.who}}</view><view class="w"><view class="i s {{l.online ? 'i-video' : 'i-map-pin'}}"></view>{{l.place}}<text wx:if="{{l.local}}" class="loc">{{l.local}}</text></view></view>
-            <view class="s {{l.soon ? 'mark blue' : ''}}">{{l.tag}}</view><view wx:if="{{l.on}}" class="on-bar" style="width: {{l.on}}%"></view>
+          <view class="day-h {{g.isToday ? 'is-today' : ''}}"><text class="dw">{{g.word}}</text><text class="dd">{{g.date}}</text><text wx:if="{{g.count}}" class="dc">{{g.count}} 节</text></view>
+          <view class="day-card">
+            <view wx:for="{{g.list}}" wx:key="id" wx:for-item="l" class="ls k3-{{l.kind}} {{l.cls}}" hover-class="dim" data-id="{{l.id}}" data-ask="{{l.ask}}" bindtap="open" aria-role="button">
+              <view class="tm"><view class="h">{{l.a}}</view><text class="e">{{l.b}}</text></view>
+              <view class="rail"></view>
+              <view class="bd">
+                <view class="r1">
+                  <view wx:if="{{l.showGlyph}}" class="i s gl k-{{l.kind}}"></view>
+                  <view class="n">{{l.title}}</view>
+                  <view wx:if="{{l.tag}}" class="tag {{l.tagCls}}"><view wx:if="{{l.ask}}" class="i s {{l.tag === '已确认' ? 'i-check' : 'i-circle-dashed'}}"></view>{{l.tag}}</view>
+                </view>
+                <view class="r2">
+                  <text class="p" wx:if="{{l.who}}">{{l.who}}</text>
+                  <text class="dot" wx:if="{{l.who && l.place}}">·</text>
+                  <view class="w" wx:if="{{l.place}}"><view class="i s {{l.online ? 'i-video' : 'i-map-pin'}}"></view>{{l.place}}</view>
+                </view>
+                <view wx:if="{{l.local}}" class="tz">{{l.local}}</view>
+              </view>
+              <view wx:if="{{l.on}}" class="on-bar" style="width: {{l.on}}%"></view>
+            </view>
           </view>
         </view>
-        <view wx:if="{{sums.length}}" class="sums"><view class="day-h">{{head}}</view><view class="sum-box"><view wx:for="{{sums}}" wx:key="title" class="sum"><text class="b">{{item.title}}</text><text>{{item.n}} 节</text><text>{{item.hours}} 小时</text></view></view></view>
       </view></block>
     </view>
   </scroll-view>
 
-  <x-sheet id="sheet" show="{{!!cur}}" title="{{cur.title || ''}}" bind:close="shut">
+  <x-sheet still="{{!!still}}" id="sheet" show="{{!!cur}}" title="{{cur.title || ''}}" bind:close="shut">
     <view class="facts" wx:if="{{cur}}">
       <view class="k">时间</view><view>{{cur.when}}<view class="quiet" wx:if="{{cur.local}}">{{cur.local}}</view></view>
       <block wx:if="{{cur.teachers}}"><view class="k">老师</view><view>{{cur.teachers}}</view></block>

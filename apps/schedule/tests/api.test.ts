@@ -54,12 +54,16 @@ test("老师和家长只看到自己的，拿不到单价、取消档位和别�
   }
 });
 
-test("看课表不碰数据库", async () => {
-  const { call, store } = await setup();
+test("看课表不碰数据库，每次只读一次月快照", async () => {
+  const { call, store, snap } = await setup();
+  const read = snap.get.bind(snap);
+  let reads = 0;
+  snap.get = async (key) => { if (key === "m:2026-12") reads++; return read(key); };
   await call("家长", "GET", "/entries?month=2026-12");
   const before = store.reads;
   for (const who of ["家长", "陈", "教务"]) await call(who, "GET", "/entries?month=2026-12");
   assert.equal(store.reads, before);
+  assert.equal(reads, 4);
 });
 
 test("改时间：先写飞书再落库，只写变了的字段；重发不重复", async () => {
@@ -178,6 +182,10 @@ test("按步切换：没对过账不能往下走；只看的时候不能改", as
   assert.equal((await call("教务", "POST", "/changes", { requestId: "req-ccccccc1", changes: [{ op: "remove", id: e.id, rev: e.rev }] })).status, 409);
   assert.equal((await call("教务", "POST", "/settings", { phase: 2 })).status, 409);
   await call("教务", "POST", "/sync/check", { month: "2026-12" });
+  assert.equal((await call("教务", "POST", "/settings", { phase: 2 })).status, 409, "下月也要对账");
+  await call("教务", "POST", "/sync/pull", { month: "2027-01" });
+  await call("教务", "POST", "/sync/check", { month: "2027-01" });
+  assert.equal((await call("教务", "POST", "/settings", { phase: 3 })).status, 409, "不能跳阶段");
   assert.equal((await call("教务", "POST", "/settings", { phase: 2 })).status, 200);
   feishu.rows.get("rA1")!["课程单价"] = "1";
   await call("教务", "POST", "/sync/check", { month: "2026-12" });
@@ -189,18 +197,6 @@ test("名单同步：没登记的老师也能选到", async () => {
   feishu.roster = people.filter((p) => p.id !== "陈老师");
   assert.equal((await call("教务", "POST", "/sync/people")).status, 200);
   assert.ok(store.persons.some((p) => p.id === "陈老师" && p.role === "teacher"));
-});
-
-test("邀请码绑定、微信直接登录、停用后旧登录失效", async () => {
-  const { call } = await setup();
-  const { code } = (await call("教务", "POST", "/invites", { role: "family", people: ["s2"], name: "陈妈妈" })).body as { code: string };
-  assert.equal((await call("", "POST", "/login/invite", { code: "AAAA2222" })).status, 400);
-  assert.equal((await call("", "POST", "/login/wx", { wxCode: "mom" })).status, 404);
-  const r = await call("", "POST", "/login/invite", { code: `${code.slice(0, 4)} ${code.slice(4).toLowerCase()}`, wxCode: "mom" });
-  assert.equal((r.body as { me: { role: string } }).me.role, "family");
-  assert.equal((await call("", "POST", "/login/wx", { wxCode: "mom" })).status, 200);
-  await call("教务", "POST", "/accounts/revoke", { id: "别家" });
-  assert.equal((await call("别家", "GET", "/me")).status, 401);
 });
 
 test("老师请假：多人会议照开、少一个人；一对一能取消；几处一次改完", async () => {
@@ -284,12 +280,14 @@ test("发布草稿和处理申请都能撤回，回到动手之前的样子", as
   const plan = async () => ((await call("教务", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans[0];
   let p = await plan();
   await call("教务", "POST", "/plans/send", { id: p.id, rev: p.rev }); p = await plan();
+  assert.equal((await call("教务", "POST", "/plans/publish", { id: p.id, rev: p.rev, requestId: "pub-before-confirm" })).status, 409);
+  await call("家长", "POST", "/plans/reply", { id: p.id, rev: p.rev, notes: {} }); p = await plan();
   const { logs } = (await call("教务", "POST", "/plans/publish", { id: p.id, rev: p.rev, requestId: "pub-undo-01" })).body as { logs: string[] };
   assert.equal(feishu.rows.size, size + 4);
   assert.equal((await call("教务", "POST", "/undo", { ids: logs, plan: p.id })).status, 200);
   assert.equal(feishu.rows.size, size); assert.equal((await month("2027-01")).length, 0);
   p = await plan();
-  assert.equal(p.status, "sent"); assert.ok(p.items.every((i) => !i.entryId));
+  assert.equal(p.status, "confirmed"); assert.ok(p.items.every((i) => !i.entryId));
 
   const e = (await month()).find((x) => x.seats[0].rid === "rA3")!;
   await call("家长", "POST", "/requests", { entryId: e.id, kind: "leave", reason: "sick" });
@@ -326,9 +324,9 @@ test("第 1 步只有教务能进：老师和家长登不进来、发不了邀�
   store.accs.set("旧家长", { ...account("旧家长", "family", ["s1"]), wx: ["wx_old"], inviteHash: hash("ABCD2345"), inviteUntil: T0 + 1e9 });
   for (const who of ["陈", "家长"]) assert.equal((await call(who, "GET", "/entries?month=2026-12")).status, 403, who);
   assert.equal((await call("", "POST", "/login/wx", { wxCode: "old" })).status, 403);
-  assert.equal((await call("", "POST", "/login/invite", { code: "ABCD2345", wxCode: "new" })).status, 403);
+  assert.equal((await call("", "POST", "/login/wx-apply", { name: "测试", wxCode: "new" })).status, 403);
   assert.deepEqual(store.accs.get("旧家长")!.wx, ["wx_old"], "没放行就不绑新微信");
-  assert.equal((await call("教务", "POST", "/invites", { role: "family", people: ["s1"] })).status, 403);
+
   await assert.rejects(api.feishuLogin("u1", "陈老师", "teacher", ["陈老师"]), /内部试用/);
   assert.ok(![...store.accs.values()].some((a) => a.feishuUid === "u1"));
   assert.equal((await api.feishuLogin("u2", "教务二", "staff", [])).status, 200);
@@ -476,12 +474,8 @@ test("AI：说不要就什么都不做；只动说到的那节；两件事先做
   const two = (await ask("取消林知夏12月29日的课，给陈一诺12月31日排IG数学")).proposal;
   assert.equal(two.groups.length, 1); assert.equal(two.next, "给陈一诺12月31日排IG数学");
   assert.match((await ask("林知夏12月29日的课取消，改成12月31日上午十点")).proposal.groups[0].options[0].title, /12月31日.*10:00/);
-  // 开着「直接执行」：改时间就改，能撤回；取消还是只给方案
-  assert.equal((await call("教务", "POST", "/settings", { aiAuto: true })).status, 200);
-  const cancel = await ask("取消林知夏12月29日的课"); assert.ok(!cancel.applied);
-  const move = await ask("把林知夏12月29日的课改到12月31日晚上六点"); assert.ok(move.applied); assert.ok(move.logs!.length);
-  assert.ok((await month()).some((e) => e.startsAt === at("2026-12-31", "18:00")));
-  assert.equal((await call("教务", "POST", "/undo", { ids: move.logs, requests: [] })).status, 200);
+  assert.equal((await call("教务", "POST", "/settings", { aiAuto: true })).status, 409);
+  assert.ok(!(await ask("把林知夏12月29日的课改到12月31日晚上六点")).applied);
   assert.ok(!(await month()).some((e) => e.startsAt === at("2026-12-31", "18:00")));
 });
 
@@ -511,13 +505,6 @@ test("一次发给几位家长：撞课和版本对不上的留下；能一起�
   assert.equal((await call("教务", "POST", "/requests/reopen", { id: q.id })).status, 200);
   assert.equal((await list())[0].status, "open");
   assert.equal((await call("教务", "POST", "/requests/reopen", { id: q.id })).status, 409);
-});
-
-test("一批邀请码：一人一个，已经邀请过的跳过，每个都能绑定", async () => {
-  const { call } = await setup();
-  assert.equal((await call("教务", "POST", "/invites", { role: "family", each: ["s1", "s2"] })).status, 400);
-  const r = (await call("教务", "POST", "/invites", { role: "teacher", each: ["陈老师", "Chris"] })).body as { made: { id: string; code: string }[] };
-  assert.deepEqual(r.made.map((x) => x.id), ["Chris"]); assert.ok(r.made[0].code.length >= 8);
 });
 
 test("AI：再多几种说法——先问清、不挪进请假那几天、换地点、停课、约会议", async () => {
@@ -596,7 +583,7 @@ test("规则读不懂才问大模型：发出去的没有真名；没用上的�
   assert.equal(x.status, 200); assert.match((x.body as P).proposal.ask ?? "", /没听懂/);
 });
 
-test("放假：那几天的草稿课一起拿掉，家长同意过的状态不变，能原样放回；已发布的不动", async () => {
+test("放假：那几天的草稿课一起拿掉，旧确认失效，能原样放回", async () => {
   const { call } = await setup();
   type P = { id: string; rev: number; status: string; items: { id: string; startsAt: number }[] };
   const plan = async () => ((await call("教务", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans[0];
@@ -606,9 +593,12 @@ test("放假：那几天的草稿课一起拿掉，家长同意过的状态不�
   await call("家长", "POST", "/plans/reply", { id: seen.id, rev: seen.rev }); p = await plan(); assert.equal(p.status, "confirmed");
   const day = p.items[0].startsAt, range = { month: "2027-01", from: day - 3600e3, to: day + 3600e3 };
   const off = (await call("教务", "POST", "/plans/holiday", { ...range, list: [{ id: p.id, rev: p.rev }] })).body as { plans: { id: string; rev: number; items: unknown[] }[] };
-  const now = await plan(); assert.deepEqual([now.status, now.items.length, off.plans[0].items.length], ["confirmed", p.items.length - 1, 1]);
+  const now = await plan(); assert.deepEqual([now.status, now.items.length, off.plans[0].items.length], ["draft", p.items.length - 1, 1]);
+  assert.equal((await call("教务", "POST", "/plans/publish", { id: now.id, rev: now.rev, requestId: "pub-holiday" })).status, 409);
+  assert.equal(((await call("家长", "GET", "/plans?month=2027-01")).body as { plans: P[] }).plans[0].status, "adjusting");
   await call("教务", "POST", "/plans/holiday", { ...range, list: off.plans });
   assert.deepEqual((await plan()).items.map((i) => i.id), p.items.map((i) => i.id));
+  assert.equal((await plan()).status, "draft");
   assert.equal((await call("家长", "POST", "/plans/holiday", { ...range, list: [] })).status, 403);
 });
 
@@ -653,4 +643,120 @@ test("AI：中间换过事，后面的话只接着最后那件", async () => {
   const ask = async (text: string, before: string[] = []) => ((await call("教务", "POST", "/ai", { text, before })).body as { proposal: { heard: string; ask?: string; groups: { options: { changes: { entry?: { kind: string } }[] }[] }[] } }).proposal;
   const p = await ask("改成周五下午", ["给林知夏每周五加IG数学", "约沈知远开教研会"]);
   assert.doesNotMatch(p.heard, /林知夏/); assert.match((await ask("约沈知远、Chris开教研会")).heard, /教研会议/); assert.match((await ask("元旦放假不排课")).ask ?? "", /放假/);
+});
+
+test("微信申请只能用微信核验，手填手机号不能登录，跨身份误绑和过期核对码被拒绝", async () => {
+  const { call, store, tick } = await setup();
+  assert.equal((await call("", "POST", "/login/wx-apply", { phone: "12345678", name: "学生" })).status, 400);
+  const r = await call("", "POST", "/login/wx-apply", { wxCode: "a", name: "学生" });
+  const a = [...store.accs.values()].find(x => x.pending)!;
+  assert.equal((await call("", "POST", "/login/wx", { wxCode: "a" })).status, 404);
+  const b = { id: a.id, ver: a.ver, people: ["s1"], key: (r.body as {key: string}).key };
+  assert.equal((await call("教务", "POST", "/accounts/bind", { ...b, people: ["Chris"] })).status, 400);
+  assert.equal((await call("教务", "POST", "/accounts/bind", { ...b, key: "x" })).status, 400);
+  tick(86400001);
+  assert.equal((await call("教务", "POST", "/accounts/bind", b)).status, 400);
+});
+
+for (const role of ["staff", "teacher", "family"]) test("微信审核、查课、解绑使旧登录失效 " + role, async () => {
+  const { call, store, api } = await setup();
+  store.accs.get("教务")!.feishuUid = "employee";
+  store.accs.get("教务")!.active = true;
+  const r = await call("", "POST", "/login/wx-apply", { wxCode: "a", role, name: "本人" });
+  const a = [...store.accs.values()].find(x => x.pending)!;
+  const b = { id: a.id, ver: a.ver, key: (r.body as {key:string}).key, people: role === "staff" ? [] : role === "teacher" ? ["陈老师"] : ["s1","s2"] };
+  assert.equal((await call("教务", "POST", "/accounts/bind", b)).status, 200);
+  assert.equal((await call("教务", "POST", "/accounts/bind", b)).status, 409);
+  const login = (await call("", "POST", "/login/wx", { wxCode: "a" })).body as { token:string; me:{role:string} };
+  assert.equal(login.me.role, role);
+  const get = (path:string) => api.handle({ path, method:"GET", query:{month:"2026-12"}, token:login.token, body:{} });
+  const lessons = await get("/entries");
+  assert.equal(lessons.status, 200);
+  assert.doesNotMatch(JSON.stringify(lessons.body), /"800"/);
+  assert.equal((await get("/logs")).status, 403);
+  await call("教务", "POST", "/accounts/revoke", {id:a.id});
+  assert.equal((await get("/entries")).status, 401);
+  const again = await call("", "POST", "/login/wx-apply", { wxCode: "a", role, name: "本人" });
+  assert.equal((await call("教务", "POST", "/accounts/bind", { ...b, ver: store.accs.get(a.id)!.ver, key: (again.body as {key:string}).key })).status, 200);
+  assert.equal((await get("/entries")).status, 401, "重新绑定后旧会话仍然失效");
+});
+
+test("对账异常行、旧证据不能用于推进，试运行不得迁移下游", async () => {
+  const { call, store, feishu, tick } = await setup(1);
+  const next = { month: "2027-01" };
+  const advance = () => call("教务", "POST", "/settings", { phase: 2 });
+  await call("教务", "POST", "/sync/pull", next);
+  await call("教务", "POST", "/sync/check", next);
+  feishu.rows.set("bad", { ...feishu.rows.get("rA1"), "下课时间": 1 });
+  await call("教务", "POST", "/sync/check", {month:"2026-12"});
+  assert.equal(store.set.checks["2026-12"].unreadable, 1);
+  assert.equal((await advance()).status,409);
+  feishu.rows.delete("bad");
+  await call("教务", "POST", "/sync/check", {month:"2026-12"});
+  tick(86400001);
+  assert.equal((await advance()).status,409);
+  assert.equal((await call("教务", "POST", "/settings", { moved:["birthday"] })).status,409);
+});
+
+test("分日建议按学生核对模型直接给出的完整方案，改期单列，不能写入", async () => {
+  const prompts: string[] = [];
+  const { call, feishu, month, store } = await setup(3, { llm: async prompt => {
+    prompts.push(prompt);
+    return JSON.stringify({ plan: [
+      { 原日: "周三", 操作: "新建", 日期: "周三", 开始: "18:00", 结束: "20:00" },
+      { 原日: "周一", 操作: "新建", 日期: "周一", 开始: "19:30", 结束: "21:30" },
+      { 原日: "周二", 操作: "确认改期", 日期: "周四", 开始: "18:00", 结束: "20:00" },
+    ] });
+  } });
+  const before = await month(), source = [...feishu.rows], plans = [...store.planRows];
+  const text = "我想给陈老师排3节晚上的课，周一是林知夏，周二陈一诺，周三林知夏。帮我确认下什么时间合适";
+  const { proposal: p, applied } = (await call("教务", "POST", "/ai", { text })).body as { proposal: import("../src/server/assistant").Proposal; applied: boolean };
+  assert.equal(applied, false);
+  assert.equal(p.by, "model");
+  assert.deepEqual(p.compare?.rows.map(r => [dateKey(r.day), r.student]), [["2026-12-28","s1"],["2026-12-29","s2"],["2026-12-30","s1"]]);
+  assert.equal(p.groups[0].options[0].title, "19:30–21:30");
+  assert.deepEqual(p.groups[0].options.map(o => o.title).sort(), ["18:00–20:00", "18:30–20:30", "19:00–21:00", "19:30–21:30"]);
+  assert.equal(dateKey(p.compare!.rows[1].suggestedDay!), "2026-12-31");
+  assert.match(p.groups[1].title, /最长空档 90 分钟.*老师 18:00–20:00/);
+  const moved = p.groups[1].options[0].changes[0];
+  assert.ok(moved.op === "create" && moved.entry.startsAt === at("2026-12-31","18:00"));
+  assert.deepEqual(moved.entry.seats[0].students, ["s2"]);
+  for (const g of p.groups) for (const opt of g.options) {
+    const c = opt.changes[0];
+    assert.ok(c.op === "create" && c.entry.kind === "one" && c.entry.seats[0].students.length === 1);
+  }
+  assert.equal(prompts.length, 1);
+  assert.doesNotMatch(prompts[0], /陈老师|林知夏|陈一诺|800|ou_c|rA|s1|s2|文定/);
+  assert.match(prompts[0], /18:00–20:00/);
+  assert.match(prompts[0], /确认改期/);
+  assert.deepEqual(await month(), before);
+  assert.deepEqual([...feishu.rows], source);
+  assert.deepEqual([...store.planRows], plans);
+});
+
+test("分日建议拒绝模型伪造的时间和缺失名单，未同步月份不视为空闲", async () => {
+  let plan: unknown[] = [];
+  const { call } = await setup(3, { llm: async () => JSON.stringify({ plan }) });
+  const ask = async (text: string) => ((await call("教务", "POST", "/ai", { text })).body as { proposal: import("../src/server/assistant").Proposal }).proposal;
+  const first = { 原日: "周一", 操作: "新建", 日期: "周一", 开始: "19:30", 结束: "21:30" };
+  const second = { 原日: "周二", 操作: "确认改期", 日期: "周三", 开始: "18:00", 结束: "20:00" };
+  for (plan of [[first], [first, first], [first, { ...second, 开始: "" }], [first, { ...second, 日期: "周一" }],
+    [first, { ...second, 操作: "新建" }], [first, { ...second, 结束: "20:10" }], [first, { ...second, 日期: "周五" }]]) {
+    const p = await ask("给陈老师排两节晚课，下周一林知夏，周二陈一诺");
+    assert.equal(p.by, "rules");
+    assert.equal(p.groups[0].options[0].title, "18:00–20:00");
+    assert.equal(p.groups[1].options.length, 0);
+  }
+  assert.match((await ask("给陈老师排3节晚课，周一林知夏，周二同名同学，周三陈一诺")).ask!, /配对/);
+  assert.match((await ask("给陈老师排两节晚课，下周一林知夏，周五陈一诺")).ask!, /尚未同步/);
+  assert.equal((await ask("给陈老师排两节晚课，周一林知夏，周二陈一诺，别排晚上")).groups.length, 0);
+});
+
+test("分日排课列出紧接上课和留半小时两种选项，标注没有间隔的时段", async () => {
+  const { call } = await setup();
+  const text = "给陈老师排两节晚课，周一林知夏，周二陈一诺，每节一小时";
+  const { proposal } = (await call("教务", "POST", "/ai", { text })).body as { proposal: import("../src/server/assistant").Proposal };
+  const opts = proposal.groups[1].options;
+  assert.match(opts.find(o => o.title === "20:00–21:00")!.detail, /紧接/);
+  assert.equal(opts.find(o => o.title === "20:30–21:30")!.detail, "");
 });

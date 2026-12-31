@@ -42,14 +42,44 @@ button::after { border: 0; }
 .empty { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 88px 24px; color: var(--muted); }
 .why { color: var(--act); font-size: 14px; }
 
-/* 一天的日程一块一块往下看：课程蓝、晚托刷题考试青灰、会议黄，图形和字也写明 */
-.day-h { padding: 20px 0 8px; font-size: 17px; font-weight: 650; } .day-h text { margin-left: 8px; font-size: 14px; font-weight: 400; color: var(--muted); }
-.ls { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 12px; margin-bottom: 8px; padding: 13px 14px; border-radius: 16px; background: #eff4fd; transition: transform .2s var(--ease); }
-.ls.k3-drill, .ls.k3-evening, .ls.k3-exam { background: #edf4f7; } .ls.k3-team, .ls.k3-duo, .ls.k3-parent, .ls.k3-consult { background: #fdf5e0; } .ls.k3-block { background: var(--fill); }
-.ls .h { font-size: 17px; font-weight: 650; line-height: 1.4; } .ls .e { display: block; font-size: 13px; color: var(--muted); }
-.ls .n { font-size: 17px; font-weight: 650; line-height: 1.4; } .ls .p { font-size: 15px; color: var(--text); } .ls .w { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 13px; color: var(--muted); }
-.ls .s { align-self: start; margin-top: 1px; font-size: 13px; color: var(--muted); } .ls .s.mark.blue { background: var(--brand); color: #fff; }
-.ls.over { opacity: .56; } .ls.off { background: var(--fill); } .ls.off .n { text-decoration: line-through; font-weight: 400; color: var(--muted); }
+/* 一天的日程：统一时间轴 + 左色条 + 两行规整排版（课蓝、晚托刷题青灰、会议琥珀、占用斜纹、草稿虚线） */
+.cal-screen { background: var(--ground); }
+.top-chrome { flex: none; background: var(--paper); }
+.day-h { display: flex; align-items: baseline; gap: 6px; padding: 16px 4px 6px; font-size: 13.5px; font-weight: 650; color: var(--ink); }
+.day-h.is-today .dw { color: var(--brand); }
+.day-h .dd { font-size: 12.5px; font-weight: 450; color: var(--muted); }
+.day-h .dc { margin-left: auto; font-size: 12px; font-weight: 450; color: var(--muted); }
+.day-card { background: var(--paper); border-radius: 14px; box-shadow: 0 0 0 1px rgba(0, 0, 0, .055), 0 1px 2px rgba(0, 0, 0, .03); overflow: hidden; }
+.ls { position: relative; display: grid; grid-template-columns: 46px 3.5px minmax(0, 1fr); align-items: stretch; gap: 0 10px; padding: 12px 14px; background: var(--paper); transition: background .15s; overflow: hidden; }
+.ls + .ls { border-top: 1px solid #efeff3; }
+.ls.first { background: linear-gradient(90deg, #f0f6ff 0%, #f8fbff 100%); } .ls.first .h { color: var(--brand); }
+.ls.k3-team, .ls.k3-duo, .ls.k3-parent, .ls.k3-consult { background: #fffdf7; }
+.ls .tm { display: flex; flex-direction: column; justify-content: flex-start; padding-top: 1px; }
+.ls .h { font-size: 15px; font-weight: 650; line-height: 20px; color: var(--ink); }
+.ls .e { display: block; font-size: 12.5px; line-height: 17px; color: var(--muted); margin-top: 2px; }
+.ls .rail { align-self: stretch; border-radius: 2px; background: var(--brand); margin: 2px 0; }
+.ls.k3-drill .rail, .ls.k3-evening .rail, .ls.k3-exam .rail { background: #2c758a; }
+.ls.k3-team .rail, .ls.k3-duo .rail, .ls.k3-parent .rail, .ls.k3-consult .rail { background: #c98500; }
+.ls.k3-block .rail { background: repeating-linear-gradient(135deg, #8e8e93 0 2px, #d1d1d6 2px 4px); }
+.ls.off .rail { background: #c7c7cc; }
+.ls.ask-card { background: #fafcff; } .ls.ask-card .rail { background: none; border-left: 2.5px dashed var(--brand); border-radius: 0; }
+.ls .bd { min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.ls .r1 { display: flex; align-items: center; gap: 6px; min-height: 20px; }
+.ls .gl { flex: none; color: var(--muted); }
+.ls.k3-team .gl, .ls.k3-duo .gl, .ls.k3-parent .gl, .ls.k3-consult .gl { color: #a16600; }
+.ls.k3-drill .gl, .ls.k3-evening .gl, .ls.k3-exam .gl { color: #2c758a; }
+.ls .n { flex: 1; min-width: 0; font-size: 15.5px; font-weight: 600; line-height: 20px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls .r2 { display: flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 13px; line-height: 17px; color: var(--muted); min-width: 0; }
+.ls .p { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls .dot { flex: none; opacity: .55; }
+.ls .w { display: inline-flex; align-items: center; gap: 3px; flex: none; white-space: nowrap; color: var(--muted); }
+.ls .tz { margin-top: 2px; font-size: 12px; color: var(--muted); }
+.ls .tag { flex: none; display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: 600; line-height: 1; padding: 4px 8px; border-radius: 10px; white-space: nowrap; }
+.ls .tag.soon { background: var(--brand); color: #fff; }
+.ls .tag.wait { background: var(--sun); color: var(--sun-ink); border-radius: 6px; }
+.ls .tag.ask { background: var(--tint); color: var(--tint-ink); border-radius: 6px; }
+.ls .tag.off { background: var(--fill); color: var(--muted); border-radius: 6px; font-weight: 500; }
+.ls.over .n, .ls.over .h { color: var(--muted); } .ls.off { background: #fafafa; } .ls.off .n { text-decoration: line-through; font-weight: 450; color: var(--muted); }
 
 /* 单选条、开关 */
 .seg { position: relative; display: flex; padding: 2px; border-radius: 10px; background: var(--fill); } .sg { position: relative; z-index: 1; flex: 1; display: flex; align-items: center; justify-content: center; height: 32px; font-size: 14px; font-weight: 500; color: var(--text); white-space: nowrap; } .sg.on { color: var(--ink); font-weight: 600; } .thumb { position: absolute; left: 2px; top: 2px; bottom: 2px; border-radius: 8px; background: var(--paper); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); transition: transform .4s var(--spring); }
@@ -61,3 +91,6 @@ button::after { border: 0; }
 @keyframes fade { from { opacity: 0; } }
 .rise { animation: rise .32s var(--ease) backwards; }
 .still .rise, .still .q, .still .sk { animation: none; }
+
+.still .thumb, .still .call, .still .lay, .still .role { transition: none; }
+.facts { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 12px 8px; overflow-wrap: anywhere; } .facts .k { color: var(--muted); }

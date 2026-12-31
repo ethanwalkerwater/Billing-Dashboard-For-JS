@@ -3,7 +3,7 @@ import type { ChangeRequest, Entry, LogRow, Person, Plan } from "../domain/types
 import type { Account, Commit, Feishu, OpRow, Settings, Snap, Store } from "./ports";
 
 const copy = <T>(v: T): T => structuredClone(v);
-export const defaultSettings = (): Settings => ({ phase: 1, aiAuto: false, syncedAt: {}, checked: null, moved: [], rests: [] });
+export const defaultSettings = (): Settings => ({ phase: 1, aiAuto: false, syncedAt: {}, checks: {}, moved: [], rests: [] });
 
 /** 内存版数据库：测试和本地演示用，规则和迁移里的 schedule_commit 一致 */
 export class MemoryStore implements Store {

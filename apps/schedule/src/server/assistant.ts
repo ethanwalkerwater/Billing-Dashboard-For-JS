@@ -13,6 +13,7 @@ import type { Change, Entry, Person } from "../domain/types";
 
 export interface ProposalOption { title: string; detail: string; changes: Change[]; warnings: Conflict[] }
 export interface Proposal {
+  compare?: { teacher: string; rows: { day: number; student: string; suggestedDay?: number }[]; syncedAt: number };
   /** 复述一遍听懂了什么，教务先核对这句 */
   heard: string;
   /** 每一组选一个方案；请假时一节课一组 */

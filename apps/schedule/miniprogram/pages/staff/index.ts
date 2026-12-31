@@ -7,7 +7,7 @@ import { CANCEL_TIERS, FAMILIES, TIER_TEXT, byPlan, familyOf, isCancelled, planL
 import type { Change, ChangeRequest, Entry, Family, Person, Plan } from "../../../src/domain/types";
 import type { Proposal } from "../../../src/server/assistant";
 import type { Idea } from "../../../src/server/ideas";
-import { THIS_MONTH, THIS_WEEK, account, app, bar, call, held, monthAt as monthIn, monthStrip, months, now, people, requestId, strip, tap, weekAt } from "../../lib";
+import { THIS_MONTH, monthIndex, weekIndex, weekSpan, account, app, bar, call, held, monthAt as monthIn, monthStrip, months, now, people, requestId, strip, tap, weekAt } from "../../lib";
 
 type PlanRow = Plan & { conflicts: Record<string, { level: string }[]> };
 type Asked = ChangeRequest & { who: string; entry: Entry | null };
@@ -18,17 +18,17 @@ const MINUTES = Array.from({ length: 56 }, (_, i) => 8 * 60 + i * 15);
 
 Page({
   data: {
-    bar: {}, tabH: 62, still: "", tab: "board", head: "", phase: 1, blank: "", busy: false, pulling: false, error: "",
+    viewer: true, detail: null, bar: {}, tabH: 62, still: "", tab: "board", head: "", phase: 1, blank: "", busy: false, pulling: false, error: "",
     tabs: [{ id: "board", t: "课表", icon: "i-calendar-days" }, { id: "todo", t: "待处理", icon: "i-inbox" }, { id: "plans", t: "下月排课", icon: "i-calendar-plus" }, { id: "ai", t: "AI 排课", icon: "i-sparkles" }], open: 0,
-    weeks: [], view: "week", mi: THIS_MONTH, mdays: [], index: THIS_WEEK, sel: 0, isToday: true, who: null, free: null, idle: [], rows: null, listKey: "", layers: (Object.keys(FAMILIES) as Family[]).map((id) => ({ id, t: FAMILIES[id], on: true })),
+    weeks: [], view: "week", mi: THIS_MONTH, mdays: [], index: 0, sel: 0, isToday: true, who: null, free: null, idle: [], rows: null, listKey: "", layers: (Object.keys(FAMILIES) as Family[]).map((id) => ({ id, t: FAMILIES[id], on: true })),
     todo: null, past: null, me: "", month: 1, monthNames: [], tiers: CANCEL_TIERS.map((t) => TIER_TEXT[t]), when: [], plans: null, rest: 0, ready: 0,
-    tries: TRIES, text: "", said: "", talk: [], sendN: 0, thinking: false, aiErr: "", ans: null, kb: 0, aiEnd: "", ideas: null, idea: "", after: "", nudge: null, rest0: null,
+    tries: TRIES, text: "", said: "", talk: [], sendN: 0, thinking: false, aiErr: "", ans: null, kb: 0, aiEnd: "", ideas: null, idea: "", after: "", rest0: null,
   },
   onLoad() {
     if (!app().me) { wx.reLaunch({ url: "/pages/index/index" }); return; }
     const b = bar(), t = now(), days = Array.from({ length: 21 }, (_, i) => dayStart(t) + i * DAY);
     this.days = days;
-    this.setData({ bar: b, tabH: 54 + (b.safe || 8), still: app().motion ? "" : "still", me: app().me.name.slice(0, 1), phase: app().me.phase, monthNames: [0, 1, 2, 3, 4, 5].map((i) => `${Number(this.monthAt(i).slice(5))} 月排课`), sel: dayStart(t), when: [days.map((d) => `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`), MINUTES.map(fromMinutes)] });
+    this.setData({ index: weekIndex(t), viewer: !!app().me.viewer || __DEMO__, bar: b, tabH: 54 + (b.safe || 8), still: app().motion ? "" : "still", me: app().me.name.slice(0, 1), phase: app().me.phase, monthNames: [0, 1, 2, 3, 4, 5].map((i) => `${Number(this.monthAt(i).slice(5))} 月排课`), sel: dayStart(t), when: [days.map((d) => `${dayLabel(d)} ${WEEKDAYS[weekday(d)]}`), MINUTES.map(fromMinutes)] });
     this.title();
   },
   onShow() {
@@ -49,12 +49,14 @@ Page({
   async read() { this.setData({ busy: true }); try { await call("POST", "/sync/pull", { month: monthKey(this.data.sel) }); await this.load(); } catch (e: any) { this.say(e.message, true); } this.setData({ busy: false }); },
   async pull() { this.setData({ pulling: true }); await this.load(); this.setData({ pulling: false }); },
 
-  async load() {
+  async load(fresh = true) {
     const t = now(), tab = this.data.tab;
     try {
-      this.people = await people();
+      const [from, to] = weekSpan(this.data.index, t);
+      const loadBoard = tab === "board" ? months<Entry>(this.data.view === "month" ? this.data.sel : from, this.data.view === "month" ? this.data.sel + DAY : to, fresh) : null;
+      [this.people] = await Promise.all([people(), loadBoard]);
       this.names = new Map((this.people as Person[]).map((p) => [p.id, p.name]));
-      if (tab === "board") { this.draw(); await months<Entry>(this.data.sel, this.data.view === "month" ? this.data.sel + DAY : this.data.sel + 7 * DAY); }
+      if (this.data.viewer) { this.setData({ error: "" }); this.draw(); return; }
       const reqs = call<{ requests: Asked[] }>("GET", "/requests").then((r) => { this.asks = r.requests.filter((x) => x.status === "open"); this.closed = r.requests.filter((x) => x.status !== "open"); this.setData({ open: this.asks.length, past: r.requests.filter((x) => x.status !== "open").sort((x, y) => (y.closedAt ?? y.createdAt) - (x.closedAt ?? x.createdAt)).slice(0, 60).map((x) => ({ id: x.id, back: x.status === "rejected" || (this.data.phase >= 3 && !!x.logs?.length), who: x.who, act: this.act(x), slot: x.about || (x.entry ? `${slotText(x.entry)} ${x.entry.title}` : "这节课已经不在课表里"), cur: x.about && x.entry && x.about !== `${slotText(x.entry)} ${x.entry.title}` ? `${slotText(x.entry)} ${x.entry.title}` : "", end: [x.status === "done" ? "已同意" : x.status === "withdrawn" ? "对方撤回了" : "没同意", x.result && (TIER_TEXT[x.result] ?? x.result), x.reply && `回复「${x.reply}」`].filter(Boolean).join("，") })) }); });
       if (tab === "todo") { await Promise.all([reqs, months<Entry>(dayStart(t), dayStart(t) + 37 * DAY)]); this.drawTodo(); }
       else if (tab === "plans") await this.loadPlans();
@@ -70,35 +72,45 @@ Page({
   // ---------- 课表 ----------
   draw() {
     const { sel, who, layers, free, index } = this.data, t = now(), name = (id: string) => this.name(id);
-    const all = held<Entry>(), hide = new Set(layers.filter((l: any) => !l.on).map((l: any) => l.id));
+    const [a,b] = this.data.view === "month" ? monthRange(monthKey(sel)) : weekSpan(index, t);
+    const all = held<Entry>().filter(e => e.startsAt < b && e.endsAt > a), hide = new Set(layers.filter((l: any) => !l.on).map((l: any) => l.id));
     const mine = all.filter((e) => !hide.has(familyOf(e.kind)) && (!who || (who.role === "teacher" ? teachersOf(e) : studentsOf(e)).includes(who.id)));
     const list = foldNights(mine.filter((e) => e.startsAt < sel + DAY && e.endsAt > sel));
-    const clash = conflictMap(all.filter((e) => e.startsAt < sel + DAY && e.endsAt > sel));
+    this.visible = list;
+    const clash = conflictMap(all);
+    const badDays = new Set(mine.filter(e => clash.has(e.id)).map(e => dayStart(e.startsAt)));
+    const classes = foldNights(mine).filter(isClass);
     const at = sel === dayStart(t) ? list.findIndex((e) => e.startsAt > t) : -1;
     const rows = app().cache[monthKey(sel)] ? list.map((e, i) => {
       const off = isCancelled(e), ts = teachersOf(e), whole = e.endsAt - e.startsAt >= 10 * HOUR, bad = clash.has(e.id);
       return { id: e.id, kind: e.kind, title: e.kind === "evening" && !studentsOf(e).length ? "晚托值班" : e.title, a: whole ? "整天" : clock(e.startsAt), b: whole ? "" : clock(e.endsAt), sub: [ts.length > 3 ? `${ts.length} 位老师` : ts.join("、"), studentsOf(e).length ? whoLine(e, name) : "", e.place].filter(Boolean).join("，"),
         cls: `${off ? "off" : ""} ${e.endsAt <= t ? "past" : ""}`, tag: off ? "已取消" : bad ? "撞课" : "", tone: bad && !off ? "act" : "", nowline: i === at && i > 0 ? clock(t) : "" };
     }) : null;
-    const range = free && [sel + toMinutes(free[0]) * MINUTE, sel + toMinutes(free[1]) * MINUTE];
+    const month = app().cache[monthKey(sel)];
+    const blank = month && !month.syncedAt && app().me.phase < 4 ? `${Number(monthKey(sel).slice(5))} 月的课还没从飞书读进来` : "";
+    const freeError = !free ? "" : blank || (free[0] >= free[1] ? "结束时间要晚于开始时间" : "");
+    const range = free && month && !freeError && [sel + toMinutes(free[0]) * MINUTE, sel + toMinutes(free[1]) * MINUTE];
     // 刚从这里排上课的老师留在最上面，看得到排到了哪
     const got = range && this.booked && all.find((e) => teachersOf(e).includes(this.booked) && e.startsAt < range[1] && e.endsAt > range[0] && !isCancelled(e));
     this.setData({
       got: got ? { id: got.id, who: this.booked, t: `${clock(got.startsAt)}–${clock(got.endsAt)} ${got.title}` } : null,
-      blank: app().cache[monthKey(sel)] && !app().cache[monthKey(sel)].syncedAt && app().me.phase < 4 ? `${Number(monthKey(sel).slice(5))} 月的课还没从飞书读进来` : "",
-      rows, listKey: `${sel}|${who?.id ?? ""}|${free ? 1 : 0}|${rows ? 1 : 0}`, ...(this.data.view === "month" ? { mdays: monthStrip(t, foldNights(mine).filter(isClass), sel, [], this.clashDays(monthKey(sel))) } : { weeks: strip(t, foldNights(mine).filter(isClass), sel, [], this.clashDays(monthKey(sel), monthKey(sel + 6 * DAY))) }), index,
+      blank, freeError,
+      rows, listKey: `${sel}|${who?.id ?? ""}|${free ? 1 : 0}|${rows ? 1 : 0}`, ...(this.data.view === "month" ? { mdays: monthStrip(this.data.mi, t, classes, sel, [], badDays) } : { weeks: strip(index, t, classes, sel, [], badDays) }), index,
       idle: range && this.people && range[1] > range[0] ? freeTeachers(this.people, all, range[0], range[1]).map((x) => ({ id: x.id, sub: x.note || x.subjects.slice(0, 3).join("、") })) : [],
     });
   },
-  /** 这个月哪几天撞课 */
-  clashDays(m: string, last = m) { const a = monthRange(m)[0], b = monthRange(last)[1], list = held<Entry>().filter((e) => e.startsAt < b && e.endsAt > a), hit = conflictMap(list); return new Set(list.filter((e) => hit.has(e.id)).map((e) => dayStart(e.startsAt))); },
-  turn(e: any) { const index = e.detail; this.setData({ index, sel: weekAt(index, now()) + weekday(this.data.sel) * DAY }); this.title(); this.draw(); void this.load(); },
-  day(e: any) { tap(); this.setData({ sel: e.detail }); this.title(); this.draw(); void this.load(); },
-  today() { this.setData({ index: THIS_WEEK, mi: THIS_MONTH, sel: dayStart(now()) }); this.title(); this.draw(); void this.load(); },
+  turn(e: any) { const index = e.detail, t = now(), [a, b] = weekSpan(index, t); this.setData({ index, sel: Math.min(b - DAY, Math.max(a, weekAt(index, t) + weekday(this.data.sel) * DAY)) }); this.title(); this.draw(); void this.load(false); },
+  day(e: any) { tap(); this.setData({ sel: e.detail }); this.title(); this.draw(); if (!app().cache[monthKey(e.detail)]) void this.load(false); },
+  today() { this.setData({ index: weekIndex(now()), mi: THIS_MONTH, sel: dayStart(now()) }); this.title(); this.draw(); void this.load(false); },
   /** 周条和月历来回切，选中的那天不变 */
-  spread() { tap(); const month = this.data.view === "week", t = now(), sel = this.data.sel; this.setData({ view: month ? "month" : "week", ...(month ? { mi: Math.max(0, Math.min(6, [0, 1, 2, 3, 4, 5, 6].findIndex((i) => monthIn(i, t) === monthKey(sel)))) } : { index: Math.max(0, Math.min(13, THIS_WEEK + Math.floor((sel - weekAt(THIS_WEEK, t)) / (7 * DAY)))) }) }); this.draw(); void this.load(); },
-  page(e: any) { const mi = e.detail, t = now(), m = monthIn(mi, t); this.setData({ mi, sel: m === monthKey(t) ? dayStart(t) : monthRange(m)[0] }); this.title(); this.draw(); void this.load(); },
-  date(e: any) { const i = [0, 1, 2, 3, 4, 5, 6].findIndex((k) => monthIn(k, now()) === monthKey(e.detail)); if (i < 0) return; this.setData({ mi: i }); this.day(e); },
+  spread() {
+    tap();
+    const { view, sel } = this.data, t = now();
+    this.setData(view === "week" ? { view: "month", mi: monthIndex(sel, t) } : { view: "week", index: weekIndex(sel, t) });
+    this.draw(); void this.load(false);
+  },
+  page(e: any) { const mi = e.detail, t = now(), m = monthIn(mi, t); this.setData({ mi, sel: m === monthKey(t) ? dayStart(t) : monthRange(m)[0] }); this.title(); this.draw(); void this.load(false); },
+  date(e: any) { const i = monthIndex(e.detail, now()); if (i < 0) return; this.setData({ mi: i }); this.day(e); },
   layer(e: any) { this.setData({ layers: this.data.layers.map((l: any) => (l.id === e.currentTarget.dataset.f ? { ...l, on: !l.on } : l)) }); this.draw(); },
   person() { app().hand = { mode: "one", value: [] }; wx.navigateTo({ url: "/pages/pick/index" }); },
   everyone() { this.setData({ who: null }); this.draw(); },
@@ -107,7 +119,22 @@ Page({
   book(e: any) { const { t, from, to } = e.currentTarget.dataset; this.booked = t; const { sel, free } = this.data; this.go({ startsAt: from ? Number(from) : sel + toMinutes(free[0]) * MINUTE, endsAt: to ? Number(to) : sel + toMinutes(free[1]) * MINUTE, teachers: [t] }); },
   create() { const { who, sel } = this.data; this.go({ startsAt: Math.max(sel, dayStart(now())) + 15 * HOUR, teachers: who?.role === "teacher" ? [who.id] : [], students: who?.role === "student" ? [who.id] : [] }); },
   go(seed: unknown) { app().hand = { seed }; wx.navigateTo({ url: "/pages/edit/index" }); },
-  edit(e: any) { const id = e.currentTarget.dataset.id, entry = held<Entry>().find((x) => x.id === id); if (!entry) return; app().hand = { entry, night: sessionOf(entry, held<Entry>()) }; wx.navigateTo({ url: "/pages/edit/index" }); },
+  closeDetail() { this.setData({ detail: null }); },
+  edit(e: any) {
+    const id = e.currentTarget.dataset.id;
+    const entry = (this.data.viewer ? this.visible as Entry[] : held<Entry>()).find(x => x.id === id);
+    if (!entry) return;
+    if (this.data.viewer) {
+      const teachers = teachersOf(entry).join("、");
+      const students = studentsOf(entry).map(id => {
+        const cancelled = entry.seats.filter(s => s.students.includes(id)).every(s => !!s.cancel);
+        return this.name(id) + (cancelled ? "（已取消）" : "");
+      }).join("、");
+      const when = `${dayLabel(entry.startsAt)} ${WEEKDAYS[weekday(entry.startsAt)]} ${span(entry.startsAt, entry.endsAt)}`;
+      this.setData({ detail: { title: entry.title, when, teachers, students, place: entry.place || "地点待定", off: isCancelled(entry) } });
+      return;
+    }
+    app().hand = { entry, night: sessionOf(entry, held<Entry>()) }; wx.navigateTo({ url: "/pages/edit/index" }); },
 
   // ---------- 待处理 ----------
   drawTodo() {
@@ -171,10 +198,9 @@ Page({
     const edge = Math.min(monthRange(month)[0], dayStart(now()) + 7 * DAY); await months<Entry>(edge - 28 * DAY, edge, false);
     const recent = held<Entry>().filter((e) => e.startsAt >= edge - 28 * DAY && e.startsAt < edge);
     this.without = (this.people as Person[]).filter((p) => p.role === "student" && p.active && !list.some((x) => x.studentId === p.id) && patternsOf(p.id, recent, edge).length).map((p) => p.id);
-    this.sent = list.filter((p) => p.status === "sent").sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0));
     this.fresh = list.filter((p) => ["draft", "stale"].includes(planState(p)) && p.items.length && !stop(p) && !p.items.some(itemGap));
     this.okay = list.filter((p) => p.status === "confirmed" && !stop(p));
-    this.setData({ plans: list.map((p) => ({ id: p.id, name: this.name(p.studentId), n: p.items.length, status: `${planLabel(p)}${p.cut ? `，少 ${p.cut} 节` : ""}`, tone: LOOK[planState(p)][0], icon: LOOK[planState(p)][1], bad: p.status !== "published" && stop(p) })), stuck: list.filter((p) => p.status === "confirmed" && stop(p)).map((p) => this.name(p.studentId).split(" ")[0]).join("、"), rest: this.without.length, ready: this.okay.length, sendN: this.fresh.length, waitN: this.sent.length });
+    this.setData({ plans: list.map((p) => ({ id: p.id, name: this.name(p.studentId), n: p.items.length, status: `${planLabel(p)}${p.cut ? `，少 ${p.cut} 节` : ""}`, tone: LOOK[planState(p)][0], icon: LOOK[planState(p)][1], bad: p.status !== "published" && stop(p) })), stuck: list.filter((p) => p.status === "confirmed" && stop(p)).map((p) => this.name(p.studentId).split(" ")[0]).join("、"), rest: this.without.length, ready: this.okay.length, sendN: this.fresh.length });
   },
   sendAll() {
     const fine = this.fresh as PlanRow[], names = fine.map((p) => this.name(p.studentId).split(" ")[0]), month = this.monthAt(this.data.month), left = (this.planRows as PlanRow[]).filter((p) => ["draft", "stale"].includes(planState(p))).length - fine.length;
@@ -186,16 +212,6 @@ Page({
       } catch (e: any) { this.say(e.message, true); }
       this.setData({ busy: false }); await this.load();
     } });
-  },
-  /** 还没回的家长：一位一段话，复制了发微信；当天复制过的打勾 */
-  nudgeOn() {
-    const done = wx.getStorageSync("plan-nudged") || {}, t = now();
-    tap(); this.setData({ nudge: (this.sent as PlanRow[]).map((p) => { const d = Math.floor((t - (p.sentAt ?? t)) / DAY); return { id: p.id, name: this.name(p.studentId), n: p.items.length, t: d ? `发了 ${d} 天` : "今天发的", ok: done[p.id] === dateKey(t) }; }) });
-  },
-  nudgeOff() { this.setData({ nudge: null }); },
-  copy(e: any) {
-    const i = e.currentTarget.dataset.i, x = this.data.nudge[i], m = Number(this.monthAt(this.data.month).slice(5));
-    wx.setClipboardData({ data: `您好，${x.name} ${m} 月的课表排好了，一共 ${x.n} 节。请打开「菁仕课表」看一下，都合适就点确认，哪节不方便直接在那一节上写。`, success: () => { wx.setStorageSync("plan-nudged", { ...(wx.getStorageSync("plan-nudged") || {}), [x.id]: dateKey(now()) }); this.setData({ [`nudge[${i}].ok`]: true }); } });
   },
   /** 放假：先看清会拿掉几位学生的几节，再一起拿掉 */
   restOn() { tap(); const [a, b] = monthRange(this.monthAt(this.data.month)); this.setData({ rest0: { a: dateKey(a), b: dateKey(a), min: dateKey(a), max: dateKey(b - DAY) } }); this.drawRest(); void months<Entry>(a, b, false).then(() => this.data.rest0 && this.drawRest(), () => undefined); },

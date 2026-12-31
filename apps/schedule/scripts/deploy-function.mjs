@@ -25,12 +25,12 @@ for (const line of readFileSync(envFile, "utf8").split("\n")) {
   if (value) envVariables[trimmed.slice(0, index).trim()] = value;
 }
 
-const required = ["FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_SCHEDULE_APP_TOKEN", "FEISHU_SCHEDULE_TABLE_ID", "FEISHU_STUDENT_TABLE_ID", "TEACHER_APP_TOKEN", "TEACHER_TABLE_ID", "SCHEDULE_TOKEN_SECRET", "SCHEDULE_INTERNAL_KEY", "SCHEDULE_STAFF_OPEN_IDS", "CLOUDBASE_ENV_ID", "CLOUDBASE_API_KEY"];
+const required = ["FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_SCHEDULE_APP_TOKEN", "FEISHU_SCHEDULE_TABLE_ID", "FEISHU_STUDENT_TABLE_ID", "TEACHER_APP_TOKEN", "TEACHER_TABLE_ID", "SCHEDULE_TOKEN_SECRET", "CLOUDBASE_ENV_ID", "CLOUDBASE_API_KEY"];
 const missing = required.filter((key) => !envVariables[key]);
 for (const key of ["SCHEDULE_TOKEN_SECRET", "SCHEDULE_INTERNAL_KEY"]) {
   if (envVariables[key] && envVariables[key].length < 32) { console.error(`${key} 要 32 位以上的随机串`); process.exit(1); }
 }
-if (envVariables.WX_APP_ID && !envVariables.WX_APP_SECRET) { console.error("配了 WX_APP_ID 就要配 WX_APP_SECRET"); process.exit(1); }
+if (!!envVariables.WX_APP_ID !== !!envVariables.WX_APP_SECRET) { console.error("微信登录需要同时配置 WX_APP_ID 和 WX_APP_SECRET"); process.exit(1); }
 if (missing.length > 0) {
   console.error(`server.env 缺少：${missing.join("、")}`);
   process.exit(1);

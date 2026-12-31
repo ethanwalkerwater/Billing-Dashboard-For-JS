@@ -42,19 +42,17 @@ function App({ initial, setRole, feishu, consume }: { initial: string; setRole: 
   const logout = () => { if (DEMO) return; forget(); token.set(""); setMe(null); setErr(""); setState("login"); };
   const swap = async (r: string) => { forget(); setRole(r); setAs(r); setMe(null); await load(); };
   return <>
-    {state === "load" || (state === "in" && !me) ? <div className="page"><Skeleton /></div> : state === "login" ? <Login err={err} feishu={feishu} done={load} /> : me!.role === "staff" ? <StaffApp key="staff" me={me!} demo={DEMO} logout={logout} /> : <div className={DEMO ? "phone" : ""} key={as}><MeApp me={me!} logout={logout} /></div>}
+    {state === "load" || (state === "in" && !me) ? <div className="page"><Skeleton /></div> : state === "login" ? <Login err={err} feishu={feishu} /> : me!.role === "staff" ? <StaffApp key="staff" me={me!} demo={DEMO} logout={logout} /> : <div className={DEMO ? "phone" : ""} key={as}><MeApp me={me!} logout={logout} /></div>}
     {DEMO && <div className="demo-as" role="group" aria-label="演示身份">{([["staff", "教务"], ["teacher", "老师"], ["family", "家长"]] as const).map(([r, t]) => <button key={r} aria-pressed={as === r} onClick={() => void swap(r)}>{t}</button>)}</div>}
   </>;
 }
 
-function Login({ err, feishu, done }: { err: string; feishu?: () => Promise<void>; done: () => void }) {
-  const [code, setCode] = useState("");
+function Login({ err, feishu }: { err: string; feishu?: () => Promise<void> }) {
   const [bad, setBad] = useState(err);
   const [busy, setBusy] = useState(false);
-  const enter = async (e: React.FormEvent) => { e.preventDefault(); setBusy(true); setBad(""); try { const r = await call<{ token: string }>("POST", "/login/invite", { code }); token.set(r.token); done(); } catch (x) { setBad((x as Error).message); } setBusy(false); };
   return <main className="login"><img src={logo} alt="菁仕教育" width={44} height={42} /><h1>菁仕课表</h1>
     <button className="btn primary big" disabled={busy} onClick={() => { setBusy(true); feishu?.().catch((e: Error) => { setBad(e.message); setBusy(false); }); }}>教务和老师用飞书登录</button>
-    <form onSubmit={enter}><label className="field"><span>家长用邀请码</span><input value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" autoComplete="off" placeholder="8 位，教务老师会发给你" /></label><button className="btn big" disabled={busy || code.replace(/[\s-]/g, "").length < 8}>看课表</button></form>
+    <p className="quiet">学生和家长请在微信小程序「菁仕课表」查看。</p>
     {bad && <p className="why" role="alert">{bad}</p>}</main>;
 }
 void boot();

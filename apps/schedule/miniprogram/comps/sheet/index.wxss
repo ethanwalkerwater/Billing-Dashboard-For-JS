@@ -4,3 +4,4 @@
 .on .mask { opacity: 1; } .on .panel { transform: none; }
 .sh-h { flex: none; padding: 8px 20px 10px; } .grab { width: 36px; height: 5px; margin: 0 auto 14px; border-radius: 3px; background: #d1d1d6; } .sh-t { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
 .body { flex: 1 1 auto; min-height: 0; max-height: 66vh; } .in { padding: 6px 20px 20px; } .sh-f { flex: none; padding: 0 20px calc(16px + env(safe-area-inset-bottom)); }
+.still .mask, .still .panel { transition: none; }

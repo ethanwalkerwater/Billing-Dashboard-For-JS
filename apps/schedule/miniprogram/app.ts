@@ -8,7 +8,10 @@ App({
   /** 编辑页、选人页之间传东西用 */
   hand: null,
 
-  onLaunch() { this.motion = (wx.getStorageSync("schedule-motion") || "on") === "on"; },
+  onLaunch() {
+    this.signedOut = !wx.getStorageSync(KEY);
+    this.motion = (wx.getStorageSync("schedule-motion") || "on") === "on";
+  },
 
   async raw(method: string, path: string, body?: unknown): Promise<Answer> {
     if (__DEMO__) {
@@ -24,23 +27,25 @@ App({
     }));
   },
   async call(method: string, path: string, body?: unknown) {
+    const session = this.cache;
     let r: Answer;
     try { r = await this.raw(method, path, body); } catch { throw Object.assign(new Error("网络断了，请检查后再试"), { status: 0 }); }
-    if (r.status === 401 && this.me) { this.signOut(); }
+    // 退出或切换身份后，丢弃上一个账号仍在途的响应。
+    if (session !== this.cache) throw new Error("登录状态已变化");
+    if ((r.status === 401 || r.status === 403) && this.me) { this.signOut(); }
     if (r.status >= 400) { const { error, ...extra } = (r.body ?? {}) as { error?: string }; throw Object.assign(new Error(error ?? "没有成功，请再试一次"), { status: r.status, ...extra }); }
     return r.body;
   },
 
-  /** 进来先看上次的登录还能不能用，不能就用微信身份换一次；都不行才要邀请码 */
+  /** 进来先看上次的登录还能不能用，不能就用微信身份换一次；未关联的微信再申请 */
   async enter(): Promise<boolean> {
     if (__DEMO__) { await this.whoami(); return true; }
     if (wx.getStorageSync(KEY)) try { await this.whoami(); return true; } catch (e: any) { if (e.status !== 401) throw e; }
-    try { this.keep(await this.call("POST", "/login/wx", { wxCode: await this.code() })); return true; } catch (e: any) { if (e.status === 404 || e.status === 400) return false; throw e; }
+    try { this.keep(await this.call("POST", "/login/wx", { wxCode: await this.code() })); return true; } catch (e: any) { if (e.status === 404) return false; throw e; }
   },
   code: () => new Promise<string>((ok, no) => wx.login({ success: (r: any) => ok(r.code), fail: no })),
-  async invite(code: string) { this.keep(await this.call("POST", "/login/invite", { code, wxCode: __DEMO__ ? undefined : await this.code() })); },
-  keep(r: any) { wx.setStorageSync(KEY, r.token); this.me = r.me; this.at = Date.now(); },
+  keep(r: any) { this.signedOut = false; wx.setStorageSync(KEY, r.token); this.me = r.me; this.at = Date.now(); },
   async whoami() { this.me = await this.call("GET", "/me"); this.at = Date.now(); },
-  signOut() { wx.removeStorageSync(KEY); this.me = null; this.cache = {}; wx.reLaunch({ url: "/pages/index/index" }); },
+  signOut() { wx.removeStorageSync(KEY); this.signedOut = true; this.me = null; this.cache = {}; this.people = undefined; this.hand = null; wx.reLaunch({ url: "/pages/index/index" }); },
   now(): number { return this.me.now + (Date.now() - this.at); },
 });

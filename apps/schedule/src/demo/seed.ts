@@ -165,9 +165,9 @@ export function buildDemo(more: Partial<Deps> = {}) {
     token: { sign: (s) => { const t = `demo-${s.a}`; secrets.set(t, s); return t; }, verify: (t) => secrets.get(t) ?? null, hash: (s) => `h:${s}` }, ...more,
   };
   const api = createApi(deps);
-  const accounts: Account[] = (["staff", "teacher", "family"] as const).map((role) => ({ id: role, role, name: { staff: "周教务", teacher: "Emma Zhou", family: "林听澜妈妈" }[role], people: { staff: [], teacher: ["Emma Zhou"], family: ["stu0", "stu14"] }[role], ver: 1, active: true, inviteHash: null, inviteUntil: 0, wx: role === "family" ? ["w1", "w2"] : [], feishuUid: null }));
+  const accounts: Account[] = (["staff", "teacher", "family"] as const).map((role) => ({ id: role, role, name: { staff: "周教务", teacher: "Emma Zhou", family: "林听澜妈妈" }[role], people: { staff: [], teacher: ["Emma Zhou"], family: ["stu0", "stu14"] }[role], ver: 1, active: true, inviteHash: null, inviteUntil: 0, wx: role === "family" ? ["w1", "w2"] : [], feishuUid: null, }));
   for (const a of accounts) { store.accs.set(a.id, a); deps.token.sign({ a: a.id, v: 1, exp: Infinity }); }
-  store.accs.set("f2", { ...accounts[2], id: "f2", name: "江予安爸爸", people: ["stu1"], wx: ["w3"] });
+  store.accs.set("p1", { ...accounts[2], id: "p1", name: "宋时雨", people: [], active: false, inviteHash: "h:DEMO2026", inviteUntil: now() + DAY, wx: ["w_p1"], pending: true });
   store.set.phase = 1;
 
   const call = (role: string, method: string, path: string, body?: unknown) => {
@@ -179,7 +179,7 @@ export function buildDemo(more: Partial<Deps> = {}) {
     for (const m of ["2026-11", "2026-12", "2027-01"]) await call("staff", "POST", "/sync/pull", { month: m });
     await call("staff", "POST", "/sync/check", { month: "2026-12" });
     store.set.phase = 3;
-    store.set.moved = ["birthday", "ielts"];
+    store.set.moved = [];
     const all = [...store.entries.values()];
     const month = addMonths(monthKey(DEMO_NOW), 1);
     const jan = all.filter((e) => monthKey(e.startsAt) === month);

@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = join(root, "miniprogram"), demo = process.argv.includes("--demo"), out = join(root, demo ? "dist-mini-demo" : "dist-mini");
-const appid = process.env.WX_APP_ID || (demo ? "touristappid" : "");
-if (!appid) { console.error("正式包要有小程序的 AppID：WX_APP_ID=wx… npm run build:mini；只看演示用 npm run demo:mini"); process.exit(1); }
+const appid = demo ? "touristappid" : process.env.WX_APP_ID;
+if (!demo && !/^wx[0-9a-f]{16}$/i.test(appid ?? "")) { console.error("正式包需要小程序 AppID，请核对 server.env 的 WX_APP_ID；只看演示用 npm run demo:mini"); process.exit(1); }
 
 // 只覆盖不清空：开发者工具正开着这个目录。删过页面后要手动清一次输出目录
 mkdirSync(out, { recursive: true });
@@ -42,7 +42,10 @@ for (const [k, n] of Object.entries(KIND)) css.push(`.k-${k} { -webkit-mask-imag
 css.push(`.logo { background: url("data:image/svg+xml;base64,${readFileSync(join(root, "src/web/logo-blue.svg")).toString("base64")}") center / contain no-repeat; }`);
 writeFileSync(join(out, "icons.wxss"), css.join("\n"));
 
-writeFileSync(join(out, "project.config.json"), JSON.stringify({ appid, projectname: "schedule", compileType: "miniprogram", miniprogramRoot: "./", setting: { urlCheck: !demo, es6: false, enhance: false, minified: false, postcss: true } }, null, 2));
+writeFileSync(join(out, "project.config.json"), JSON.stringify({
+  appid, projectname: demo ? "schedule-demo" : "schedule", compileType: "miniprogram", miniprogramRoot: "./",
+  setting: { urlCheck: true, ignoreUploadUnusedFiles: true, uploadWithSourceMap: false, es6: false, enhance: false, minified: false, postcss: true },
+}, null, 2));
 const size = globSync("**/*", { cwd: out }).reduce((n, f) => { const s = statSync(join(out, f)); return n + (s.isFile() ? s.size : 0); }, 0);
 if (size > 2 * 1024 * 1024) { console.error(`包 ${(size / 1024 / 1024).toFixed(2)}MB，超过微信主包 2MB`); process.exit(1); }
 console.log(`${relative(process.cwd(), out)} ${(size / 1024).toFixed(0)}KB，${used.length} 个图标`);
