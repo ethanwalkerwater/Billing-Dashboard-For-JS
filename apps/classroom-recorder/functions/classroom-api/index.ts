@@ -992,26 +992,33 @@ export function extractArchive(transcript: string, prompts: L.Prompts, c: Chat =
 
 // 模型失败由具体单元决定是否补发，不能让整批回退。仅会议纪要仍使用 withSummaryModel。
 export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolated = false): Chat {
-  const mark = async (model: NonNullable<LessonDoc["summaryModel"]>) => {
+  let useFallback = doc.summaryModel === "deepseek" || doc.summaryModel === "mixed";
+  let persisted = Promise.resolve();
+  const record = async (provider: "step-5" | "deepseek") => {
+    const model = doc.summaryModel && doc.summaryModel !== provider ? "mixed" : provider;
     if (doc.summaryModel === model) return;
     doc.summaryModel = model;
-    if (!isolated) await updateLesson(doc._id, { summaryModel: model }).catch(() => console.warn("记录模型失败"));
+    if (isolated) return;
+    // 并发块可能逆序完成，保证最终写入的 mixed 不被较早的单模型记录覆盖。
+    persisted = persisted.then(async () => {
+      await updateLesson(doc._id, { summaryModel: model });
+    }).catch(() => console.warn("记录模型失败"));
+    await persisted;
   };
   return async (messages, json, tokens) => {
-    if (process.env.SUMMARY_MODEL !== "step-5" || doc.summaryModel === "mixed" || doc.summaryModel === "deepseek")
-      return chat(messages, json, tokens);
-    if (remaining() < 130_000) {
+    if (process.env.SUMMARY_MODEL !== "step-5") return chat(messages, json, tokens);
+    if (useFallback || remaining() < 130_000) {
       const raw = await chat(messages, json, tokens);
-      await mark(doc.summaryModel === "step-5" ? "mixed" : "deepseek");
+      await record("deepseek");
       return raw;
     }
     try {
       const raw = await stepChat(messages, json);
-      if (!doc.summaryModel) await mark("step-5");
+      await record("step-5");
       return raw;
     } catch (error) {
       if (["TimeoutError","AbortError"].includes((error as Error).name) && remaining() < 25_000) throw new NeedMoreTime();
-      await mark(doc.summaryModel === "step-5" ? "mixed" : "deepseek");
+      useFallback = true;
       throw error;
     }
   };
@@ -1690,6 +1697,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
     const { prompts, version, styleAt } = await lessonPrompts(doc.teacherOpenId);
     const { parentSummary, report, archive, gapMinutes } = await mergedReport(doc, prompts, generationRun(doc, prompts));
     return { stage: "done", summary: parentSummary, report, archive, gapMinutes, reportRun: null, summaryChecked: true,
+      ...(!doc.editedSummary && doc.summary !== parentSummary ? { copied: false } : {}),
       reportToken: doc.reportToken || randomBytes(24).toString("base64url"), promptVersion: version, styleAt, error: "" };
   }
   if (step.action === "summarize") {
@@ -1849,7 +1857,7 @@ async function processLesson(id: string, deadline: number) {
   let doc = (await getLesson(id))!;
   if (!doc || doc.lockedUntil !== owner) return;
   let later = false;
-  const save = (patch: Partial<LessonDoc>) => doc.kind !== "meeting" && (doc.stage === "summarizing" || patch.stage === "summarizing" || doc.failedStage === "summarizing")
+  const save = (patch: Partial<LessonDoc>) => (doc.stage === "summarizing" || patch.stage === "summarizing" || doc.failedStage === "summarizing")
     ? saveGeneration(doc, patch) : updateLesson(id, patch);
   try {
     while (Date.now() < deadline) {
@@ -2819,7 +2827,11 @@ export async function main(event: HttpEvent) {
           !timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(stepSignature(lessonId, run, delay, issuedAt), "hex"))) return { ok: false, error: "UNAUTHORIZED" };
       return await stepAsr(lessonId, run, delay);
     }
-    if (event.action === "rebuild" && event.lessonId) return await rebuild(event.lessonId, readPrompts(event.prompts) ?? undefined);
+    if (event.action === "rebuild" && event.lessonId) {
+      const prompts = readPrompts(event.prompts);
+      if (event.prompts != null && !prompts) return { ok: false, error: "重建提示词无效，请检查试跑版本" };
+      return await rebuild(event.lessonId, prompts ?? undefined);
+    }
     if (event.action === "ride" && (Array.isArray(event.lessonIds) || Array.isArray(event.manualUploadIds))) {
       const ids = (Array.isArray(event.lessonIds) ? event.lessonIds : []).filter((id): id is string =>
         typeof id === "string" && (RECORDING_ID.test(id) || L.isMergedId(id)));

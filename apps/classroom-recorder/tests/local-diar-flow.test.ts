@@ -80,7 +80,7 @@ function fake(t: any, opts: Partial<World> = {}): World {
   const tl = gzipSync(encodeTimeline(short));
   const w: World = {
     row: { _id: "recA", teacherOpenId: "ou_me", teacherName: "牛老师", course: "物理", student: "小雨", location: "文定", kind: "lesson", stage: "recording", attempts: 0,
-      lockedUntil: 0, startAt: Date.UTC(2026, 11, 4), endAt: 0, updatedAt: 0, device: "dev1", finalUploadAt: 1, diar: { mode: "local", modelReady: true } },
+      lockedUntil: 0, contentRevision: 0, startAt: Date.UTC(2026, 11, 4), endAt: 0, updatedAt: 0, device: "dev1", finalUploadAt: 1, diar: { mode: "local", modelReady: true } },
     calls: [], relays: [], dms: [], timeline: tl, words: shortWords, relay: (r) => w.words.filter((x) => x.start >= r.offset && x.start < r.offset + r.sec), ...opts,
   };
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit = {}) => {
@@ -96,6 +96,7 @@ function fake(t: any, opts: Partial<World> = {}): World {
         const patch = JSON.parse(String(init.body));
         w.beforePatch?.(query, patch);
         if (!matches(w.row, query)) return Response.json([]);
+        if ("transcript" in patch && patch.transcript !== w.row.transcript) w.row.contentRevision++;
         Object.assign(w.row, structuredClone(patch));
       } else {
         // 读也按条件求值；假库不认识的条件（or=…）照旧返回整行
@@ -683,6 +684,8 @@ test("兜底课的腾讯转写按句整理；普通腾讯课原样", async (t) =
     diar: { mode: "local", fallback: { reason: "阶跃识别失败", at: 1 }, tencentSubmit: "ok", dm: { uuid: "u", text: "t", to: "ou_boss", status: "sent", firstAt: 1 } } });
   await main({ action: "tick", lessonId: "recA" }).catch(() => undefined);
   assert.equal(w.row.transcript, "[说话人1 00:02-00:08] 我们看这题。先算面积。");
+  assert.equal(w.row.contentRevision, 1);
+  assert.ok(w.calls.some(c=>c.includes("contentRevision=eq.1")));
   const w2 = fake(t);
   Object.assign(w2.row, { stage: "transcribing", kind: "meeting", mergedFileId: "recA/merged.mp3", audioSec: 900, asrTaskId: 10, finish: finishOf(gzipSync(encodeTimeline(short))), diar: null });
   await main({ action: "tick", lessonId: "recA" }).catch(() => undefined);

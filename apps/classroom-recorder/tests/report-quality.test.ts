@@ -140,6 +140,8 @@ test("不能用学生明确表示不会的回答证明已掌握", async () => {
   const data = good();
   Object.assign(data.report.mastery[0], {time:"00:16",quote:"我不知道",status:"基本掌握",evidence:"独立完成条件概率计算"});
   await assert.rejects(L.writeSummary(async()=>JSON.stringify(data),meta,a,prompts,[source]),/学生/);
+  Object.assign(data.report.mastery[0], {quote:"为什么要改变分母"});
+  await assert.rejects(L.writeSummary(async()=>JSON.stringify(data),meta,a,prompts,[source.replace("我不知道。","为什么要改变分母？")]),/学生提问/);
 });
 
 test("学生在条件概率的回答不能证明独立完成力矩，知识点名称也检查联系方式", async () => {
@@ -223,5 +225,46 @@ test("四块健康路径共六次，坏一块共七次，归章不重写正文",
     const out=await writeReport(meta,a,prompts,model,[transcript],run);
     assert.equal(out.parentSummary,good().parentSummary);
     assert.deepEqual([requests,writing,chapters],[bad?7:6,1,1]);
+  }
+});
+
+test("老师讲题错分为交流，学生应声不能充抵前窗学习证据", () => {
+  const rows = Array.from({length:20},(_,i) => ({
+    start:fmt(i*30), end:fmt(i*30+30), kind:i%2?"练习":"课堂交流", title:i%2?"应声":"讨论",
+  }));
+  const source = rows.map((r,i)=>"["+(i%2?"学生":"老师")+" "+r.start+"-"+r.end+"] "+(i%2?"嗯":"条件概率例题讲解"))
+    .concat("[老师 10:00-12:00] 力矩讲解").join("\n");
+  const last = { start:"10:00",end:"12:00",kind:"讲解",title:"力矩" };
+  assert.throws(()=>L.parseArchive(JSON.stringify({segments:[...rows,last]}),source), /第 1 个十分钟窗/);
+  const a=L.parseArchive(JSON.stringify({segments:[{start:"00:00",end:"10:00",kind:"讲解",title:"条件概率"},last]}),source);
+  assert.equal(a.segments[0].line,1);
+});
+
+test("知识点不能偷偷写掌握，提问须命中同秒学生原话",async()=>{
+  const data=good();
+  for (const name of ["学生已掌握条件概率","学生掌握了条件概率"]) {
+    data.report.mastery[0].name=name;
+    await assert.rejects(write(data),/学生/);
+  }
+  data.report.mastery[0].name="条件概率";
+  const teacher="条件概率怎么计算？", student="为什么要改变分母？";
+  Object.assign(data.report,{questions:[teacher,student].map(text=>({time:"00:00",text,answer:"重新确定样本空间"}))});
+  for(const extra of ["","\n[学生 00:00-00:05] "+student]){
+    const source="[老师 00:00-00:05] "+teacher+extra;
+    const a=L.parseArchive(JSON.stringify({segments:[{start:"00:00",end:"00:05",kind:"讲解",title:"条件概率"}]}),source);
+    const out=await L.writeSummary(async()=>JSON.stringify(data),meta,a,prompts,[source]);
+    assert.deepEqual(out.report.questions?.map(q=>q.text),extra?[student]:[]);
+  }
+});
+
+test("家长总结、知识点、作业拦截连续和分隔号码",async()=>{
+  for(const phone of ["13800000000","138-0000-0000","138 0000 0000","１３８－００００－００００"]){
+    const data=good();
+    await assert.rejects(write({...data,parentSummary:data.parentSummary+"课后联系 "+phone}),/联系方式/);
+    data.report.mastery[0].name+=" "+phone;
+    await assert.rejects(write(data),/联系方式/);
+    const a=parse();
+    a.facts=[{type:"作业",time:4010,text:"课后联系 "+phone}];
+    assert.throws(()=>L.assembleReport(L.parseSummary(JSON.stringify(good()),[]).report,a,"{}"),/联系方式/);
   }
 });

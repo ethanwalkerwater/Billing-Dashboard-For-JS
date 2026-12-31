@@ -154,3 +154,8 @@ test("改转写：写总结前失败的课（有档案没总结）清掉档案�
   assert.deepEqual([busy.status, busy.body.error], [409, "BUSY"]);
   assert.ok(!calls.some((c) => c.method === "PATCH" && !c.body!.includes("lockedUntil")));
 });
+
+test("试跑提示词非法时不退回线上版本", async () => {
+  const out = await main({ action:"rebuild", lessonId:"recA", prompts:{ ...L.DEFAULT_PROMPTS, report:"" } });
+  assert.deepEqual(out, {ok:false,error:"重建提示词无效，请检查试跑版本"});
+});

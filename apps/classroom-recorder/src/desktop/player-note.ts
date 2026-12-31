@@ -11,6 +11,9 @@ export const QUIET_MIN_SEC = 180;
 /** 合上的课另一位老师先录了，这台的录音在等（主窗口、录音条同一句） */
 export const SHARED_WAIT = '另一位老师在录，录音先留在本机';
 
+export const summaryFailureNote = (local: boolean) =>
+  (local ? '录音在这台电脑上，可以先听一下。' : '录音还在。') + '已通知管理员处理，总结生成后会通过飞书发给你。';
+
 export const clock = (s: number) => {
   const t = Math.max(0, Math.floor(s));
   const h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60, sec = t % 60;

@@ -979,15 +979,15 @@ export async function processManualUpload(uploadId: string) {
     }
     failure = "SUMMARY_FAILED";
     if (!u.report || !L.archiveUsable(u.archive, u.transcript)) {
-      const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId };
+      const doc: Pick<L.LessonDoc, "_id" | "summaryModel"> = { _id: u.lessonId, summaryModel: u.summaryModel };
       const { prompts, version, styleAt } = await lessonPrompts(u.teacherOpenId);
       const model = reportModel(doc, true);
       const run = new ReportRun(L.archiveSrc(JSON.stringify([uploadId, u.transcript, prompts, L.ARCHIVE_RULES])),
-        u.reportRun, reportRun => patch({ reportRun }), remaining, true);
+        u.reportRun, reportRun => patch({ reportRun, summaryModel: doc.summaryModel }), remaining, true);
       if (!L.archiveUsable(u.archive, u.transcript, prompts.rules)) {
         const archive = await run.extract(u.transcript!, prompts, model, u.audioSec ?? 0);
         run.state.blocks = {};
-        await patch({ archive, reportRun: run.state });
+        await patch({ archive, reportRun: run.state, summaryModel: doc.summaryModel });
       }
       if (!L.learnSegments(u.archive!).length) {
         await stop("EMPTY_RECORDING", "没有可用于生成课堂总结的学习环节");

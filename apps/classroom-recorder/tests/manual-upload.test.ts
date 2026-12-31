@@ -113,11 +113,15 @@ test("本地 PostgreSQL 全迁移、并发互斥、分页计数、发布、撤�
       values ('${key}','x','t',0,1,'${stage}',0,0,'lesson','已发布总结','{"draft":true}')`;
     sql(oldDraft("recEarly","summarizing"));
     sql(oldDraft("recFailed","failed"));
+    sql(oldDraft("recOnlyText","failed"));
+    sql(oldDraft("recNotice","failed"));
+    sql("update classroom_lessons set report=null where \"_id\" in ('recOnlyText','recNotice')");
+    sql("update classroom_lessons set notify='{}' where \"_id\"='recNotice'");
     sql(reportMigration);
     sql(oldDraft("recUnchecked","summarizing"));
     sql(reportMigration);
-    assert.equal(sql(`select string_agg("_id",',' order by "_id") from classroom_lessons where "summaryChecked"`),"recEarly,recFailed");
-    sql("delete from classroom_lessons where \"_id\" in ('recEarly','recFailed','recUnchecked')");
+    assert.equal(sql(`select string_agg("_id",',' order by "_id") from classroom_lessons where "summaryChecked"`),"recEarly,recFailed,recNotice");
+    sql("delete from classroom_lessons where \"_id\" in ('recEarly','recFailed','recUnchecked','recOnlyText','recNotice')");
 
     sql(`insert into classroom_lessons ("_id","teacherOpenId","teacherName","startAt","endAt",stage,"createdAt","updatedAt")
       values ('recGuard','x','t',0,1,'done',0,0);

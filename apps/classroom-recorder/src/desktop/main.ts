@@ -3,7 +3,7 @@ import { openReview, closeReview } from './review';
 import { call, isMeeting, leftMin, on, onLevel, subscribe, type AppState, type Lesson } from './bridge';
 import { addDays, dateLabel, esc, holdToEnd, MIC_SVG, ordered, shanghaiToday, tick } from './format';
 import { mountPlayer, playerHtml, playerKey, releasePlayer } from './player';
-import { SHARED_WAIT } from './player-note';
+import { SHARED_WAIT, summaryFailureNote } from './player-note';
 
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.className = 'main';
@@ -256,7 +256,7 @@ function renderDetail(l: Lesson | undefined) {
     body = `<div class="hero"><div class="sub lead">${!busy && l.status === 'failed' ? '合并反馈未完成' : '正在合并课堂反馈…'}</div>
       <div class="sub">${busy ? '大约 15 秒；不用重新转写，直接用各节已经整理好的课堂记录' : l.status === 'failed' ? '生成没成功，可以点「重新选课程」再试一次' : '生成没成功，云端会在 30 分钟内自动重试；也可以点「重新选课程」再试一次'}</div>${busy ? '' : '<div class="acts"><button class="ghost" data-act="merge-again">重新选课程</button></div>'}</div>`;
   } else if (l.status === 'failed') {
-    body = `<div class="hero"><div class="sub lead">没能生成总结</div><div class="sub">已经自动重试 3 次。${player ? '录音在这台电脑上，可以先听一下；' : '录音还在，'}已通知管理员处理，好了会发到你的飞书</div></div>`;
+    body = `<div class="hero"><div class="sub lead">没能生成总结</div><div class="sub">${summaryFailureNote(Boolean(player))}</div></div>`;
   } else if (l.status === 'processing' && l.uploadFailed) {
     body = '<div class="hero"><div class="sub lead">录音上传未完成</div><div class="sub">录音仍在这台电脑上，请联系教务处理</div></div>';
   } else if (l.status === 'processing' && l.sharedWait) {

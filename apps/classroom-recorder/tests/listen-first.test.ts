@@ -277,11 +277,18 @@ test("合并反馈：旧规则抽的档案（没有 rules）重抽一次、只�
   const src = (id: string, extra: Record<string, unknown>) => ({ _id: id, student: "小宇", course: "初中英语", teacherName: "唐老师", startAt: id === "recX" ? 0 : 7_200_000, endAt: (id === "recX" ? 0 : 7_200_000) + 3_600_000, stage: "done", transcript: base.transcript, gapMinutes: 0, audioSec: 1200, ...extra });
   const merged = { ...base, _id: "merged-0123456789abcdef", kind: "merged", sources: ["recX", "recY"] };
   const usable = { ...checked };
-  let calls = fakeCloud(merged, { sources: [src("recX", { archive }), src("recY", { archive: usable })] });
+  let calls = fakeCloud({ ...merged, copied: true, summary: "旧稿" }, { sources: [src("recX", { archive }), src("recY", { archive: usable })] });
   await main({ action: "tick", lessonId: merged._id });
   assert.equal(ai(calls).filter((c) => c.body!.includes("切成环节")).length, 1, "只重抽旧档案那节");
   assert.ok(!calls.some((c) => c.method === "PATCH" && c.url.includes("_id=eq.recX")), "已发出的那节课档案不动");
-  assert.ok(patches(calls).some((x) => x.stage === "done"));
+  const done = patches(calls).find(x => x.stage === "done");
+  assert.equal(done.copied, false);
+  for (const prior of [{ editedSummary: "老师修改", summary: "旧稿" }, { summary: done.summary }]) {
+    const repeat = fakeCloud({ ...merged, ...prior, copied: true }, { sources: [src("recX", {archive: usable}),src("recY", {archive: usable})] });
+    await main({ action: "tick", lessonId: merged._id });
+    const published = patches(repeat).find(x => x.stage === "done");
+    assert.ok(published && !("copied" in published) && !("editedSummary" in published));
+  }
   // 没档案的那节：抽完写回源课
   calls = fakeCloud(merged, { sources: [src("recX", {}), src("recY", { archive: usable })] });
   await main({ action: "tick", lessonId: merged._id });
@@ -453,4 +460,43 @@ test("旧版已开放草稿保留补发，未验的失败草稿不通知", async
     await sendNotice(doc);
     assert.equal(messages(calls).length,Number(summaryChecked));
   }
+});
+
+test("并行请求无论哪块先返回，回退后都应记混合模型", async () => {
+  const {reportModel}=await import("../functions/classroom-api/index");
+  process.env.SUMMARY_MODEL="step-5";
+  process.env.STEPFUN_API_KEY="sk";
+  try {
+    for(const first of ["failed","success"]){
+      const calls=fakeCloud(base,{stepFails:text=>text.includes("failed")});
+      const inner=handler;
+      let release!:()=>void;
+      const gate=new Promise<void>(resolve=>{release=resolve;});
+      handler=async(url,method,body)=>{
+        const response=inner(url,method,body);
+        if(url.includes("step_plan")&&!body!.includes(first)) await gate;
+        return response;
+      };
+      const model=reportModel({_id:"recA"});
+      const ask=(content:string)=>model([{role:"user",content}]);
+      const failed=assert.rejects(ask("failed"),/busy|503/);
+      const success=ask("success");
+      await (first==="failed"?failed:success);
+      release();
+      await Promise.all([failed,success]);
+      await ask("retry");
+      assert.deepEqual(ai(calls).map(isStep),[true,true,false]);
+      assert.equal(patches(calls).at(-1).summaryModel,"mixed");
+    }
+  } finally { delete process.env.SUMMARY_MODEL; }
+});
+
+test("会议生成后在本轮用递增后的版本首发通知", async()=>{
+  const calls=fakeCloud({...base,kind:"meeting",contentRevision:7,audioVersion:0});
+  const inner=handler;
+  const content=JSON.stringify({title:"周会",lead:"试讲",sections:[{title:"安排",items:[{title:"试讲",start:"00:00",end:"01:00"}]}]});
+  handler=(url,method,body)=>url.startsWith("https://ai/") ? Response.json({choices:[{message:{content}}]}) : inner(url,method,body);
+  await main({action:"tick",lessonId:"recA"});
+  assert.ok(calls.some(c=>c.url.includes("notify=is.null")&&c.url.includes("contentRevision=eq.8")));
+  assert.equal(messages(calls).length,1);
 });
