@@ -130,7 +130,7 @@ export function Assistant({ onDrafts, onGhosts, onClose, goPlans, demo, onCompar
       <div className="ai-body" aria-live="polite">
         {!said && ideas && ideas.length > 0 && <section className="ideas"><h3>要处理的事</h3><ul>{ideas.map((x, i) => <li key={x.key} style={{ "--i": i } as CSSProperties}><button onClick={() => open(x)}><b>{x.text}</b><ArrowRight size={16} /></button></li>)}</ul></section>}
         {!said && ideas && !ideas.length && <p className="ideas-none"><Check size={16} />接下来两周没有要处理的事</p>}
-        {!said && <ul className="tries">{(demo ? TRY.slice(0, 4) : TRY.slice(5)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul>}
+        {!said && <section className="try-sec"><h3>试试这样问</h3><ul className="tries">{(demo ? TRY.slice(0, 4) : TRY.slice(5)).map((t) => <li key={t}><button onClick={() => ask(t)}>{t}</button></li>)}</ul></section>}
         {past.map((x, i) => <div className="earlier" key={i}><p className="said">{x.said}</p>{x.got && <p>{x.got}</p>}</div>)}
         {said && (idea ? <h3 className="idea-now">{said}</h3> : <p className="said" ref={latest}>{said}</p>)}
         {busy && !p && <p className="thinking"><i /><i /><i /><span className="sr">正在找时间</span></p>}

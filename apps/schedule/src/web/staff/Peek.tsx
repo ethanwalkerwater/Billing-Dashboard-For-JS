@@ -1,4 +1,4 @@
-import { Copy, Pencil } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, Pencil } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cancellationTier } from "../../../../course-feedback-tracker/src/cancellation/rules";
 import { conflictMap } from "@/domain/conflict";
@@ -16,6 +16,7 @@ export function Peek({ e, at, onClose }: { e: Entry; at: HTMLElement; onClose: (
   const { name, me, now, edit, create, apply } = useStaff();
   const { entries = [] } = useEntries(e.startsAt - DAY, e.startsAt + DAY);
   const [busy, setBusy] = useState(false);
+  const [showAllTeachers, setShowAllTeachers] = useState(false);
   // 晚托是合起来画的一条，操作要落到每一行上
   const night = sessionOf(entries.find((x) => x.id === e.id) ?? e, entries), draft = (e as Block).layer === "draft", can = me.phase >= 3 && !draft, off = isCancelled(e);
   const hits = draft ? [] : conflictMap(entries).get(e.id) ?? [];
@@ -32,7 +33,7 @@ export function Peek({ e, at, onClose }: { e: Entry; at: HTMLElement; onClose: (
       <dl>
         <dt>时间</dt><dd>{dayLabel(e.startsAt)} {WEEKDAYS[weekday(e.startsAt)]} {isAllDay(e) ? "整天" : span(Math.min(...night.map((x) => x.startsAt)), Math.max(...night.map((x) => x.endsAt)))}</dd>
         {e.place && <><dt>地点</dt><dd>{e.place}</dd></>}
-        {shifts.length ? <><dt>值班</dt><dd>{shifts.sort((a, b) => a.startsAt - b.startsAt).map((x) => <p key={x.id}>{teachersOf(x).join("、")}<span>{span(x.startsAt, x.endsAt)}</span></p>)}</dd></> : teachersOf(e).length > 0 && <><dt>老师</dt><dd>{teachersOf(e).join("、")}</dd></>}
+        {shifts.length ? <><dt>值班</dt><dd>{shifts.sort((a, b) => a.startsAt - b.startsAt).map((x) => <p key={x.id}>{teachersOf(x).join("、")}<span>{span(x.startsAt, x.endsAt)}</span></p>)}</dd></> : teachersOf(e).length > 0 && <><dt>老师</dt><dd>{teachersOf(e).length > 6 && !showAllTeachers ? <button type="button" className="peek-fold" onClick={() => setShowAllTeachers(true)}><span>共 {teachersOf(e).length} 位老师</span><ChevronDown size={14} /></button> : <>{teachersOf(e).join("、")}{teachersOf(e).length > 6 && <button type="button" className="peek-fold inline" onClick={() => setShowAllTeachers(false)}>收起<ChevronUp size={13} /></button>}</>}</dd></>}
         {students.length > 0 && <><dt>学生</dt><dd>{students.slice(0, 8).map(({ id, s, x }) => <p key={id + x.id} className={s.cancel ? "off" : ""}>{name(id)}<span>{night.length > 1 ? span(x.startsAt, x.endsAt) : s.cancel ? TIER_TEXT[s.cancel] ?? s.cancel : s.price && single ? `¥${s.price}` : ""}</span></p>)}{students.length > 8 && <p>还有 {students.length - 8} 位</p>}</dd></>}
         {e.seats[0]?.info && <><dt>内容</dt><dd>{e.seats[0].info}</dd></>}
       </dl>

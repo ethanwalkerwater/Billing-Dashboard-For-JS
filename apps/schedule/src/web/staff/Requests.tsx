@@ -154,7 +154,7 @@ function Card({ r, others, onDone, onBack }: { onBack: (id: string) => void; r: 
         <input ref={back} value={reply} aria-invalid={!!why} onChange={(x) => { setReply(x.target.value); setWhy(""); }} placeholder="给对方回一句" aria-label="回复" />
         <button className="btn" disabled={busy} aria-disabled={cold} onClick={() => finish("rejected")}>不同意</button>
         <button className="btn primary" aria-disabled={cold} disabled={busy || (direct && cover && !way) || (direct && r.kind === "move" && (!chosen || bad.some((c) => c.level === "stop")))} onClick={() => finish("done")}>{!direct ? (e ? "已在飞书改好" : "知道了") : warn ? "仍然改" : r.kind === "move" ? "改时间" : cover && way?.kind !== "cancel" ? "就这样改" : "取消这节课"}</button>
-        {why && <span className="why">{why}</span>}
+        {why ? <span className="why">{why}</span> : direct && r.kind === "move" && !chosen && <span className="quiet req-hint">请先在上方选一个新时间，或点「不同意」</span>}
       </footer>
     </article>
   );

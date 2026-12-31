@@ -39,7 +39,7 @@ export function People({ show }: { show: (id: string) => void }) {
     <Bar title="人员">
       <Segmented label="分类" value={tab} onChange={v => { setTab(v); setQ(""); }} options={[
         { id: "student", label: "学生" }, { id: "teacher", label: "老师" },
-        { id: "wx", label: pending ? `微信审核 · ${pending}` : "微信管理" },
+        { id: "wx", label: pending ? <span className="wx-tab-lbl">微信审核<em className="wx-badge">{pending}</em></span> : "微信管理" },
       ]} />
       <div className="grow" />
       <label className="search"><Search size={15} /><input value={q} onChange={e => setQ(e.target.value)} placeholder="姓名或拼音" aria-label="搜索人员" /></label>

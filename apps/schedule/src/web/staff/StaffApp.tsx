@@ -109,7 +109,7 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
       <div className={`shell${withAi ? " with-ai" : ""}${expanded ? "" : " compact"}`}>
         <nav className="side" aria-label="主导航">
           <div className="brand">
-            {expanded && <><img src={logo} alt="" width={24} height={23} /><b>菁仕课表</b></>}
+            {expanded && <><img src={logo} alt="" width={24} height={23} /><div className="brand-name"><small>菁仕教育</small><b>菁仕课表</b></div></>}
             {page !== "sync" && <QuickSync />}
             <button className="icon side-toggle" title={sideLabel} aria-label={sideLabel} aria-expanded={expanded} aria-controls="side-context" onClick={toggleSide}>
               {expanded ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
@@ -117,11 +117,11 @@ export function StaffApp({ me, demo, logout }: { me: Me; demo: boolean; logout: 
           </div>
           <div className="nav">{PAGES.map(([p, t, I]) => <button key={p} title={t} aria-current={p === page ? "page" : undefined} onClick={() => { if (p === "board") patch({ who: [] }); go(p); }}><I size={17} strokeWidth={2} /><span>{t}</span>{p === "requests" && todo > 0 && <em className="count">{todo}</em>}</button>)}</div>
           <div id="side-context" className="side-context" ref={setSide} />
-          <div className="account"><Account full /></div>
+          <div className="account"><Account full activePage={page === "people" || page === "sync" ? label : undefined} /></div>
         </nav>
         <main aria-label={label}>
           <div className="page" key={page}>
-            {page === "board" ? <Board side={expanded ? side : null} state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} {...{ pins, pin, goPlans }} ai={!ai && <button className="btn primary ai-btn" title="AI 排课（⌘K）" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={17} /><span>AI 排课</span></button>} /> : page === "plans" ? <Plans side={expanded ? side : null} month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week", mode: people.data?.people.find((p) => p.id === id)?.role === "student" ? "student" : "teacher" }); location.hash = `board/${encodeURIComponent(id)}`; }} /> : <Sync />}
+            {page === "board" ? <Board side={expanded ? side : null} state={state} set={patch} ghosts={ghosts} moving={moving} fresh={fresh} {...{ pins, pin, goPlans }} ai={!ai && <button className="btn tinted ai-btn" title="AI 排课（⌘K）" onClick={() => { setPeek(null); setAi(true); }}><Sparkles size={15} /><span>AI 排课</span><kbd className="kbd-hint">⌘K</kbd></button>} /> : page === "plans" ? <Plans side={expanded ? side : null} month={planMonth} setMonth={setPlanMonth} who={planWho} /> : page === "requests" ? <Requests /> : page === "people" ? <People show={(id) => { patch({ who: [id], view: "week", mode: people.data?.people.find((p) => p.id === id)?.role === "student" ? "student" : "teacher" }); location.hash = `board/${encodeURIComponent(id)}`; }} /> : <Sync />}
           </div>
         </main>
         {withAi && <Assistant demo={demo} viewing={state.who.length === 1 ? state.who[0] : undefined} onCompare={(id, mode, day) => {

@@ -1,4 +1,4 @@
-import { Check, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
+import { Check, CircleDashed, RefreshCw, RotateCcw, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import { WEEKDAYS, addMonths, clock, dayLabel, monthKey, weekday } from "@/domain/time";
 import type { LogRow } from "@/domain/types";
@@ -77,10 +77,11 @@ export function Sync() {
   const check = () => run("check", async () => { const r = await call<{ rows: number; unreadable: number; diffs: RowDiff[] }>("POST", "/sync/check", { month }); setDiffs(r.diffs); return r.unreadable ? `${r.unreadable} 行时间异常，请先核实` : r.diffs.length ? `${label(Number(off))}有 ${r.diffs.length} 处不一样` : `${label(Number(off))}核对过了，${r.rows} 行都一样`; });
   const pull = () => run("pull", async () => { const text = await pullSchedule(month); setDiffs(null); return text; });
   const move = (phase: number) => run("phase", async () => { await call("POST", "/settings", { phase }); window.location.reload(); return `已切到「${STEPS[phase - 1][0]}」`; });
+  const syncState = !checked ? "idle" : checked.diffs || checked.unreadable ? "bad" : "ok";
   return (
     <section className="sync">
       <Bar title="飞书同步" />
-      <div className={`sync-now${(checked?.diffs || checked?.unreadable) ? " bad" : ""}`}><i>{(checked?.diffs || checked?.unreadable) ? <TriangleAlert size={22} /> : <Check size={22} strokeWidth={2.6} />}</i><div><b>{!checked ? "还没和飞书对过" : checked.unreadable ? `有 ${checked.unreadable} 行时间异常` : checked.diffs ? `和飞书有 ${checked.diffs} 处不一样` : "和飞书一样"}</b><span>{checked ? `${dayLabel(checked.at)} ${clock(checked.at)} 核对了 ${Number(month.slice(5))} 月 ${checked.rows} 行${stale ? "，已经过了一天" : ""}` : "核对一次就知道两边对不对得上"}{s.syncedAt[month] ? `，${label(Number(off))}的课读到 ${dayLabel(s.syncedAt[month])} ${clock(s.syncedAt[month])}` : ""}</span></div>
+      <div className={`sync-now ${syncState}`}><i>{syncState === "bad" ? <TriangleAlert size={22} /> : syncState === "idle" ? <CircleDashed size={22} strokeWidth={2.2} /> : <Check size={22} strokeWidth={2.6} />}</i><div><b>{!checked ? "还没和飞书对过" : checked.unreadable ? `有 ${checked.unreadable} 行时间异常` : checked.diffs ? `和飞书有 ${checked.diffs} 处不一样` : "和飞书一样"}</b><span>{checked ? `${dayLabel(checked.at)} ${clock(checked.at)} 核对了 ${Number(month.slice(5))} 月 ${checked.rows} 行${stale ? "，已经过了一天" : ""}` : "核对一次就知道两边对不对得上"}{s.syncedAt[month] ? `，${label(Number(off))}的课读到 ${dayLabel(s.syncedAt[month])} ${clock(s.syncedAt[month])}` : ""}</span></div>
         <div className="grow" /><Segmented label="哪个月" value={off} onChange={(v) => { setOff(v); setDiffs(null); }} options={[{ id: "0", label: label(0) }, { id: "1", label: label(1) }]} /><button className="btn" disabled={!!busy || me.phase === 4} onClick={pull}>{busy === "pull" ? "正在读飞书" : s.syncedAt[month] ? "从飞书重读" : "从飞书读入"}</button><button className="btn primary" disabled={!!busy || me.phase === 4} onClick={check}>{busy === "check" ? "正在逐行比" : "核对"}</button></div>
       {diffs && diffs.length > 0 && <ul className="why">{diffs.slice(0, 8).map((d) => <li key={d.rid}>{dayLabel(d.startsAt)} {clock(d.startsAt)}：{d.kind === "missing" ? "新课表里没有" : d.kind === "extra" ? "飞书里没有" : d.fields.join("、")}</li>)}</ul>}
       <ol className="steps">{STEPS.map(([t, d], i) => { const n = i + 1; return (
@@ -88,13 +89,16 @@ export function Sync() {
           {n === s.phase + 1 && (<SureButton sure={GO[i]} disabled={!!busy} onSure={() => move(n)}>切到这一步</SureButton>)}
           {n === s.phase - 1 && <SureButton className="btn sm ghost" sure={BACK[i]} disabled={!!busy} onSure={() => move(n)}>退回这一步</SureButton>}</li>); })}</ol>
       <div className="two">
-        <div>
+        <div className="sync-card">
           <h2>同步记录</h2>
           <p className="quiet">网页保存时先写入飞书。直接在飞书修改后，请手动重读对应月份。</p>
-          {[0, 1].map(i => {
+          <ul className="sync-months">{[0, 1].map(i => {
             const m = addMonths(monthKey(now), i), c = s.checks[m];
-            return <p key={m}>{label(i)}　{!s.syncedAt[m] ? "尚未读入" : !c ? "待核对" : c.unreadable || c.diffs ? `${c.diffs} 处差异，${c.unreadable} 行异常` : now - c.at > 864e5 ? "请重新核对" : `${c.rows} 行一致`}</p>;
-          })}
+            const bad = !!(c && (c.unreadable || c.diffs));
+            const ok = !!(c && !bad && now - c.at <= 864e5);
+            const txt = !s.syncedAt[m] ? "尚未读入" : !c ? "待核对" : bad ? `${c.diffs} 处差异，${c.unreadable} 行异常` : now - c.at > 864e5 ? "请重新核对" : `${c.rows} 行一致`;
+            return <li key={m}><b>{label(i)}</b><span className={`mark${bad ? " stop" : ok ? " p-confirmed" : " p-changes"}`}>{txt}</span></li>;
+          })}</ul>
           <button className="btn sm" disabled={!!busy} onClick={() => run("people", async () => {
             const {count} = await call<{count: number}>("POST", "/sync/people");
             invalidate("/people"); return `已更新 ${count} 位师生`;

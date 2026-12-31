@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, ChevronRight, ListFilter, Plus, Search, SlidersHorizontal, Star, TriangleAlert } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronLeft, ChevronRight, ListFilter, Plus, Search, SlidersHorizontal, Star, TriangleAlert } from "lucide-react";
 import { createPortal } from "react-dom";
 import { matches } from "@/domain/pinyin";
 import { Fragment, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -177,14 +177,23 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
       marks={(d) => view === "week" && d >= from && d < to ? { label: "这一周" } : undefined} onPick={(day) => set({ day })} />}
     <Roster {...{ mode, who, pins, set }} />
   </>;
-  const options = view === "week" && !person && <>
-      <button ref={showBtn} className="btn sm ghost view-settings" aria-label="显示设置" title="显示设置" aria-expanded={layers} onClick={() => setLayers(!layers)}><SlidersHorizontal size={15} /><span>显示设置</span></button>
-      {layers && <Pop at={showBtn} focus onClose={() => setLayers(false)} label="显示设置" className="display-settings">
-        <label><input type="checkbox" checked={byLoad} onChange={() => setByLoad(!byLoad)} />按课时从多到少</label>
-        <label><input type="checkbox" checked={!!state.dense} onChange={() => {
-          try { localStorage.setItem("week-dense", state.dense ? "" : "1"); } catch { /* 只保留本次 */ }
-          set({ dense: !state.dense });
-        }} />紧凑周视图</label>
+  const activeFilters = hide.length + (drafts ? 1 : 0) + (view === "week" && !person ? (byLoad ? 1 : 0) + (state.dense ? 1 : 0) : 0);
+  const options = <>
+      <button ref={showBtn} className="btn sm ghost view-settings" data-active={activeFilters > 0 || undefined} aria-label="图层与视图" title="图层与视图" aria-expanded={layers} onClick={() => setLayers(!layers)}>
+        <SlidersHorizontal size={15} /><span>图层与视图</span>{activeFilters > 0 && <em className="fbadge">{activeFilters}</em>}
+      </button>
+      {layers && <Pop at={showBtn} focus onClose={() => setLayers(false)} label="图层与视图" className="display-settings">
+        <div className="ds-sec">显示图层</div>
+        <Layers state={state} set={set} />
+        {view === "week" && !person && <>
+          <hr />
+          <div className="ds-sec">周视图选项</div>
+          <label><input type="checkbox" checked={byLoad} onChange={() => setByLoad(!byLoad)} />按课时从多到少</label>
+          <label><input type="checkbox" checked={!!state.dense} onChange={() => {
+            try { localStorage.setItem("week-dense", state.dense ? "" : "1"); } catch { /* 只保留本次 */ }
+            set({ dense: !state.dense });
+          }} />紧凑周视图</label>
+        </>}
       </Pop>}
   </>;
   return (
@@ -192,21 +201,20 @@ export function Board({ side, state, set, ghosts, moving, fresh, ai, pins, pin, 
       {side && createPortal(filters, side)}
       <Bar title={title}>
         <div className="step"><button className="icon" aria-label="往前" onClick={() => go(-1)}><ChevronLeft size={17} /></button><button className="icon" aria-label="往后" onClick={() => go(1)}><ChevronRight size={17} /></button><button className="btn sm" title="T" onClick={today}>今天</button></div>
-        <div className="grow" />
         <div className="board-filters">
-          <Layers state={state} set={set} />
+          {options}
           {spots.length > 0 && <button ref={clashBtn} className="clash-count" aria-label={`${spots.length} 处撞课`} aria-expanded={listing} onClick={() => setListing(!listing)}><span className="mark stop"><TriangleAlert size={14} strokeWidth={2.3} />{spots.length}<span>处撞课</span></span></button>}
           {listing && spots.length > 0 && <Pop at={clashBtn} onClose={() => setListing(false)} label="撞课" className="clash-list"><ul>{spots.map((s) => { const es = s.flatMap((id) => blocks.filter((e) => e.id === id)).sort((a, b) => a.startsAt - b.startsAt); return <li key={s[0]}><h3>{dayLabel(es[0].startsAt)} {WEEKDAYS[weekday(es[0].startsAt)]}</h3>{es.map((e) => <div key={e.id} className={`k-${e.kind}`}><i className="tile"><Glyph kind={e.kind} size={14} /></i><button className="it" onClick={() => { setListing(false); find(e.id); }}><b>{span2(e)}</b><span>{[...new Set([shortTitle(e.title), teachersOf(e).map(short).join("、"), whoLine(e, name)])].filter(Boolean).join("，")}</span></button><button className="btn sm" onClick={() => { setListing(false); edit(e); }}>改时间</button></div>)}<p className="why">{[...new Set((clashes.get(s[0]) ?? []).map((c) => name(c.who)))].map(short).join("、")}同时有两处</p></li>; })}</ul></Pop>}
-          {options}
         </div>
+        <div className="grow" />
         <div className="board-options">
           {person && <PersonBar key={person.id} withDrafts={() => set({ drafts: true })} {...{ drafts, person, day, from, to, pins, pin, goPlans }} />}
           <QuickSync />
           {!side && <button ref={filterBtn} className="btn sm ghost filter-trigger" aria-label="筛选人员" data-active={!!who.length || undefined} aria-expanded={filterOpen} onClick={() => setFilterOpen(!filterOpen)}><ListFilter size={16} /><span className="filter-label">人员</span>{who.length > 1 && <span>{who.length}</span>}</button>}
           {!side && filterOpen && <Pop at={filterBtn} focus label="筛选人员" className="filter-panel" onClose={() => setFilterOpen(false)}>{filters}</Pop>}
           <Segmented label="课表视图" value={view} onChange={(v) => set({ view: v })} options={[{ id: "day", label: "日" }, { id: "week", label: "周" }, { id: "month", label: "月" }]} />
-          <button className="btn new" aria-label="新建" title="N" onClick={fresh1}><Plus size={16} strokeWidth={2.4} /><span>新建</span></button>
           {ai}
+          <button className="btn primary new" aria-label="新建" title="N" onClick={fresh1}><Plus size={16} strokeWidth={2.4} /><span>新建</span></button>
         </div>
       </Bar>
       {blank && <div className="unread" role="status"><b>{Number(blank.slice(5))} 月的课还没从飞书读进来</b><button className="btn sm" disabled={reading} onClick={() => void read()}>{reading ? "正在读飞书" : "读进来"}</button></div>}
@@ -226,7 +234,8 @@ function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { 
   const off = isCancelled(e), leaving = useContext(MovingCtx).has(e.id);
   const clash = e.layer === "live" ? clashes.get(e.id) : undefined;
   const label = `${e.layer === "ghost" ? "建议，" : ""}${KINDS[e.kind].label}，${e.title}，${clock(e.startsAt)} 到 ${clock(e.endsAt)}，${whoLine(e, name)}${off ? "，已取消" : ""}${clash ? "，撞课" : ""}${e.layer === "draft" ? "，草稿" : ""}`;
-  const line = /one-line|bit/.test(className), solo = !person && ["one", "drill", "exam"].includes(e.kind) && studentsOf(e).length > 0;
+  const line = /one-line|bit/.test(className), isBit = /\bbit\b/.test(className), solo = !person && ["one", "drill", "exam"].includes(e.kind) && studentsOf(e).length > 0;
+  const studentOut = e.kind === "block" && line && allDay(e) && studentsOf(e).length > 0;
   const sub = person && teachersOf(e)[0] !== person ? [teachersOf(e).join("、"), e.place].filter(Boolean).join(" · ") : e.kind === "evening" ? (studentsOf(e).length > 1 ? `${studentsOf(e).length} 人` : studentsOf(e).length ? whoLine(e, name) : `到${clock(e.endsAt)}`) : whoLine(e, name, row);
   const live = e.layer === "live";
   const suggested = e.layer === "ghost" && !line;
@@ -243,8 +252,8 @@ function Chip({ e, clashes, drag, flip, style, className = "", person, row }: { 
     <button className={`chip k-${e.kind} ${e.layer}${off ? " off" : ""}${leaving ? " moving" : ""}${clash ? " clash" : ""} ${className}`} style={style} data-advice={action || undefined} data-flip={flip} data-rev={e.rev} data-drag={drag?.id === e.id || undefined} aria-label={action ? action + "，" + label : label}
       title={action ? (action === "确认改期" ? "与学生确认改期后，点击填写新建日程" : "点击填写新建日程") : clash ? clash.map((c) => conflictText(c, name)).join("\n") : `${clock(e.startsAt)}–${clock(e.endsAt)} ${[e.title, whoLine(e, name)].filter(Boolean).join("，")}`}
       onPointerDown={live && drag && !off ? (ev) => drag.start(ev, e) : undefined} onClick={(ev) => inspect(ev.currentTarget)} onDoubleClick={(ev) => { ev.stopPropagation(); if (live) edit(e); }}>
-      <span className="chip-t">{suggested && <small>{action === "确认改期" ? "待确认" : "建议"}</small>}{e.kind !== "one" && <Glyph kind={e.kind} />}<time>{suggested ? span2(e) : allDay(e) ? "整天" : clock(e.startsAt)}</time><b>{suggested ? "" : line && solo ? whoLine(e, name) : e.kind === "evening" && !studentsOf(e).length ? "值班" : shortTitle(e.title)}</b></span>
-      {line ? <span className="chip-s">{solo ? shortTitle(e.title) : sub}</span> : sub && <span className="chip-s">{sub}</span>}
+      <span className="chip-t">{suggested && <small>{action === "确认改期" ? "待确认" : "建议"}</small>}{e.kind !== "one" && <Glyph kind={e.kind} />}{!studentOut && <time>{suggested ? span2(e) : allDay(e) ? "整天" : clock(e.startsAt)}</time>}<b>{suggested ? "" : studentOut ? `${shortTitle(e.title)} · ${whoLine(e, name)}` : line && solo ? whoLine(e, name) : e.kind === "evening" && !studentsOf(e).length ? "值班" : shortTitle(e.title)}</b>{clash && !isBit && <em className="clash-tag" aria-hidden>撞</em>}</span>
+      {!studentOut && (line ? <span className="chip-s">{solo ? shortTitle(e.title) : sub}</span> : sub && <span className="chip-s">{sub}</span>)}
     </button>
   );
 }
@@ -357,7 +366,7 @@ function NightRow({ list, duty, place, clashes, pos, day }: { list: Block[]; dut
   return <div className="line-row night"><button className="who soft" aria-expanded={open} onClick={() => setOpen(!open)}><b>晚托班</b><small>{place} {total} 人<ChevronRight size={13} strokeWidth={2.4} /></small></button>
     {open ? <div className="track" style={{ height: 8 + lanes.count * 44 }}>{list.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} style={{ ...pos(e), top: 4 + lanes.at.get(e.id)! * 44 }} />)}</div>
       : <div className="track" style={{ height: 36 + rows * 24 }} onClick={() => setOpen(true)}>{counts.map((c) => <i key={c.from} className="nk" style={{ ...seg(c.from, c.to), bottom: "auto", top: 5 + 24 - (14 + (c.n / top) * 10), height: 14 + (c.n / top) * 10 }}>{c.n} 人</i>)}
-        {duty.map((e) => <i key={e.id} className="nt" style={{ ...pos(e), top: 32 + shifts.at.get(e.id)! * 24 }}>{teachersOf(e).map(short).join("、")}</i>)}{gaps.map(([a, b]) => <i key={a} className="ng" style={seg(a, b)} title={`${clock(a)}–${clock(b)} 没有老师值班`}>没人值班</i>)}</div>}</div>;
+        {duty.map((e) => <i key={e.id} className="nt" style={{ ...pos(e), top: 32 + shifts.at.get(e.id)! * 24 }}>{teachersOf(e).map(short).join("、")}</i>)}{gaps.map(([a, b]) => <i key={a} className="ng" style={seg(a, b)} title={`${clock(a)}–${clock(b)} 没有老师值班`}><TriangleAlert size={11} strokeWidth={2.4} />没人值班</i>)}</div>}</div>;
 }
 
 /** 手机上看一天：按时间往下排 */
@@ -367,6 +376,23 @@ function DayList({ blocks, clashes }: { blocks: Block[]; clashes: Clashes }) {
   const at = blocks.findIndex((e) => e.startsAt > now), today = blocks.some((e) => dayStart(e.startsAt) === dayStart(now));
   return <div className="dl">{blocks.map((e, i) => <Fragment key={e.id}>{today && i === at && <div className="nowline">{clock(now)}</div>}
     <button className={`${isCancelled(e) ? "off" : ""}${e.endsAt <= now ? " past" : ""}`} onClick={(ev) => open(e, ev.currentTarget)}><time>{allDay(e) ? "整天" : <>{clock(e.startsAt)}<span>{clock(e.endsAt)}</span></>}</time><span className="g"><Glyph kind={e.kind} size={15} /></span><span><b>{e.title}</b><p>{[teachersOf(e).length > 3 ? `${teachersOf(e).length} 位老师` : teachersOf(e).join("、"), studentsOf(e).length > 0 && whoLine(e, name)].filter(Boolean).join("，")}</p></span>{clashes.has(e.id) ? <ConflictMark /> : e.layer === "draft" ? <span className="mark">草稿</span> : isCancelled(e) ? <span className="mark">已取消</span> : null}</button></Fragment>)}</div>;
+}
+
+/** 周视图同日多位学生「空出」折叠为一行，点击展开名单 */
+function OutGroup({ day, list }: { day: number; list: Block[] }) {
+  const { name, open } = useStaff();
+  const ref = useRef<HTMLButtonElement>(null);
+  const [shown, setShown] = useState(false);
+  return <>
+    <button ref={ref} type="button" className="chip k-block one-line out-group" aria-expanded={shown} onClick={() => setShown(!shown)} title={list.map((e) => whoLine(e, name)).filter(Boolean).join("、")}>
+      <span className="chip-t"><Ban size={12} strokeWidth={2.2} /><b>{list.length} 人空出</b></span>
+      <ChevronDown size={12} strokeWidth={2.4} className="out-chev" />
+    </button>
+    {shown && <Pop at={ref} focus label={`${dayLabel(day)} 学生空出`} className="out-pop" onClose={() => setShown(false)}>
+      <header><b>{dayLabel(day)} {WEEKDAYS[weekday(day)]} · 学生空出</b><span>{list.length} 人</span></header>
+      <ul>{list.map((e) => <li key={e.id}><button type="button" onClick={(ev) => { setShown(false); open(e, ref.current ?? ev.currentTarget); }}><b>{whoLine(e, name) || shortTitle(e.title)}</b><span>{shortTitle(e.title)}</span></button></li>)}</ul>
+    </Pop>}
+  </>;
 }
 
 /** 一周：按老师、按学生，或按所选多位人员并排对比 */
@@ -386,7 +412,17 @@ function WeekMatrix({ grouped, clashes, from, drag, mode, selected, dense, busy,
   return (
     <div className={`matrix${dense ? " dense" : ""}`}>
       <div className="m-head"><span className="axis-label">{selected.length ? "对比" : mode === "teacher" ? "老师" : "学生"}</span>{days.map((d, i) => { const n = folded.filter((e) => dayStart(e.startsAt) === d && e.layer === "live" && isClass(e)).length; return <button key={d} className={d === today ? "today" : ""} onClick={() => pickDay(d)}><span>{WEEKDAYS[i]}</span><b>{Number(dateKey(d).slice(8))}</b><small>{n ? `${n} 节` : ""}</small></button>; })}</div>
-      {[...(!selected.length && mode === "teacher" && every.length ? [["全体老师", every] as const] : []), ...(others.length ? [["不分老师", others] as const] : [])].map(([label, list]) => <div className="m-row whole" key={label}><span className="who soft">{label}</span>{days.map((d) => { const l = on(list, d); return <div key={d} className={`cell${d === today ? " today" : ""}`}>{l.slice(0, l.length > MAX && !dense ? MAX - 1 : MAX).map((e) => <Chip key={e.id} e={e} clashes={clashes} className="one-line" flip={e.id} />)}{l.length > MAX && <button className="more" onClick={() => pickDay(d)}>{dense ? `+${l.length - 1}` : `还有 ${l.length - MAX + 1} 个`}</button>}</div>; })}</div>)}
+      {[...(!selected.length && mode === "teacher" && every.length ? [["全体老师", every] as const] : []), ...(others.length ? [["不分老师", others] as const] : [])].map(([label, list]) => <div className="m-row whole" key={label}><span className="who soft">{label}</span>{days.map((d) => {
+        const l = on(list, d);
+        const foldOuts = !dense && label === "不分老师" ? l.filter((e) => e.kind === "block" && allDay(e) && studentsOf(e).length > 0 && !clashes.has(e.id)) : [];
+        const rest = foldOuts.length >= 2 ? l.filter((e) => !foldOuts.includes(e)) : l;
+        const cap = foldOuts.length >= 2 ? MAX - 1 : MAX;
+        return <div key={d} className={`cell${d === today ? " today" : ""}`}>
+          {rest.slice(0, rest.length > cap && !dense ? cap - 1 : cap).map((e) => <Chip key={e.id} e={e} clashes={clashes} className="one-line" flip={e.id} />)}
+          {foldOuts.length >= 2 && <OutGroup day={d} list={foldOuts} />}
+          {rest.length > cap && <button className="more" onClick={() => pickDay(d)}>{dense ? `+${rest.length - 1}` : `还有 ${rest.length - cap + 1} 个`}</button>}
+        </div>;
+      })}</div>)}
       {rows.map(([p, list]) => (
         <div className="m-row" key={p.id}>
           <button className="who" onClick={() => pickPerson(p.id)} title={`${p.name}，这周 ${Math.round(hours.get(p.id)! * 10) / 10} 小时`}>{selected.length > 1 && <em className={`rtag ${p.role}`}>{p.role === "teacher" ? "师" : "生"}</em>}<b>{short(p.name)}</b>{hours.get(p.id)! > 0 && <small>{Math.round(hours.get(p.id)!)}h</small>}<i style={{ width: `${(hours.get(p.id)! / most) * 100}%` }} /></button>
@@ -459,10 +495,12 @@ function MonthGrid({ blocks, clashes, spots, from, to, month, person, student, p
   const top = Math.max(1, ...days.flatMap((x) => x.bars.map(tall)));
   return (
     <div className="month">
+      {!person && <div className="mo-key" aria-hidden><span>时段密度 8:00</span><i /><span>22:00</span><span className="k l">课程</span><span className="k n">晚托、刷题</span><span className="k m">会议</span>{days.some((x) => x.draft) && <span className="k f">草稿</span>}</div>}
       <div className="mo-head">{WEEKDAYS.map((w) => <span key={w}>{w}</span>)}</div>
       <div className="mo-body">{days.map(({ d, list, bars, lessons, meets, draft, hit, every }) => {
         const max = 4, cap = list.length > max ? max - 1 : max, peak = bars.reduce((a, b) => (tall(b) > tall(a) ? b : a), bars[0]);
-        const names = person ? list.slice(0, cap) : [...hit.slice(0, hit.length > 2 ? 1 : 2), ...(hit.length ? [] : every.slice(0, 1))];
+        const clashSpotsCount = spots.filter((s) => list.some((e) => s.includes(e.id))).length;
+        const names = person ? list.slice(0, cap) : hit.length ? hit.slice(0, 1) : every.slice(0, 1);
         return (
           <div key={d} className={`mo-day${person ? "" : " whole"}${monthKey(d) !== month ? " out" : ""}${dayStart(now) === d ? " today" : ""}`} onPointerEnter={(ev) => { if (person || ev.pointerType === "touch") return; const r = ev.currentTarget.getBoundingClientRect(); clearTimeout(wait.current); wait.current = window.setTimeout(() => !document.querySelector(".pop:not(.toasts), dialog[open]") && setTip({ d, left: r.left, right: r.right, top: r.top }), 180); }} onPointerDown={() => { clearTimeout(wait.current); setTip(null); }} onPointerLeave={() => { clearTimeout(wait.current); setTip(null); }}>
             <button className="mo-num" onClick={() => pickDay(d)} aria-label={`看${dayLabel(d)}，${lessons} 节课，${meets} 个会${hit.length ? "，有撞课" : ""}`}>
@@ -473,15 +511,14 @@ function MonthGrid({ blocks, clashes, spots, from, to, month, person, student, p
                 {list.length > 0 && !lessons && !meets && !draft && <span>{list.length}项</span>}
                 {hit.length > 0 && <strong>撞课</strong>}
               </span>
-              <span className="mo-top"><b>{Number(dateKey(d).slice(8))}</b>{!person && lessons > 0 && <span><em>{lessons}</em> 节</span>}{!person && meets > 0 && <span><em>{meets}</em> 会</span>}{!person && draft > 0 && <span className="d"><em>{draft}</em> 草稿</span>}</span>
+              <span className="mo-top"><b>{Number(dateKey(d).slice(8))}</b>{!person && lessons > 0 && <span><em>{lessons}</em> 节</span>}{!person && meets > 0 && <span><em>{meets}</em> 会</span>}{!person && draft > 0 && <span className="d"><em>{draft}</em> 草稿</span>}{!person && clashSpotsCount > 0 && <span className="mo-hit"><TriangleAlert size={11} strokeWidth={2.4} />{clashSpotsCount}撞</span>}</span>
             </button>
             {names.map((e) => <Chip key={e.id} e={e} clashes={clashes} flip={e.id} person={student} className="one-line" />)}
-            {person ? list.length > cap && <button className="more" onClick={() => pickDay(d)}>还有 {list.length - cap} 个</button> : hit.length > 2 && <button className="more" onClick={() => pickDay(d)}>还有 {hit.length - 1} 处撞课</button>}
+            {person && list.length > cap && <button className="more" onClick={() => pickDay(d)}>还有 {list.length - cap} 个</button>}
             {!person && <div className="load" aria-hidden onClick={() => pickDay(d)}>{bars.map((b) => <i key={b.h} data-peak={b === peak && tall(b) > 0 || undefined}>{([["l", b.l], ["n", b.n], ["m", b.m], ["f", b.f]] as const).map(([k, v]) => v > 0 && <u key={k} className={k} style={{ height: `${(v / top) * 100}%` }} />)}</i>)}</div>}
           </div>
         );
       })}</div>
-      {!person && <div className="mo-key" aria-hidden><span>8:00</span><i /><span>22:00</span><span className="k l">课程</span><span className="k n">晚托、刷题</span><span className="k m">会议</span>{days.some((x) => x.draft) && <span className="k f">草稿</span>}</div>}
       {tip && <DayTip {...tip} list={days.find((x) => x.d === tip.d)?.list ?? []} />}
     </div>
   );

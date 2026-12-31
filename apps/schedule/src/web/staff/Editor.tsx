@@ -160,7 +160,7 @@ export function Editor({ entry, seed, like, onClose }: { entry?: Entry; seed?: D
       {soft.length > 0 && <div className="clashes note" role="status"><Info size={15} strokeWidth={2.4} /><div><ul>{soft.slice(0, many).map((t) => <li key={t}>{t}</li>)}</ul>{!all && soft.length > many && <button type="button" className="link" onClick={() => setAll(true)}>还有 {soft.length - many} 条</button>}</div></div>}
       {entry && entry.startsAt > now && (ask ? <><button className="btn danger" disabled={busy} onClick={remove}>{along.length ? `删除这 ${along.length + 1} 次` : f.kind === "evening" && was.length > 1 ? "删除整晚" : "删除"}</button><button className="btn" onClick={() => setAsk(false)}>留着</button></> : <button className="icon" aria-label="删除" onClick={() => setAsk(true)}><Trash2 size={17} /></button>)}
       <div className="grow" />
-      {(missing || tooMany) && <span className="why">{missing || `一次最多 ${MAX_TIMES} 处，请分两次排`}</span>}
+      {(missing || tooMany) && <span className={tooMany || dirty ? "why" : "quiet"}>{tooMany ? `一次最多 ${MAX_TIMES} 处，请分两次排` : dirty ? missing : `需填写${missing.replace(/^还没选|^还没填|^请/, "")}`}</span>}
       <button className="btn primary" title="⌘回车" disabled={!can} onClick={save}>{busy ? "正在写入" : !entry && dates.length > 1 ? `新建 ${dates.length} 次` : redo ? `保存 ${dates.length} 天` : "保存"}</button></>}>
       <Segmented wide label="大类" value={family} onChange={(x) => setF(switchKind(f, FIRST[x]))} options={[{ id: "lesson", label: "课程" }, { id: "meeting", label: "会议" }, { id: "block", label: "占用" }]} />
       <div className="rows" key={f.kind}>

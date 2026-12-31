@@ -36,7 +36,10 @@ function App({ initial, setRole, feishu, consume }: { initial: string; setRole: 
   const [state, setState] = useState<"load" | "login" | "in">("load");
   const [err, setErr] = useState("");
   const [as, setAs] = useState(initial);
-  const load = useCallback(async () => { try { setMe(await call<Me>("GET", "/me")); setState("in"); } catch (e) { setErr(token.get() ? (e as Error).message : ""); setState("login"); } }, []);
+  const load = useCallback(async () => {
+    if (!DEMO && !token.get()) { setState("login"); return; }
+    try { setMe(await call<Me>("GET", "/me")); setState("in"); } catch (e) { setErr(token.get() ? (e as Error).message : ""); setState("login"); }
+  }, []);
   useEffect(() => { void (async () => { try { await consume?.(); } catch (e) { setErr((e as Error).message); setState("login"); return; } await load(); })(); }, [load, consume]);
   useEffect(() => { if (state !== "in") return; const t = setInterval(() => setMe((m) => m && { ...m, now: m.now + 60_000 }), 60_000); return () => clearInterval(t); }, [state]);
   const logout = () => { if (DEMO) return; forget(); token.set(""); setMe(null); setErr(""); setState("login"); };
@@ -50,9 +53,12 @@ function App({ initial, setRole, feishu, consume }: { initial: string; setRole: 
 function Login({ err, feishu }: { err: string; feishu?: () => Promise<void> }) {
   const [bad, setBad] = useState(err);
   const [busy, setBusy] = useState(false);
-  return <main className="login"><img src={logo} alt="菁仕教育" width={44} height={42} /><h1>菁仕课表</h1>
-    <button className="btn primary big" disabled={busy} onClick={() => { setBusy(true); feishu?.().catch((e: Error) => { setBad(e.message); setBusy(false); }); }}>教务和老师用飞书登录</button>
-    <p className="quiet">学生和家长请在微信小程序「菁仕课表」查看。</p>
-    {bad && <p className="why" role="alert">{bad}</p>}</main>;
+  return <main className="login-page"><div className="login-card">
+    <div className="login-brand"><img src={logo} alt="菁仕教育" width={40} height={38} /><div><small>菁仕教育</small><h1>菁仕课表</h1></div></div>
+    <p className="login-desc">教务排课、下月草稿确认与飞书课表同步工作台</p>
+    <button className="btn primary big" disabled={busy} onClick={() => { setBusy(true); feishu?.().catch((e: Error) => { setBad(e.message); setBusy(false); }); }}>{busy ? "正在跳转飞书" : "教务和老师用飞书登录"}</button>
+    {bad && <p className="why" role="alert">{bad}</p>}
+    <p className="login-foot">学生和家长请打开微信小程序 <b>「菁仕课表」</b> 查看。</p>
+  </div></main>;
 }
 void boot();
