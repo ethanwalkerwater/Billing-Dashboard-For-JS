@@ -7,6 +7,7 @@ import type { Account, Deps } from "../src/server/ports";
 import { hash, sign, verify } from "../src/server/token";
 import { at, dateKey, minuteOfDay, weekday } from "../src/domain/time";
 import { itemsOf, skippedText } from "../src/domain/plan";
+import { weekAdvice } from "../src/server/weekAdvice";
 import { moveSlots } from "../src/domain/staff";
 import { planLabel, teachersOf } from "../src/domain/types";
 import type { Entry, Person } from "../src/domain/types";
@@ -700,7 +701,8 @@ test("对账异常行、旧证据不能用于推进，试运行不得迁移下�
 
 test("分日建议按学生核对模型直接给出的完整方案，改期单列，不能写入", async () => {
   const prompts: string[] = [];
-  const { call, feishu, month, store } = await setup(3, { llm: async prompt => {
+  const { call, feishu, month, store } = await setup(3, { llm: async (prompt, task) => {
+    assert.equal(task, "week");
     prompts.push(prompt);
     return JSON.stringify({ plan: [
       { 原日: "周三", 操作: "新建", 日期: "周三", 开始: "18:00", 结束: "20:00" },
@@ -717,6 +719,12 @@ test("分日建议按学生核对模型直接给出的完整方案，改期单�
   assert.equal(p.groups[0].options[0].title, "19:30–21:30");
   assert.deepEqual(p.groups[0].options.map(o => o.title).sort(), ["18:00–20:00", "18:30–20:30", "19:00–21:00", "19:30–21:30"]);
   assert.equal(dateKey(p.compare!.rows[1].suggestedDay!), "2026-12-31");
+  assert.deepEqual(p.compare?.window, [1080, 1290]);
+  const [original, alternative] = p.compare!.rows[1].availability;
+  assert.deepEqual(original.teacher, [[at("2026-12-29", "18:00"), at("2026-12-29", "20:00")]]);
+  assert.deepEqual(original.student, []);
+  assert.deepEqual(original.free, [[at("2026-12-29", "20:00"), at("2026-12-29", "21:30")]]);
+  assert.deepEqual(alternative.free, [[at("2026-12-31", "18:00"), at("2026-12-31", "21:30")]]);
   assert.match(p.groups[1].title, /最长空档 90 分钟.*老师 18:00–20:00/);
   const moved = p.groups[1].options[0].changes[0];
   assert.ok(moved.op === "create" && moved.entry.startsAt === at("2026-12-31","18:00"));
@@ -759,4 +767,44 @@ test("分日排课列出紧接上课和留半小时两种选项，标注没有�
   const opts = proposal.groups[1].options;
   assert.match(opts.find(o => o.title === "20:00–21:00")!.detail, /紧接/);
   assert.equal(opts.find(o => o.title === "20:30–21:30")!.detail, "");
+});
+
+test("分日共同空档按实际占用分段，计入草稿，跳过取消席位和假日", async () => {
+  const { store, month } = await setup();
+  const seed = (await month()).find(e => e.kind === "one")!;
+  const monday = (t: string) => at("2026-12-28", t);
+  const entry = (a: string, b: string, teachers: string[], students: string[], cancel = ""): Entry => ({
+    ...seed, startsAt: monday(a), endsAt: monday(b), seats: [{ ...seed.seats[0], teachers, students, cancel }],
+  });
+  const proposal = await weekAdvice("给陈老师排两节晚课，下周一林知夏，周二陈一诺", {
+    people, now: T0, settings: { ...store.set, rests: [[at("2026-12-29", "00:00"), at("2026-12-30", "00:00")]] },
+    load: async () => [entry("17:30", "18:30", ["陈老师"], []), entry("18:30", "21:30", [], ["s1"], "已取消")],
+    drafts: async () => [entry("19:30", "20:00", [], ["s1"]), entry("21:00", "22:00", ["陈老师"], [])],
+  });
+  const [a, b] = proposal!.compare!.rows.map(r => r.availability[0]);
+  assert.deepEqual(a.teacher, [[monday("18:00"), monday("18:30")], [monday("21:00"), monday("21:30")]]);
+  assert.deepEqual(a.student, [[monday("19:30"), monday("20:00")]]);
+  assert.deepEqual(a.free, [[monday("18:30"), monday("19:30")], [monday("20:00"), monday("21:00")]]);
+  assert.equal(b.rest, true);
+  assert.deepEqual(b.free, []);
+  assert.ok(proposal!.groups.every(g => !g.options.length));
+});
+
+test("能互换备选日排满时，拒绝少排一节的模型方案", async () => {
+  const { store, month } = await setup();
+  const seed = (await month()).find(e => e.kind === "one")!;
+  const busy = (date: string, student: string): Entry => ({
+    ...seed, startsAt: at(date, "18:00"), endsAt: at(date, "21:30"),
+    seats: [{ ...seed.seats[0], teachers: [], students: [student] }],
+  });
+  const proposal = await weekAdvice("给陈老师排两节晚课，下周一林知夏，周二陈一诺", {
+    people, now: T0, settings: store.set, drafts: async () => [],
+    load: async () => [busy("2026-12-28", "s1"), busy("2026-12-29", "s2"), busy("2026-12-31", "s2")],
+    llm: async () => JSON.stringify({ plan: [
+      { 原日: "周一", 操作: "确认改期", 日期: "周三", 开始: "18:00", 结束: "20:00" },
+      { 原日: "周二", 操作: "待协调", 日期: "", 开始: "", 结束: "" },
+    ] }),
+  });
+  assert.equal(proposal?.by, "rules");
+  assert.ok(proposal?.compare?.rows.every(r => !r.suggestedDay));
 });

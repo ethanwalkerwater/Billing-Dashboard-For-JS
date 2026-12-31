@@ -42,11 +42,24 @@ function wire() {
 }
 
 /** 只在手动提问后解析脱敏需求或比较候选时段 */
-async function chat(prompt: string): Promise<string> {
+async function chat(prompt: string, task?: "week"): Promise<string> {
   const model = process.env.AI_MODEL || "deepseek-flash";
-  const r = await fetch(`${process.env.AI_BASE_URL || "https://api.deepseek.com"}/chat/completions`, { method: "POST", signal: AbortSignal.timeout(20_000), headers: { authorization: `Bearer ${env("AI_API_KEY")}`, "content-type": "application/json" }, body: JSON.stringify({ model, ...(model.startsWith("deepseek-") ? { thinking: { type: "disabled" } } : {}), temperature: 0, max_tokens: 400, response_format: { type: "json_object" }, messages: [{ role: "user", content: prompt }] }) });
+  const deepseek = model.startsWith("deepseek-");
+  const high = deepseek && task === "week";
+  const r = await fetch(`${process.env.AI_BASE_URL || "https://api.deepseek.com"}/chat/completions`, {
+    method: "POST", signal: AbortSignal.timeout(20_000),
+    headers: { authorization: `Bearer ${env("AI_API_KEY")}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model, response_format: { type: "json_object" }, messages: [{ role: "user", content: prompt }],
+      ...(high
+        ? { thinking: { type: "enabled" }, reasoning_effort: "high", max_tokens: 2048 }
+        : { ...(deepseek ? { thinking: { type: "disabled" } } : {}), temperature: 0, max_tokens: 400 }),
+    }),
+  });
   if (!r.ok) fail(502, "AI 现在没有回应，请稍后再试或手动排");
-  return ((await r.json()) as { choices?: { message?: { content?: string } }[] }).choices?.[0]?.message?.content ?? "";
+  const [choice] = ((await r.json()) as { choices: { finish_reason?: string; message?: { content?: string } }[] }).choices;
+  if (choice?.finish_reason && choice.finish_reason !== "stop") return "";
+  return choice?.message?.content ?? "";
 }
 async function openidOf(code: string): Promise<string> {
   const q = new URLSearchParams({ appid: env("WX_APP_ID"), secret: env("WX_APP_SECRET"), js_code: code, grant_type: "authorization_code" });

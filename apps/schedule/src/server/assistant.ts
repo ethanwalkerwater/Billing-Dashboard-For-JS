@@ -12,8 +12,18 @@ import { KINDS, familyOf, isCancelled, studentsOf, teachersOf } from "../domain/
 import type { Change, Entry, Person } from "../domain/types";
 
 export interface ProposalOption { title: string; detail: string; changes: Change[]; warnings: Conflict[] }
+export interface Availability {
+  day: number;
+  teacher: [number, number][];
+  student: [number, number][];
+  free: [number, number][];
+  rest: boolean;
+}
 export interface Proposal {
-  compare?: { teacher: string; rows: { day: number; student: string; suggestedDay?: number }[]; syncedAt: number };
+  compare?: {
+    teacher: string; syncedAt: number; window: [number, number];
+    rows: { day: number; student: string; suggestedDay?: number; availability: Availability[] }[];
+  };
   /** 复述一遍听懂了什么，教务先核对这句 */
   heard: string;
   /** 每一组选一个方案；请假时一节课一组 */

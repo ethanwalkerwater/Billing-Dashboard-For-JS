@@ -6,6 +6,11 @@ import type { Me } from "../client";
 /** 课表上看到的一块：正式日程、还没发布的草稿、AI 建议的预览 */
 export interface Block extends Entry { layer: "live" | "draft" | "ghost"; planId?: string; suggestion?: "新建" | "确认改期" }
 
+export function matchesLesson(e: Entry, slot: EntryInput, teacher: string, student: string) {
+  return e.kind === "one" && e.startsAt === slot.startsAt && e.endsAt === slot.endsAt
+    && e.seats.some(s => !s.cancel && s.students.includes(student) && s.teachers.includes(teacher));
+}
+
 export interface StaffCtx {
   me: Me; people: Person[]; now: number;
   name: (id: string) => string;
