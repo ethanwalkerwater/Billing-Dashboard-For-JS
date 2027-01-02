@@ -58,13 +58,13 @@ describe("stored teacher scores", () => {
   it("publishes a month early and keeps it final through forced recomputes", async () => {
     const { store, results } = memoryStore({ "schedule:2026-09": "s", "feedback:2026-10": "f" });
     const compute = async () => ({ ok: true, teachers: [{ teacher: "应雁心" }], stats: {}, detail: [] });
-    const run = (options: { publish?: boolean; force?: boolean } = {}) =>
+    const run = (options: { publishedBy?: string; force?: boolean } = {}) =>
       recomputeMonth({ store, compute, courseMonth: "2026-09", currentMonth: "2026-10", ...options });
 
     assert.equal(await run(), "computed");
     assert.equal(results.get("2026-09")?.status, "draft");
     // 输入没变也要定稿
-    assert.equal(await run({ publish: true }), "computed");
+    assert.equal(await run({ publishedBy: "教务甲" }), "computed");
     assert.equal(results.get("2026-09")?.status, "final");
     assert.equal(await run(), "final");
     assert.equal(await run({ force: true }), "computed");
@@ -105,4 +105,28 @@ describe("stored teacher scores", () => {
     assert.equal(calls, 2);
     assert.deepEqual(results.get("2026-09")?.detail, [row]);
   });
+});
+
+it("发布或到期计算失败时保持草稿，可以重试，已发布的结果不被失败重算覆盖", async () => {
+  const { store, results } = memoryStore({ "schedule:2026-09": "s", "feedback:2026-10": "f" });
+  const courseMonth = "2026-09";
+  const compute = async () => ({ ok: false, error: "计算失败" });
+  for (const publish of [true, false]) {
+    await recomputeMonth({ store, compute, courseMonth, currentMonth: publish ? "2026-10" : "2026-11", publishedBy: publish ? "教务甲" : undefined });
+    assert.equal(results.get(courseMonth)?.status, "draft");
+  }
+  await recomputeMonth({ store, compute: async () => ({ ok: true, teachers: [{ responses: 3 }] }), courseMonth, currentMonth: "2026-11" });
+  assert.equal(results.get(courseMonth)?.status, "final");
+  await assert.rejects(recomputeMonth({ store, compute, courseMonth, currentMonth: "2026-11", force: true }), /计算失败/);
+  assert.deepEqual(results.get(courseMonth)?.teachers, [{ responses: 3 }]);
+});
+
+it("提前发布时把发布人和时间与成功结果一起保存", async () => {
+  const { store, results } = memoryStore({ "schedule:2026-09": "s", "feedback:2026-10": "f" });
+  await recomputeMonth({ store, courseMonth: "2026-09", currentMonth: "2026-10", publishedBy: "教务甲",
+    compute: async () => ({ ok: true, teachers: [{ responses: 2 }] }) });
+  const result = results.get("2026-09")!;
+  assert.equal(result.status, "final");
+  assert.equal(result.published_by, "教务甲");
+  assert.equal(result.published_at, result.computed_at);
 });

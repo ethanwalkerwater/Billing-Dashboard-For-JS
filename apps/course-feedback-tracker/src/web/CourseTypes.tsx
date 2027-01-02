@@ -14,7 +14,8 @@ import { cn } from "@/lib/utils";
 import { parseCsv, splitTeacherCell } from "@/server/export/csv";
 import { LIVE_SCORES_FROM } from "@/server/scores/recompute";
 import { COURSE_TYPE_RULES_TABLE, SCORE_SUMMARIES_VIEW, SNAPSHOTS_TABLE } from "@/shared/rdb";
-import { PageHeader } from "./AppNav";
+import { canViewDetail } from "@/shared/roles";
+import { PageHeader, useRole } from "./AppNav";
 import type { Page } from "./AppNav";
 import { callFeedbackApi, db } from "./cloudbase";
 import { monthName } from "./report-types";
@@ -147,6 +148,7 @@ function top(map: Map<string, number>, count: number, unit = ""): string {
 }
 
 export function CourseTypes({ page, onPageChange, onSignOut }: { page: Page; onPageChange: (page: Page) => void; onSignOut: () => void | Promise<void> }) {
+  const canEdit = canViewDetail(useRole().role);
   const { rows, months, error, setError, reload } = useCourseTypes();
   const [view, setView] = useState<View>("all");
   const [query, setQuery] = useState("");
@@ -229,7 +231,7 @@ export function CourseTypes({ page, onPageChange, onSignOut }: { page: Page; onP
           <CardHeader>
             <CardTitle className="text-base">什么算「课程」</CardTitle>
             <CardDescription className="leading-relaxed">
-              只有课程才生成反馈问卷、才计入老师总课时和评分权重。系统按下面的顺序自动判断，判断不对的在表里改「设定」， 问卷名单和老师评分同时生效（已公布的 9
+              只有课程才生成反馈问卷、才计入老师总课时和评分权重。系统按下面的顺序自动判断，教务可以在表里改「设定」， 问卷名单和老师评分同时生效（已公布的 9
               月以前分数不重算）。
             </CardDescription>
           </CardHeader>
@@ -320,7 +322,7 @@ export function CourseTypes({ page, onPageChange, onSignOut }: { page: Page; onP
                         <Select
                           value={row.manual === undefined ? "auto" : row.manual ? "course" : "non-course"}
                           onValueChange={(value) => void setRule(row.courseType, value as "auto" | "course" | "non-course")}
-                          disabled={saving !== null}
+                          disabled={!canEdit || saving !== null}
                         >
                           <SelectTrigger size="sm" className={cn("w-36", row.manual !== undefined && "border-primary/40")}>
                             <SelectValue />

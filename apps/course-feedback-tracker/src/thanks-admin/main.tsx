@@ -2,6 +2,7 @@ import { Gift, Inbox } from "lucide-react";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { monthOfShanghai } from "../domain/month";
+import { canViewDetail } from "../shared/roles";
 import { LoginPage } from "../web/LoginPage";
 import { completeFeishuLogin, courseFeedbackDenied, getSignedInUser } from "../web/cloudbase";
 import { Catalog } from "./Catalog";
@@ -38,10 +39,12 @@ function App() {
   useEffect(() => {
     async function login() {
       const loginError = await completeFeishuLogin();
-      const member = (await getSignedInUser())?.feishuMember ?? false;
+      const user = await getSignedInUser();
+      const member = user?.feishuMember ?? false;
       const denied = member ? await courseFeedbackDenied() : null;
-      setError(loginError ?? denied);
-      setSignedIn(member && !denied);
+      const allowed = canViewDetail(user?.role);
+      setError(loginError ?? denied ?? (member && !allowed ? "感谢记录仅对有反馈详情权限的教务或管理员开放。" : null));
+      setSignedIn(member && allowed && !denied);
     }
     void login().catch(cause => { setError(errorText(cause)); setSignedIn(false); });
   }, []);

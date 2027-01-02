@@ -26,10 +26,10 @@ interface ResultRow {
  * 老师评分数据：直接读 feedback_score_results（每月算好存着），切月份、切标签、改累计范围都不调云函数。
  * 分数走不带明细的视图；逐条明细（文字评价、老师抽屉要用，每月一两百 KB）只有能看明细的人才按月份懒加载。
  *
- * 打开页面时，本月课程这一轮的答卷 10 分钟内没同步过才在后台对账一次（所有还在收集的轮次）：
+ * 教务打开页面时，本月课程这一轮的答卷 10 分钟内没同步过才在后台对账一次（所有还在收集的轮次）：
  * 答卷有变化，云函数会重算并存库，刷新完再读一次表。答卷没变（最常见）就不会触发计算。
  */
-export function useTeacherReport() {
+export function useTeacherReport(canSeeDetail: boolean) {
   const [months, setMonths] = useState<MonthReport[] | null>(null);
   const [excluded, setExcluded] = useState<string[]>([]);
   const [details, setDetails] = useState<Record<string, DetailRow[]>>({});
@@ -47,7 +47,7 @@ export function useTeacherReport() {
     ]);
     if (results.error) throw new Error(results.error.message);
     setMonths(
-      (results.data ?? []).map((row) => ({
+      (results.data ?? []).filter((row) => canSeeDetail || (row.status === "final" && row.error == null)).map((row) => ({
         month: row.course_month,
         status: row.status,
         source: row.source,
@@ -60,7 +60,7 @@ export function useTeacherReport() {
       })),
     );
     setExcluded((excludedRows.data ?? []).map((row) => row.teacher_name));
-  }, []);
+  }, [canSeeDetail]);
 
   const loadDetail = useCallback(async (month: string, force = false) => {
     if (!force && loadingDetail.current.has(month)) return;
@@ -116,10 +116,11 @@ export function useTeacherReport() {
     if (started.current) return;
     started.current = true;
     load().catch((cause) => setError(cause instanceof Error ? cause.message : String(cause)));
+    if (!canSeeDetail) return;
     void feedbackIsStale(shiftMonth(currentCollectionMonth(), 1)).then((stale) => {
       if (stale) void sync();
     });
-  }, [load, sync]);
+  }, [load, sync, canSeeDetail]);
 
   return { months, excluded, details, loadDetail, syncing, error, sync, publish };
 }

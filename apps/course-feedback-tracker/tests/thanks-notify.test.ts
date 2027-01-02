@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { busyLesson, drain, giverOf, interleave, isQuietHours, notifyNow, thanksCard, thanksMessage } from "../src/server/thanks-notify";
+import { busyLesson, drain, giverOf, interleave, isQuietHours, enqueue, releaseThanks, thanksCard, thanksMessage } from "../src/server/thanks-notify";
 import type { Lesson, NotifyDeps, QueueRow, ThanksNotice } from "../src/server/thanks-notify";
 
 const at = (shanghai: string) => Date.parse(`${shanghai}+08:00`);
 const notice = (over: Partial<ThanksNotice> = {}): ThanksNotice => ({
-  taskId: "t1", teacherName: "陈一鸣", studentName: "林小禾", giver: "student", giftId: "coffee", giftLabel: "请老师喝一杯",
+  taskId: "ft_202611_t1", teacherName: "陈一鸣", studentName: "林小禾", giver: "student", giftId: "coffee", giftLabel: "请老师喝一杯",
   note: "感谢老师的耐心与负责", ...over,
 });
 
@@ -94,38 +94,44 @@ function fakeDeps(start: number, options: { lessons?: Record<string, Lesson[]>; 
   return { deps, rows, sent, alerts, advance: (ms: number) => { now += ms; } };
 }
 
-test("送出时老师有空就立刻发；重复送出不重发", async () => {
+async function deliver(deps: NotifyDeps) {
+  await enqueue(deps, notice());
+  await releaseThanks(deps, "2026-11");
+  return drain(deps);
+}
+
+test("已定稿的感谢礼重复送出不重发", async () => {
   const { deps, rows, sent } = fakeDeps(at("2026-12-10T10:00:00"));
-  assert.equal(await notifyNow(deps, notice()), "sent");
-  assert.equal(await notifyNow(deps, notice()), "duplicate");
+  assert.equal((await deliver(deps)).sent, 1);
+  assert.equal((await deliver(deps)).sent, 0);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].openId, "ou_陈一鸣");
   assert.equal(rows[0].status, "已发");
 });
 
-test("上课、深夜、30 秒内刚发过：先排队，写明原因", async () => {
+test("上课、深夜不发，30 秒内刚发过则等满间隔", async () => {
   const lesson = { startMs: at("2026-12-10T09:30:00"), endMs: at("2026-12-10T11:30:00"), cancelled: false };
   const busy = fakeDeps(at("2026-12-10T10:00:00"), { lessons: { 陈一鸣: [lesson] } });
-  assert.equal(await notifyNow(busy.deps, notice()), "held");
-  assert.equal(busy.rows[0].reason, "正在上课（11:30 下课），下课后补发");
+  assert.equal((await deliver(busy.deps)).held, 1);
+  assert.match(busy.rows[0].reason, /正在上课（11:30 下课）/);
   const night = fakeDeps(at("2026-12-10T23:00:00"));
-  assert.equal(await notifyNow(night.deps, notice()), "held");
+  await deliver(night.deps);
   assert.equal(night.sent.length, 0);
   const cool = fakeDeps(at("2026-12-10T10:00:00"), { lastSent: at("2026-12-10T09:59:45") });
-  assert.equal(await notifyNow(cool.deps, notice()), "held");
-  assert.equal(cool.rows[0].status, "待发");
+  await deliver(cool.deps);
+  assert.equal(cool.sent[0].at, at("2026-12-10T10:00:15"));
 });
 
 test("找不到老师或已离职：标发不了并提醒开发；发送失败 3 次后放弃", async () => {
   const missing = fakeDeps(at("2026-12-10T10:00:00"), { teachers: { 陈一鸣: null } });
-  assert.equal(await notifyNow(missing.deps, notice()), "failed");
+  assert.equal((await deliver(missing.deps)).failed, 1);
   assert.equal(missing.rows[0].status, "发不了");
   assert.equal(missing.alerts.length, 1);
   const left = fakeDeps(at("2026-12-10T10:00:00"), { teachers: { 陈一鸣: { openId: "ou_x", active: false } } });
-  await notifyNow(left.deps, notice());
+  await deliver(left.deps);
   assert.equal(left.rows[0].reason, "老师已离职");
   const flaky = fakeDeps(at("2026-12-10T10:00:00"), { failSend: true });
-  await notifyNow(flaky.deps, notice());
+  await deliver(flaky.deps);
   assert.equal(flaky.rows[0].status, "待发");
   await drain(flaky.deps);
   await drain(flaky.deps);
@@ -136,21 +142,22 @@ test("找不到老师或已离职：标发不了并提醒开发；发送失败 3
 test("补发：不同老师交错、任意两条隔 ≥30 秒、上课的老师留到下次", async () => {
   const lesson = { startMs: at("2026-12-10T09:00:00"), endMs: at("2026-12-10T12:00:00"), cancelled: false };
   const { deps, rows, sent, advance } = fakeDeps(at("2026-12-10T07:00:00"), { lessons: { 赵青: [lesson] } });
-  const add = async (taskId: string, teacherName: string) => { await notifyNow(deps, notice({ taskId, teacherName })); advance(1000); };
+  const add = async (taskId: string, teacherName: string) => { await enqueue(deps, notice({ taskId: "ft_202611_" + taskId, teacherName })); advance(1000); };
   await add("a1", "王晓"); await add("a2", "王晓"); await add("a3", "王晓"); await add("b1", "李然"); await add("c1", "赵青");
   assert.equal(sent.length, 0); // 7 点送出的都等早上
+  await releaseThanks(deps, "2026-11");
   advance(3 * 3_600_000); // 10:00
   const result = await drain(deps);
   assert.deepEqual(result, { sent: 4, held: 1, failed: 0, left: 0 });
   assert.deepEqual(sent.map((item) => item.title.split("老师")[0]), ["王晓", "李然", "王晓", "王晓"]);
   for (let i = 1; i < sent.length; i += 1) assert.ok(sent[i].at - sent[i - 1].at >= 30_000);
-  assert.equal(rows.find((row) => row.taskId === "c1")!.status, "待发");
+  assert.equal(rows.find((row) => row.taskId === "ft_202611_c1")!.status, "待发");
 });
 
 test("补发有时间预算，超了留给下一次", async () => {
   const { deps, rows } = fakeDeps(at("2026-12-10T10:00:00"), { lastSent: at("2026-12-10T09:00:00") });
   for (const id of ["a", "b", "c", "d"]) rows.push({ recordId: id, taskId: id, teacher: `老师${id}`, student: "s", title: "t", text: "x",
-    status: "待发", reason: "", attempts: 0, submittedMs: 0 });
+    status: "待发", reason: "已定稿", attempts: 0, submittedMs: 0 });
   const result = await drain(deps, 90_000); // 0s、30.5s、61s 各发一条，第 4 条要到 91.5s
   assert.deepEqual(result, { sent: 3, held: 0, failed: 0, left: 1 });
 });
@@ -165,7 +172,7 @@ test("交错顺序按送出时间", () => {
 test("补发时一行出错不挡后面的，出错那行留着下次再试", async () => {
   const { deps, rows, sent } = fakeDeps(at("2026-12-10T10:00:00"));
   for (const id of ["a", "b"]) rows.push({ recordId: id, taskId: id, teacher: id === "a" ? "坏" : "好", student: "s", title: "t", text: "x",
-    status: "待发", reason: "", attempts: 0, submittedMs: id === "a" ? 1 : 2 });
+    status: "待发", reason: "已定稿", attempts: 0, submittedMs: id === "a" ? 1 : 2 });
   const teacher = deps.teacher;
   deps.teacher = async (name) => { if (name === "坏") throw new Error("飞书超时"); return teacher(name); };
   const errors = console.error;
@@ -199,4 +206,15 @@ test("避开老师的课：课表「老师」是多选，合课也算；按 cont
   assert.equal(lessons.length, 2);
   assert.deepEqual((filters[0] as { conditions: Array<{ field_name: string; operator: string; value: string[] }> }).conditions[0], { field_name: "老师", operator: "contains", value: ["张劭景"] });
   assert.equal((await deps.lessons("没这个老师", start)).length, 0);
+});
+
+test("收集中送礼不暴露提交人，定稿只放行对应课程月，补发不重复", async () => {
+  const { deps, sent } = fakeDeps(at("2027-01-15T10:00:00"));
+  for (const taskId of ["ft_202612_a", "ft_202701_b"]) await enqueue(deps, notice({ taskId }));
+  await drain(deps);
+  assert.equal(sent.length, 0);
+  await releaseThanks(deps, "2026-12");
+  await drain(deps);
+  await drain(deps);
+  assert.equal(sent.length, 1);
 });
