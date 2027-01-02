@@ -56,20 +56,29 @@ test("四块同时异常不扩散到 16 个请求", async () => {
   assert.deepEqual([calls,peak],[8,4]);
 });
 
-test("定向修复只更新漏写的一份，校验清理后的可见内容", async () => {
+test("单份漏项也要两份一起重写，禁止把首稿结论与二稿混用", async () => {
   for (const field of ["parentSummary", "report"] as const) {
     const broken = good();
+    broken.parentSummary += "首稿结论。";
+    broken.report.performance = "首稿结论。";
     if (field === "parentSummary") broken.parentSummary = "今天只练习了打印。";
     else broken.report.content = ["打印"];
-    let calls = 0;
-    const out = await L.writeSummary(async m => {
-      if (++calls === 1) return JSON.stringify(broken);
-      assert.ok(m.at(-1)!.content.includes("只返回含 " + field));
-      return JSON.stringify({ parentSummary: "篡改", report: {}, [field]: good()[field] });
-    }, meta, parse(), prompts, [transcript]);
-    assert.equal(out.parentSummary, good().parentSummary);
-    assert.deepEqual(out.report.content, good().report.content);
-    assert.equal(calls, 2);
+    for (const partial of [true,false]) {
+      let calls = 0;
+      const result = L.writeSummary(async m => {
+        if (++calls === 1) return JSON.stringify(broken);
+        assert.match(m.at(-1)!.content, /正文缺少.*完整 JSON/);
+        assert.doesNotMatch(JSON.stringify(m),/首稿结论/);
+        return JSON.stringify(partial ? { [field]: good()[field] } : good());
+      }, meta, parse(), prompts, [transcript]);
+      if (partial) await assert.rejects(result, /缺少 (report|parentSummary)/);
+      else {
+        const out = await result;
+        assert.equal(out.parentSummary, good().parentSummary);
+        assert.equal(out.report.performance, good().report.performance);
+      }
+      assert.equal(calls, 2);
+    }
   }
 });
 test("同秒师生发言按原词区分，应声和教师示范均不能证明学生独立完成", async () => {
@@ -1283,4 +1292,84 @@ test("多句原话可隔离不足五分钟的 ASR 失配，五分钟及打印段
   }
   assert.throws(()=>run(300),/未命中/);
   assert.throws(()=>run(286,"打印直角三角形练习文件"),/未命中/);
+});
+
+test("二稿漏主题不能用被拒首稿拼接出互相矛盾的结论", async () => {
+  for (const cause of ["知识点", "评分", "隐私"]) {
+    const first = good();
+    first.parentSummary += "学生十道题全部答对。";
+    if (cause === "知识点") first.report.mastery[0].status = "基本掌握";
+    if (cause === "评分") first.parentSummary += "正确率100%。";
+    if (cause === "隐私") first.parentSummary += "联系 teacher@example.com";
+    const second = good();
+    second.parentSummary = "练习了条件概率。";
+    second.report.performance = "学生十道题全部答错。";
+    let calls = 0;
+    const result = L.writeSummary(async () => JSON.stringify(++calls === 1 ? first : second), meta, parse(), prompts, [transcript]);
+    await assert.rejects(result, /家长总结正文缺少/);
+    assert.equal(calls, 2);
+  }
+});
+
+test("写作额度用尽后续跑保留最终校验分类，不泄露原文，不再次请求", async () => {
+  for (const [last, expected] of [
+    [JSON.stringify({...good(), parentSummary:"练习条件概率。"}), /家长总结缺少教学主题/],
+    [JSON.stringify({...good(), parentSummary:"联系 teacher@example.com"}), /私事或联系方式/],
+    ['{"bad":sensitive}', /JSON/],
+  ] as const) {
+    let saved!: RunState, calls = 0;
+    const run = new ReportRun("final", null, async s => { saved = structuredClone(s); });
+    const model = async () => ++calls === 1 ? JSON.stringify({...good(), parentSummary:"正确率90%。"}) : last;
+    await assert.rejects(writeReport(meta,parse(),prompts,model,[transcript],run));
+    assert.equal(saved.tries.writing,2);
+    assert.equal(saved.writingRetry,undefined);
+    assert.doesNotMatch(JSON.stringify(saved),/teacher@|sensitive|正态分布|首次输出/);
+    await assert.rejects(writeReport(meta,parse(),prompts,model,[transcript],new ReportRun("final",saved)),
+      e => e instanceof ReviewRequired && expected.test(e.message));
+    assert.equal(calls,2);
+  }
+});
+
+test("写作二次请求超时或网关返回非 JSON 时记录实际错误，不能回退到无效首稿", async t => {
+  const {chat} = await import("../functions/classroom-api/index");
+  t.mock.method(console,"warn",()=>{});
+  const previous = { ...process.env };
+  Object.assign(process.env,{AI_BASE_URL:"https://ai.invalid",AI_API_KEY:"fake",AI_MODEL:"fake"});
+  t.after(()=>{ for (const k of ["AI_BASE_URL","AI_API_KEY","AI_MODEL"]) {
+    if (previous[k] == null) delete process.env[k]; else process.env[k] = previous[k];
+  }});
+  for (const [status, code] of [[0,"TIMEOUT"], [451,"HTTP_451"], [200,"INVALID_RESPONSE"]] as const) {
+    const fake = t.mock.method(globalThis,"fetch",async () => {
+      if (!status) throw new DOMException("secret","TimeoutError");
+      return new Response("<body>secret</body>", {status});
+    });
+    let calls = 0;
+    const run = new ReportRun();
+    await assert.rejects(run.write(meta,parse(),prompts,async (...args) =>
+      ++calls === 1 ? '{"bad":secret}' : chat(...args), [transcript]), ReviewRequired);
+    assert.equal(run.state.issues?.writing.code,code);
+    assert.equal(calls,2);
+    assert.doesNotMatch(JSON.stringify(run.state),/secret/);
+    fake.mock.restore();
+  }
+});
+
+test("抽档案区分当堂练习、课后作业和老师承诺发题，纠错时也保留约束", () => {
+  for (const retry of ["", "核对环节时间"]) {
+    const prompt = L.archivePrompt("合成课堂记录", "自定义规则", retry);
+    assert.match(prompt, /当堂练习.*明确要求课后/);
+    assert.match(prompt, /老师答应课后发题.*课后约定/);
+    assert.match(prompt, /不推断题量或截止时间/);
+  }
+});
+
+test("最小公倍数的明确整数结论与题目不符时拒绝，保留方法、正确答案和纠错叙述", async () => {
+  for (const text of ["求12、18、20的 lowest common multiple，先分解质因数，再列举 multiples 找到首个共同倍数120。", "6和8的最小公倍数是48。"]) {
+    const d = good();
+    d.report.content.push(text);
+    await assert.rejects(write(d), /最小公倍数/);
+  }
+  const d = good();
+  d.parentSummary += "12、18、20的最小公倍数是180。6和8的最小公倍数先误写成48，后改为24。练习列举倍数。";
+  await write(d);
 });

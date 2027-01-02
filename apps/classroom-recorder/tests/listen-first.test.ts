@@ -629,3 +629,57 @@ test("归章预留时课程版本冲突直接停下，不降级发布",async()=>
   assert.ok(!patches(calls).some(p=>p.stage==="done" || p.stage==="failed"));
   assert.ok(!ai(calls).some(c=>c.body!.includes("归成")));
 });
+
+test("正式课首稿含评分、二稿漏主题，续跑只通知最终原因且不再写作", async () => {
+  const calls = fakeCloud({...base, archive:checked});
+  const inner = handler;
+  let writes = 0;
+  handler = (url, method, body) => {
+    if (url.startsWith("https://ai/") && !/切成环节|归成/.test(body!)) {
+      const text = ++writes === 1 ? "复述正确率90%" : "只打印练习";
+      return Response.json({choices:[{message:{content:summary.replace("今天练了复述",text)}}]});
+    }
+    return inner(url,method,body);
+  };
+  await main({action:"tick",lessonId:"recA"});
+  await main({action:"tick",lessonId:"recA"});
+  assert.equal(writes,2);
+  assert.ok(!patches(calls).some(p=>p.summary || p.notify || p.stage==="done"));
+  const admin = messages(calls).find(m=>m.receive_id==="ou_boss0000001");
+  assert.match(admin.content,/写作.*家长总结缺少教学主题/);
+  assert.doesNotMatch(admin.content,/首次输出|正确率|打印练习/);
+});
+
+test("补跑只收到部分二稿时不得拼接发布，重复推进不多发消息", async () => {
+  const calls = fakeCloud({...base, stage:"failed", failedStage:"summarizing", attempts:0, archive:checked});
+  const inner = handler;
+  let writes = 0;
+  handler = (url, method, body) => {
+    if (url.startsWith("https://ai/") && !/切成环节|归成/.test(body!)) {
+      const data = JSON.parse(summary);
+      data.report.performance = "学生十道题全部答错。";
+      const content = JSON.stringify(++writes === 1
+        ? {...data, parentSummary:"本课打印资料。"}
+        : {parentSummary:"今天练了复述。学生十道题全部答对。"});
+      return Response.json({choices:[{message:{content}}]});
+    }
+    return inner(url,method,body);
+  };
+  for (let i = 0; i < 3; i++) await main({action:"tick",lessonId:"recA"});
+  assert.equal(writes,2);
+  assert.ok(!patches(calls).some(p=>p.summary || p.notify || p.reportToken || p.stage==="done"));
+  const sent = messages(calls);
+  assert.equal(sent.filter(m=>m.receive_id===TEACHER).length,1);
+  assert.equal(sent.filter(m=>m.receive_id==="ou_boss0000001").length,1);
+  assert.match(sent.find(m=>m.receive_id==="ou_boss0000001").content,/学情报告缺失或格式错误/);
+  assert.doesNotMatch(JSON.stringify(sent),/答对|答错|完整报告/);
+});
+
+test("安全计数伴随空正文时保留诊断，不能误报网络故障或输出上游私有内容", async () => {
+  const { chat } = await import("../functions/classroom-api/index");
+  const { ReportRun } = await import("../functions/classroom-api/report-run");
+  handler = () => Response.json({ choices: [{ message: { content: "" } }], usage: { completion_tokens_details: { safety_tokens: 1 } }, error: {message: "私有内容"} });
+  const run = new ReportRun();
+  await assert.rejects(run.model("writing", chat)([]), /模型未返回正文（含安全计数）/);
+  assert.equal(run.state.issues?.writing?.code, "EMPTY_WITH_SAFETY");
+});

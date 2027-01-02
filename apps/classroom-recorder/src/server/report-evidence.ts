@@ -713,9 +713,22 @@ export function checkWriting(a: Archive, dialogue: string, parent: string, r: Om
     if (teachingAction.test(sentence) && !relevant(sentence)) throw new Error("家长总结正文新增教学内容缺少本课依据");
 }
 
+// 只核对有完整正整数题面和明确结论的句子，口述残缺时不补题。
+function checkLcm(text: string) {
+  if (!/最小公倍数|lowest common multiple/i.test(text)) return;
+  const gcd = (a: number, b: number): number => b ? gcd(b, a % b) : a;
+  const claim = /(?<![\d.、])([1-9]\d{0,8}(?:(?:、|和|与)[1-9]\d{0,8}){1,7})的(?:最小公倍数|lowestcommonmultiple)(?:是|为|等于|=|[^。！？；\n]{0,90}?找到首个(?:共同倍数|公倍数)(?:是|为)?)(\d+)(?=[。！；\n]|$)/gi;
+  for (const [, list, answer] of text.replace(/[ \t]/g, "").matchAll(claim)) {
+    const expected = list.split(/[、和与]/).map(Number).reduce((a, b) => a / gcd(a, b) * b);
+    if (Number.isSafeInteger(expected) && expected !== Number(answer))
+      throw new Error("最小公倍数与题目不符，请只描述方法，不引用有冲突的答案");
+  }
+}
+
 export function checkVisible(parent: string, r: Omit<ClassReport, "homework" | "next"> & Partial<Pick<ClassReport,"homework"|"next">>) {
   const fields = [parent,r.topic,r.lead,r.performance,...r.content,r.issue.title,r.issue.fix,r.review,r.reminder,r.homework,r.next,
     ...r.mastery.flatMap(m => [m.name,m.evidence]),...(r.questions ?? []).flatMap(q => [q.text,q.answer]),
     ...(r.chapters ?? []).flatMap(c => [c.title,c.point])];
+  for (const field of fields) if (field) checkLcm(field);
   if (privateText(fields.join("\n"))) throw new Error("正文含非教学私事或联系方式");
 }

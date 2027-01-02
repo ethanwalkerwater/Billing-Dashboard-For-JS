@@ -903,3 +903,11 @@ test("超长教学原话按全课抽样，保留首尾并限制总字符数", ()
   assert.ok(text.length <= 60_000);
   assert.match(text, /第0句[\s\S]*第599句/);
 });
+
+test("家长总结认可明确写出老师提示或引导的同义表达", () => {
+  const ctx = { ...L.summaryContext(pmeta(), L.parseArchive(JSON.stringify(archiveJson()))), needsHint: true };
+  const parse = (hint: string) => L.parseSummary(JSON.stringify({ ...validJson(), parentSummary:
+    `1️⃣ 本节学习内容\n配方\n\n2️⃣ 课堂表现与掌握情况\n${hint}写出步骤。\n\n3️⃣ 后续建议\n复习配方` }), L.promptHeadings(L.DEFAULT_PROMPTS), ctx);
+  for (const hint of ["在老师提示下", "在老师的引导下", "经老师纠正后"]) parse(hint);
+  assert.throws(() => parse("自己"), /提示/);
+});
