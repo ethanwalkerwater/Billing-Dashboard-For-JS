@@ -81,7 +81,7 @@ export function PublishDialog({
             <AlertTriangle />
             <AlertDescription>
               <ul className="list-disc space-y-1 pl-4">
-                <li>定稿后，老师可以看到评分、排名和反馈总份数。感谢礼通知将陆续发送。</li>
+                <li>定稿后，老师可以看到评分、排名和反馈总份数。老师看不到谁提交了评价。</li>
                 <li>分数定稿，之后不再变化。之后才交的反馈不计入评分（问卷跟踪里照样能看到）。</li>
                 <li>官网老师页的评分和课堂体验会马上跟着更新。</li>
                 <li>发布后不能撤回。不发布的话，{autoFinalizeLabel(month)}会自动定稿。</li>
