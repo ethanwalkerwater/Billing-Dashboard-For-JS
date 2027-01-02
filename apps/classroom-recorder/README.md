@@ -83,6 +83,8 @@ classroom-api（CloudBase HTTP 云函数，/classroom-api）
 
 修改报告生成或核验规则时，除合成用例外，用近期双语长课、纯讲授、练习和有暂停的课做只读回归。使用线上提示词与老师风格，分别记录首轮和补发后的通过数，检查两份正文的主线、学生作答依据和章节。四块同时失败时要验证真实补发及后续写作可用，只验证请求次数上限会漏掉整批无法恢复的问题。
 
+写作最终拒绝时，每份失败报告多一次条件写入，与当前处理同一调用，不增加模型请求上限或定时任务。按每月 50 份失败、每次 0.5 秒、256 MB 估算，约增加 1.2 点/月（不含跨数据库计费时段和出网）。
+
 运维估算按 256 MB、月 535 节，相对原整课版若平均多等 5 秒、每节多出网 0.08 MB、全月多占 5 个数据库五分钟格，约增 178 点，另计接口、存储和模型用量。每多一个活跃格约 14.25 点，建议月增量控制在 200 点以内。相对分块版正常课不加模型调用；N 块课全程最多 `N + min(N, 4) + 4` 次（4 块课通常 6 次，提取最多 8 次，含写作和归章最多 12 次）。领取任务后每批提取、写作、归章各预留一次条件写，单批健康课增加 3 次小写入，逐次补发另计，超时保存进度。无新增定时、轮询、全表扫描和常规人工任务。多批长课、合并课和异常暂存的实际时长与出网须灰度观测。
 
 代码：`functions/classroom-api/index.ts`（路由与 IO）、`src/server/logic.ts`（纯逻辑：课表解析、状态推进、转写格式、提示词与输出校验）、`src/report/`（报告网页）、`tests/server-logic.test.ts`。
@@ -308,5 +310,6 @@ DeepSeek 按「粗俗表达、差别对待、课堂惩戒、施压言语、师�
   - Windows：先跑 GitHub Actions「classroom-recorder release」（tag 或手动选分支），下载产物 `diar-worker-win-x64` 里的 exe，再 `WORKER_EXE=<exe> scripts/build-diar-pack.sh data/local/asr-diar/models/win <输出目录> x86_64-pc-windows-msvc`（`.onnx` 格式：int8 图优化随 CPU 架构不同，arm64 转的 `.ort` 不给 x64 用）。
   - 把输出的 SHA-256 和版本写进 `src-tauri/src/diar.rs`，包传到静态托管 `classroom-diar/<版本>/diar-<mac-arm64|win-x64>.tar.gz`。传好后再跑一次 CI，`diar-worker-win` 会下载 Windows 包、在带中文和空格的目录里用合成对话冒烟，并和 `diar-worker/tests/fixtures/smoke-ref-mac-arm64.timeline.bin` 逐 10 ms 比；本机可用 `python3 diar-worker/scripts/smoke.py` 做同样的检查。
   - 模型（`data/local/asr-diar/models/`）不入 Git。worker 开着 ORT 权重预排（与原型逐帧一致），90 分钟课峰值内存约 320 MB（Mac）。
+- **Windows 模型包未就绪**：先确认已停止录课、当前账号的录音都传完、应用数据所在盘有至少 1 GiB 可用空间。保持联网，从托盘点击「打开菁仕课堂」触发自动安装，或启动后等待一分钟。失败后间隔 30 分钟再打开主窗口，开始录音会中断下载。0.1.25 的包约 124 MB，在 `%APPDATA%\asia.jsjy.classroom\models\2026.12.1`，以 `manifest.json` 中列出的所有文件为准。不能只看目录存在。下一节面授课查看 `diar.modelReady` 和时间线。不要删除录音或关闭系统防护。
 - **排查**：课程记录的 `diar` 列（模式、时间线、识别尝试 `step`：每段字节范围、切点类型、输出 token、耗时、是否重跑，接缝两侧最近字的距离；兜底原因、私信状态）；管理页课程详情可见；App 本地 `lesson.json` 的 `diar` 与课程目录下 `diar/<录制 ID>/`。
 - **数据库**：迁移 `202612040001_classroom_local_diar.sql` 新增 `diar` 列。

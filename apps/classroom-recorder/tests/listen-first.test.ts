@@ -629,3 +629,23 @@ test("归章预留时课程版本冲突直接停下，不降级发布",async()=>
   assert.ok(!patches(calls).some(p=>p.stage==="done" || p.stage==="failed"));
   assert.ok(!ai(calls).some(c=>c.body!.includes("归成")));
 });
+
+test("正式课首稿含评分、二稿漏主题，续跑只通知最终原因且不再写作", async () => {
+  const calls = fakeCloud({...base, archive:checked});
+  const inner = handler;
+  let writes = 0;
+  handler = (url, method, body) => {
+    if (url.startsWith("https://ai/") && !/切成环节|归成/.test(body!)) {
+      const text = ++writes === 1 ? "复述正确率90%" : "只打印练习";
+      return Response.json({choices:[{message:{content:summary.replace("今天练了复述",text)}}]});
+    }
+    return inner(url,method,body);
+  };
+  await main({action:"tick",lessonId:"recA"});
+  await main({action:"tick",lessonId:"recA"});
+  assert.equal(writes,2);
+  assert.ok(!patches(calls).some(p=>p.summary || p.notify || p.stage==="done"));
+  const admin = messages(calls).find(m=>m.receive_id==="ou_boss0000001");
+  assert.match(admin.content,/写作.*家长总结缺少教学主题/);
+  assert.doesNotMatch(admin.content,/首次输出|正确率|打印练习/);
+});

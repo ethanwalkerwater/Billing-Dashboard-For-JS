@@ -1284,3 +1284,76 @@ test("多句原话可隔离不足五分钟的 ASR 失配，五分钟及打印段
   assert.throws(()=>run(300),/未命中/);
   assert.throws(()=>run(286,"打印直角三角形练习文件"),/未命中/);
 });
+
+test("首稿知识点证据不符，二稿漏家长主题时只复用能重新验收的首稿总结", async () => {
+  for (const extra of ["", "学生已掌握条件概率。", "联系 teacher@example.com"]) {
+    const first = good();
+    first.parentSummary += extra;
+    first.report.mastery[0].status = "基本掌握";
+    const second = { ...good(), parentSummary: "练习了条件概率。" };
+    let calls = 0;
+    const result = L.writeSummary(async () => JSON.stringify(++calls === 1 ? first : second), meta, parse(), prompts, [transcript]);
+    if (extra) await assert.rejects(result, /家长总结正文缺少/);
+    else {
+      const out = await result;
+      assert.equal(out.parentSummary, first.parentSummary);
+      assert.equal(out.report.mastery[0].status, "本课已学习");
+    }
+    assert.equal(calls, 2);
+  }
+});
+
+test("写作额度用尽后续跑保留最终校验分类，不泄露原文，不再次请求", async () => {
+  for (const [last, expected] of [
+    [JSON.stringify({...good(), parentSummary:"练习条件概率。"}), /家长总结缺少教学主题/],
+    [JSON.stringify({...good(), parentSummary:"联系 teacher@example.com"}), /私事或联系方式/],
+    ['{"bad":sensitive}', /JSON/],
+  ] as const) {
+    let saved!: RunState, calls = 0;
+    const run = new ReportRun("final", null, async s => { saved = structuredClone(s); });
+    const model = async () => ++calls === 1 ? JSON.stringify({...good(), parentSummary:"正确率90%。"}) : last;
+    await assert.rejects(writeReport(meta,parse(),prompts,model,[transcript],run));
+    assert.equal(saved.tries.writing,2);
+    assert.equal(saved.writingRetry,undefined);
+    assert.doesNotMatch(JSON.stringify(saved),/teacher@|sensitive|正态分布|首次输出/);
+    await assert.rejects(writeReport(meta,parse(),prompts,model,[transcript],new ReportRun("final",saved)),
+      e => e instanceof ReviewRequired && expected.test(e.message));
+    assert.equal(calls,2);
+  }
+});
+
+test("首稿含评分时只复用删掉评分整句后仍有完整教学内容的总结", async () => {
+  for (const grade of ["。正确率90%。", "，正确率90%。"]) {
+    const first = { ...good(), parentSummary: "本次学习了条件概率、正态分布和力矩" + grade };
+    const last = { ...good(), parentSummary: "练习了条件概率。" };
+    let calls = 0;
+    const result = L.writeSummary(async () => JSON.stringify(++calls === 1 ? first : last), meta, parse(), prompts, [transcript]);
+    if (grade.startsWith("。")) assert.equal((await result).parentSummary, good().parentSummary);
+    else await assert.rejects(result, /家长总结正文缺少/);
+    assert.equal(calls,2);
+  }
+});
+
+test("写作二次请求超时或网关返回非 JSON 时记录实际错误，不能回退到无效首稿", async t => {
+  const {chat} = await import("../functions/classroom-api/index");
+  t.mock.method(console,"warn",()=>{});
+  const previous = { ...process.env };
+  Object.assign(process.env,{AI_BASE_URL:"https://ai.invalid",AI_API_KEY:"fake",AI_MODEL:"fake"});
+  t.after(()=>{ for (const k of ["AI_BASE_URL","AI_API_KEY","AI_MODEL"]) {
+    if (previous[k] == null) delete process.env[k]; else process.env[k] = previous[k];
+  }});
+  for (const [status, code] of [[0,"TIMEOUT"], [451,"HTTP_451"], [200,"INVALID_RESPONSE"]] as const) {
+    const fake = t.mock.method(globalThis,"fetch",async () => {
+      if (!status) throw new DOMException("secret","TimeoutError");
+      return new Response("<body>secret</body>", {status});
+    });
+    let calls = 0;
+    const run = new ReportRun();
+    await assert.rejects(run.write(meta,parse(),prompts,async (...args) =>
+      ++calls === 1 ? '{"bad":secret}' : chat(...args), [transcript]), ReviewRequired);
+    assert.equal(run.state.issues?.writing.code,code);
+    assert.equal(calls,2);
+    assert.doesNotMatch(JSON.stringify(run.state),/secret/);
+    fake.mock.restore();
+  }
+});

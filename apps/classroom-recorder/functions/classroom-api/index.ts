@@ -906,7 +906,10 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
     // 分段摘要 + 总结 + 纠错重试加起来可能超过函数的 300 s 硬上限：被硬杀不会记失败次数、会反复付费重跑，所以按剩余时间截止
     signal: AbortSignal.timeout(Math.max(1_000, Math.min(150_000, hardStop - Date.now()))),
   });
-  const body = (await response.json()) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
+  const body = (await response.json().catch(error => {
+    if (error instanceof SyntaxError && !response.ok) throw new Error("大模型调用失败：" + response.status);
+    throw error;
+  })) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
   const content = body.choices?.[0]?.message?.content?.trim();
   if (body.choices?.[0]?.finish_reason === "length") throw new Error("模型输出被截断");
   if (!response.ok || !content) throw new Error(`大模型调用失败：${response.status} ${body.error?.message ?? ""}`);
@@ -1029,7 +1032,7 @@ export function reportModel(doc: Pick<LessonDoc, "_id" | "summaryModel">, isolat
 export const remaining = () => hardStop - Date.now();
 
 export async function writeReport(meta: L.PromptMeta, archive: L.Archive, prompts: L.Prompts, c: Chat, sources: string[], run = new ReportRun()) {
-  const out = run.state.draft ??= await L.writeSummary(run.model("writing", c), meta, archive, prompts, sources, run.state);
+  const out = run.state.draft ??= await run.write(meta, archive, prompts, c, sources);
   return { parentSummary: out.parentSummary, report: await finishReport(out.report, archive, run, c) };
 }
 
@@ -1744,7 +1747,7 @@ async function runStep(doc: LessonDoc, step: L.Step): Promise<Partial<LessonDoc>
         await saveGeneration(doc, { archive, reportRun: run.state });
       }
       if (!L.learnSegments(archive).length) return { stage: "empty", reportRun: null, error: "没有可用于生成课堂总结的学习环节" };
-      const out = await L.writeSummary(run.model("writing", model), metaOf(doc), archive, prompts, [source], run.state);
+      const out = await run.write(metaOf(doc), archive, prompts, model, [source]);
       report = { ...out.report, draft: true, homework: "", next: "" };
       await saveGeneration(doc, {
         summary: out.parentSummary, archive, report, summaryChecked: true, reportRun: run.state,
