@@ -1353,3 +1353,12 @@ test("写作二次请求超时或网关返回非 JSON 时记录实际错误，�
     fake.mock.restore();
   }
 });
+
+test("抽档案区分当堂练习、课后作业和老师承诺发题，纠错时也保留约束", () => {
+  for (const retry of ["", "核对环节时间"]) {
+    const prompt = L.archivePrompt("合成课堂记录", "自定义规则", retry);
+    assert.match(prompt, /当堂练习.*明确要求课后/);
+    assert.match(prompt, /老师答应课后发题.*课后约定/);
+    assert.match(prompt, /不推断题量或截止时间/);
+  }
+});
