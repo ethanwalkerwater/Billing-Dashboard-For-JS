@@ -649,3 +649,28 @@ test("正式课首稿含评分、二稿漏主题，续跑只通知最终原因�
   assert.match(admin.content,/写作.*家长总结缺少教学主题/);
   assert.doesNotMatch(admin.content,/首次输出|正确率|打印练习/);
 });
+
+test("补跑只收到部分二稿时不得拼接发布，重复推进不多发消息", async () => {
+  const calls = fakeCloud({...base, stage:"failed", failedStage:"summarizing", attempts:0, archive:checked});
+  const inner = handler;
+  let writes = 0;
+  handler = (url, method, body) => {
+    if (url.startsWith("https://ai/") && !/切成环节|归成/.test(body!)) {
+      const data = JSON.parse(summary);
+      data.report.performance = "学生十道题全部答错。";
+      const content = JSON.stringify(++writes === 1
+        ? {...data, parentSummary:"本课打印资料。"}
+        : {parentSummary:"今天练了复述。学生十道题全部答对。"});
+      return Response.json({choices:[{message:{content}}]});
+    }
+    return inner(url,method,body);
+  };
+  for (let i = 0; i < 3; i++) await main({action:"tick",lessonId:"recA"});
+  assert.equal(writes,2);
+  assert.ok(!patches(calls).some(p=>p.summary || p.notify || p.reportToken || p.stage==="done"));
+  const sent = messages(calls);
+  assert.equal(sent.filter(m=>m.receive_id===TEACHER).length,1);
+  assert.equal(sent.filter(m=>m.receive_id==="ou_boss0000001").length,1);
+  assert.match(sent.find(m=>m.receive_id==="ou_boss0000001").content,/学情报告缺失或格式错误/);
+  assert.doesNotMatch(JSON.stringify(sent),/答对|答错|完整报告/);
+});

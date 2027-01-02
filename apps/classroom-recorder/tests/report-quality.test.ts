@@ -56,20 +56,29 @@ test("四块同时异常不扩散到 16 个请求", async () => {
   assert.deepEqual([calls,peak],[8,4]);
 });
 
-test("定向修复只更新漏写的一份，校验清理后的可见内容", async () => {
+test("单份漏项也要两份一起重写，禁止把首稿结论与二稿混用", async () => {
   for (const field of ["parentSummary", "report"] as const) {
     const broken = good();
+    broken.parentSummary += "首稿结论。";
+    broken.report.performance = "首稿结论。";
     if (field === "parentSummary") broken.parentSummary = "今天只练习了打印。";
     else broken.report.content = ["打印"];
-    let calls = 0;
-    const out = await L.writeSummary(async m => {
-      if (++calls === 1) return JSON.stringify(broken);
-      assert.ok(m.at(-1)!.content.includes("只返回含 " + field));
-      return JSON.stringify({ parentSummary: "篡改", report: {}, [field]: good()[field] });
-    }, meta, parse(), prompts, [transcript]);
-    assert.equal(out.parentSummary, good().parentSummary);
-    assert.deepEqual(out.report.content, good().report.content);
-    assert.equal(calls, 2);
+    for (const partial of [true,false]) {
+      let calls = 0;
+      const result = L.writeSummary(async m => {
+        if (++calls === 1) return JSON.stringify(broken);
+        assert.match(m.at(-1)!.content, /正文缺少.*完整 JSON/);
+        assert.doesNotMatch(JSON.stringify(m),/首稿结论/);
+        return JSON.stringify(partial ? { [field]: good()[field] } : good());
+      }, meta, parse(), prompts, [transcript]);
+      if (partial) await assert.rejects(result, /缺少 (report|parentSummary)/);
+      else {
+        const out = await result;
+        assert.equal(out.parentSummary, good().parentSummary);
+        assert.equal(out.report.performance, good().report.performance);
+      }
+      assert.equal(calls, 2);
+    }
   }
 });
 test("同秒师生发言按原词区分，应声和教师示范均不能证明学生独立完成", async () => {
@@ -1285,20 +1294,19 @@ test("多句原话可隔离不足五分钟的 ASR 失配，五分钟及打印段
   assert.throws(()=>run(286,"打印直角三角形练习文件"),/未命中/);
 });
 
-test("首稿知识点证据不符，二稿漏家长主题时只复用能重新验收的首稿总结", async () => {
-  for (const extra of ["", "学生已掌握条件概率。", "联系 teacher@example.com"]) {
+test("二稿漏主题不能用被拒首稿拼接出互相矛盾的结论", async () => {
+  for (const cause of ["知识点", "评分", "隐私"]) {
     const first = good();
-    first.parentSummary += extra;
-    first.report.mastery[0].status = "基本掌握";
-    const second = { ...good(), parentSummary: "练习了条件概率。" };
+    first.parentSummary += "学生十道题全部答对。";
+    if (cause === "知识点") first.report.mastery[0].status = "基本掌握";
+    if (cause === "评分") first.parentSummary += "正确率100%。";
+    if (cause === "隐私") first.parentSummary += "联系 teacher@example.com";
+    const second = good();
+    second.parentSummary = "练习了条件概率。";
+    second.report.performance = "学生十道题全部答错。";
     let calls = 0;
     const result = L.writeSummary(async () => JSON.stringify(++calls === 1 ? first : second), meta, parse(), prompts, [transcript]);
-    if (extra) await assert.rejects(result, /家长总结正文缺少/);
-    else {
-      const out = await result;
-      assert.equal(out.parentSummary, first.parentSummary);
-      assert.equal(out.report.mastery[0].status, "本课已学习");
-    }
+    await assert.rejects(result, /家长总结正文缺少/);
     assert.equal(calls, 2);
   }
 });
@@ -1318,18 +1326,6 @@ test("写作额度用尽后续跑保留最终校验分类，不泄露原文，�
     assert.doesNotMatch(JSON.stringify(saved),/teacher@|sensitive|正态分布|首次输出/);
     await assert.rejects(writeReport(meta,parse(),prompts,model,[transcript],new ReportRun("final",saved)),
       e => e instanceof ReviewRequired && expected.test(e.message));
-    assert.equal(calls,2);
-  }
-});
-
-test("首稿含评分时只复用删掉评分整句后仍有完整教学内容的总结", async () => {
-  for (const grade of ["。正确率90%。", "，正确率90%。"]) {
-    const first = { ...good(), parentSummary: "本次学习了条件概率、正态分布和力矩" + grade };
-    const last = { ...good(), parentSummary: "练习了条件概率。" };
-    let calls = 0;
-    const result = L.writeSummary(async () => JSON.stringify(++calls === 1 ? first : last), meta, parse(), prompts, [transcript]);
-    if (grade.startsWith("。")) assert.equal((await result).parentSummary, good().parentSummary);
-    else await assert.rejects(result, /家长总结正文缺少/);
     assert.equal(calls,2);
   }
 });

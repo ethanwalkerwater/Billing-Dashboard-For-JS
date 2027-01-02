@@ -112,7 +112,8 @@ export class ReportRun {
         : /私事|联系方式/.test(message) ? "含非教学私事或联系方式"
         : /JSON/.test(message) ? "JSON 格式错误"
         : /^学生知识点|学生掌握/.test(message) ? "知识点与学生作答依据不符"
-        : /^parentSummary/.test(message) ? "家长总结格式或正文不合格"
+        : /^缺少 report(?:$|\.)|^report\./.test(message) ? "学情报告缺失或格式错误"
+        : /^(?:缺少 )?parentSummary/.test(message) ? "家长总结缺失或格式错误"
         : "正文未通过内容校验";
       this.failed("writing", { code: "CONTENT", reason: "最终输出" + reason });
       await this.save(this.state);

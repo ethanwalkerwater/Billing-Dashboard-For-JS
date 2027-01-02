@@ -1,4 +1,4 @@
-import { ArchiveError, assent, bindEvidence, topicCovered, requiredTopicAnchors, checkWriting, checkVisible, claims, unknownTitle, alignContains, MissingContent, privateText } from "./report-evidence";
+import { ArchiveError, assent, bindEvidence, topicCovered, requiredTopicAnchors, checkWriting, checkVisible, claims, unknownTitle, alignContains, privateText } from "./report-evidence";
 import { createHash } from "node:crypto";
 
 import { coverage, seconds, timedLine, timedLines } from "../transcript-coverage";
@@ -1686,19 +1686,15 @@ export async function writeSummary(chat: Chat, meta: PromptMeta, archive: Archiv
     }
     return out;
   };
-  const retryMessages = (hint: string, field?: string) => [...messages, {
+  const retryMessages = (hint: string) => [...messages, {
     role: "user",
-    content: "上次输出未通过校验：" + hint + (field
-      ? `。只返回含 ${field} 一个字段的 JSON，保留完整的该字段，融入缺失的教学主题。`
-      : "。请逐项修正，重新只输出符合结构的完整 JSON。") +
-      (field === "report" ? "" : "逐项核对家长总结学习内容正文的必写术语，不要省略或改写术语。") +
-      (field === "parentSummary" ? "" : "本次改为仅记录学习事实。mastery 从上述必写术语中选 1–3 项，每项用原词作 name，status 统一用「本课已学习」，time 和 quote 均为空字符串，evidence 说明课堂上具体做了什么。各处保留具体作答、卡点和老师提示过程，家长总结与报告均禁止使用“掌握了”“已掌握”“独立完成”“回答正确”等结论。"),
+    content: "上次输出未通过校验：" + hint +
+      "。请逐项修正，重新只输出符合结构的完整 JSON。parentSummary 与 report 必须同时给出，核对两份正文中的学生表现、错误和提示过程是否一致。" +
+      "逐项核对家长总结学习内容正文的必写术语，不要省略或改写术语。" +
+      "本次改为仅记录学习事实。mastery 从上述必写术语中选 1–3 项，每项用原词作 name，status 统一用「本课已学习」，time 和 quote 均为空字符串，evidence 说明课堂上具体做了什么。各处保留具体作答、卡点和老师提示过程，家长总结与报告均禁止使用“掌握了”“已掌握”“独立完成”“回答正确”等结论。",
   }];
   const pending = state.writingRetry;
-  let firstParent: string | undefined;
-  let repairField: "parentSummary" | "report" | undefined;
-  const original = await chat(pending ? retryMessages(pending.hint) : messages, true);
-  let raw = original;
+  let raw = await chat(pending ? retryMessages(pending.hint) : messages, true);
   if (!pending && (state.tries?.writing ?? 1) < 2) {
     try {
       return check(raw);
@@ -1707,28 +1703,20 @@ export async function writeSummary(chat: Chat, meta: PromptMeta, archive: Archiv
       const privacy = privateText(raw) || privateText(reason) || /联系方式|私事/.test(reason);
       const hint = privacy ? "请删除所有非教学私事和联系方式" :
         error instanceof SyntaxError ? "请输出合法的 JSON" : reason;
-      repairField = !privacy && error instanceof MissingContent && error.field !== "both" ? error.field : undefined;
-      if (!privacy && /^学生知识点第/.test(reason)) firstParent = jsonOf(raw).parentSummary;
-      if (!privacy && reason.startsWith("parentSummary 里出现了分数")) firstParent = stripA7(jsonOf(raw).parentSummary);
-      // 只持久化纠错提示。跨 tick 没有首稿可拼接，须重取完整 JSON。
+      // 两份正文必须来自同一稿。单独校验主题和证据无法排除跨稿结论矛盾。
       state.writingRetry = { hint };
-      raw = await chat(retryMessages(hint, repairField), true);
+      raw = await chat(retryMessages(hint), true);
     }
   }
   delete state.writingRetry;
   try {
-    if (repairField) raw = JSON.stringify({ ...jsonOf(original), [repairField]: jsonOf(raw)[repairField] });
-    try { return check(raw); }
-    catch {
-      console.warn("总结重试后仍未通过，清理 A7 后重新验收正文");
-      return check(raw, false);
-    }
+    return check(raw);
+  } catch {
+    console.warn("总结重试后仍未通过，清理 A7 后重新验收正文");
+  }
+  try {
+    return check(raw, false);
   } catch (error) {
-    // 只在同轮尝试复用首稿家长总结，两份正文一起重新严格验收。
-    if (firstParent && error instanceof MissingContent && error.field === "parentSummary") {
-      try { return check(JSON.stringify({ ...jsonOf(raw), parentSummary: firstParent })); }
-      catch { /* 保留二稿的失败原因 */ }
-    }
     await onRejected?.(error);
     throw error;
   }
