@@ -34,6 +34,7 @@ function diagnose(error: unknown, parsing: boolean): Issue {
     return { code: "TIMEOUT", reason: "模型请求超时" };
   if (/^(模型输出被截断|step-5 调用失败：200 length)/.test(message))
     return { code: "TRUNCATED", reason: "模型输出被截断" };
+  if (message === "模型未返回正文（含安全计数）") return { code: "EMPTY_WITH_SAFETY", reason: message };
   if (error instanceof SyntaxError) return { code: "INVALID_RESPONSE", reason: "模型接口未返回有效 JSON" };
   if (/^(?:大模型|step-5 )调用失败：200\b/.test(message)) return { code: "EMPTY_RESPONSE", reason: "模型未返回正文" };
   return { code: "TRANSPORT", reason: "模型请求失败" };
@@ -109,6 +110,7 @@ export class ReportRun {
       const message = error instanceof Error ? error.message : "";
       const reason = error instanceof MissingContent
         ? ({ parentSummary: "家长总结", report: "学情报告", both: "家长总结和学情报告" })[error.field] + "缺少教学主题"
+        : /^最小公倍数与题目不符/.test(message) ? "最小公倍数与题目不符"
         : /私事|联系方式/.test(message) ? "含非教学私事或联系方式"
         : /JSON/.test(message) ? "JSON 格式错误"
         : /^学生知识点|学生掌握/.test(message) ? "知识点与学生作答依据不符"

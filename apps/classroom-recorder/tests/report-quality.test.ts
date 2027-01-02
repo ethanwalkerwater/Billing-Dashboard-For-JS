@@ -1362,3 +1362,14 @@ test("抽档案区分当堂练习、课后作业和老师承诺发题，纠错�
     assert.match(prompt, /不推断题量或截止时间/);
   }
 });
+
+test("最小公倍数的明确整数结论与题目不符时拒绝，保留方法、正确答案和纠错叙述", async () => {
+  for (const text of ["求12、18、20的 lowest common multiple，先分解质因数，再列举 multiples 找到首个共同倍数120。", "6和8的最小公倍数是48。"]) {
+    const d = good();
+    d.report.content.push(text);
+    await assert.rejects(write(d), /最小公倍数/);
+  }
+  const d = good();
+  d.parentSummary += "12、18、20的最小公倍数是180。6和8的最小公倍数先误写成48，后改为24。练习列举倍数。";
+  await write(d);
+});

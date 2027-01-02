@@ -909,9 +909,11 @@ export async function chat(messages: Array<{ role: string; content: string }>, j
   const body = (await response.json().catch(error => {
     if (error instanceof SyntaxError && !response.ok) throw new Error("大模型调用失败：" + response.status);
     throw error;
-  })) as { choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
+  })) as { usage?: { completion_tokens_details?: { safety_tokens?: number } }; choices?: Array<{ message?: { content?: string }; finish_reason?: string }>; error?: { message?: string } };
   const content = body.choices?.[0]?.message?.content?.trim();
   if (body.choices?.[0]?.finish_reason === "length") throw new Error("模型输出被截断");
+  if (response.ok && !content && (body.usage?.completion_tokens_details?.safety_tokens ?? 0) > 0)
+    throw new Error("模型未返回正文（含安全计数）");
   if (!response.ok || !content) throw new Error(`大模型调用失败：${response.status} ${body.error?.message ?? ""}`);
   return content;
 }

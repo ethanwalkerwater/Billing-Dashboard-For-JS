@@ -674,3 +674,12 @@ test("补跑只收到部分二稿时不得拼接发布，重复推进不多发�
   assert.match(sent.find(m=>m.receive_id==="ou_boss0000001").content,/学情报告缺失或格式错误/);
   assert.doesNotMatch(JSON.stringify(sent),/答对|答错|完整报告/);
 });
+
+test("安全计数伴随空正文时保留诊断，不能误报网络故障或输出上游私有内容", async () => {
+  const { chat } = await import("../functions/classroom-api/index");
+  const { ReportRun } = await import("../functions/classroom-api/report-run");
+  handler = () => Response.json({ choices: [{ message: { content: "" } }], usage: { completion_tokens_details: { safety_tokens: 1 } }, error: {message: "私有内容"} });
+  const run = new ReportRun();
+  await assert.rejects(run.model("writing", chat)([]), /模型未返回正文（含安全计数）/);
+  assert.equal(run.state.issues?.writing?.code, "EMPTY_WITH_SAFETY");
+});

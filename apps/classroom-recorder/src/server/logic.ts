@@ -1567,7 +1567,7 @@ const A7_NUMBER = /\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?|(?<!\d+\s*点\s*)(?<![\d.]
 const A7_CONTEXT = /得分(?!点|要点)|满分|成绩|测验|考试|测试|答题|评分|总分|考了|得了|拿到|获得|正确率|百分比|对了|做对|答对|答了|共\s*\d+\s*[道题]/;
 const isA7 = (sentence: string) => A7_WORD.test(sentence) || (A7_NUMBER.test(sentence) && A7_CONTEXT.test(sentence));
 /** A3：「在提示下」这一档的说法 */
-const HINTED = /在提示下|在引导下|跟随[^。；\n]{0,10}步骤|经老师提醒|在提醒下/;
+const HINTED = /在(?:老师的?)?(?:提示|引导|提醒)下|跟随[^。；\n]{0,10}步骤|经老师(?:提醒|纠正|提示|引导)/;
 
 /** strict 拦不拦、strict:false 剥不剥，用的是同一套按句判断 */
 const A7_SENTENCE = /(?<=[。；])/;
