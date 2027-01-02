@@ -515,13 +515,12 @@ function loadAdhoc(): string[] {
 }
 
 export function TeacherScores({ page, onPageChange, onSignOut }: { page: Page; onPageChange: (page: Page) => void; onSignOut: () => void | Promise<void> }) {
-  const { months, excluded, details, loadDetail, syncing, error, sync, publish } = useTeacherReport();
-  // 普通老师看得到分数，看不到每份反馈是谁评的：不读明细、不显示文字评价和未评价名单，也不能发布定稿
   const canSeeDetail = canViewDetail(useRole().role);
+  const { months, excluded, details, loadDetail, syncing, error, sync, publish } = useTeacherReport(canSeeDetail);
   const [monthTasks, setMonthTasks] = useState<StoredFeedbackTask[] | null>(null);
   const [nextMonthTasks, setNextMonthTasks] = useState<StoredFeedbackTask[] | null>(null);
   const [excludedStudents, setExcludedStudents] = useState<string[]>([]);
-  const syncTimes = useSyncTimes();
+  const syncTimes = useSyncTimes(canSeeDetail);
   const [chosenMonth, setChosenMonth] = useState<string | null>(null);
   const [view, setView] = useState<View>("monthly");
   const [range, setRange] = useState({ from: "", to: "" });
@@ -541,6 +540,7 @@ export function TeacherScores({ page, onPageChange, onSignOut }: { page: Page; o
   }, [courseMonth, loadDetail, canSeeDetail]);
   // 月度任务 + 不统计学生：打开老师侧栏时算「未评价」名单，和覆盖率同一口径
   useEffect(() => {
+    if (!canSeeDetail) return;
     let cancelled = false;
     const collectionMonth = courseMonthToCollectionMonth(courseMonth);
     const nextCourseMonth = shiftMonth(courseMonth, 1);
@@ -559,7 +559,7 @@ export function TeacherScores({ page, onPageChange, onSignOut }: { page: Page; o
     return () => {
       cancelled = true;
     };
-  }, [courseMonth]);
+  }, [courseMonth, canSeeDetail]);
   useEffect(() => {
     if (!syncing) void syncTimes.reload();
   }, [syncing, syncTimes.reload]);
@@ -619,7 +619,7 @@ export function TeacherScores({ page, onPageChange, onSignOut }: { page: Page; o
           onSignOut={onSignOut}
           actions={
             <>
-              {view !== "cumulative" ? (
+              {view !== "cumulative" && (canSeeDetail || months?.length) ? (
                 <Select value={courseMonth} onValueChange={setChosenMonth}>
                   <SelectTrigger className="w-60" aria-label="课程月份">
                     <SelectValue />
@@ -636,12 +636,18 @@ export function TeacherScores({ page, onPageChange, onSignOut }: { page: Page; o
                   </SelectContent>
                 </Select>
               ) : null}
-              <Button variant="outline" disabled={syncing} onClick={() => void sync()}>
-                <RefreshCw className={cn(syncing && "animate-spin")} /> 刷新反馈
-              </Button>
+              {canSeeDetail ? (
+                <Button variant="outline" disabled={syncing} onClick={() => void sync()}>
+                  <RefreshCw className={cn(syncing && "animate-spin")} /> 刷新反馈
+                </Button>
+              ) : null}
             </>
           }
-          status={<SyncStatus times={syncTimes.times} feedbackMonth={shiftMonth(currentCollectionMonth(), 1)} scheduleMonth={currentCollectionMonth()} syncing={syncing} />}
+          status={canSeeDetail ? (
+            <SyncStatus times={syncTimes.times} feedbackMonth={shiftMonth(currentCollectionMonth(), 1)} scheduleMonth={currentCollectionMonth()} syncing={syncing} />
+          ) : (
+            <p className="text-muted-foreground text-sm">每月评分定稿后统一显示分数、排名和反馈总份数。收集期间不显示提交进度。</p>
+          )}
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -676,6 +682,8 @@ export function TeacherScores({ page, onPageChange, onSignOut }: { page: Page; o
               <RefreshCw className="size-4 animate-spin" /> 正在读取老师评分…
             </CardContent>
           </Card>
+        ) : !canSeeDetail && !months.length ? (
+          <Card><CardContent className="text-muted-foreground py-16 text-center text-sm">暂无已定稿的评分。</CardContent></Card>
         ) : (
           <>
             {view === "monthly" ? <MonthlyView key={courseMonth} month={courseMonth} report={monthReport} teachers={monthTeachers} onSelect={setSelected} /> : null}

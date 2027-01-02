@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 
 import { createServiceDb } from "../functions/feedback-api/service-db";
 import { FeishuClient } from "../src/server/feishu/client";
-import { drain, enqueue, GIFT_ID_BY_LABEL, giverOf, thanksCard, thanksMessage } from "../src/server/thanks-notify";
+import { drain, enqueue, releaseThanks, GIFT_ID_BY_LABEL, giverOf, thanksCard, thanksMessage } from "../src/server/thanks-notify";
 import type { ThanksNotice } from "../src/server/thanks-notify";
 import { createThanksNotifyDeps, loadThanksNotifyConfig, QUEUE_FIELDS } from "../src/server/thanks-notify-feishu";
 
@@ -103,6 +103,14 @@ async function backfill(write: boolean) {
     added += 1;
     console.log(`${write ? "进队列" : "将进队列"}：${thanksMessage(notice).title}${task ? "" : "（找不到任务，按学生写）"}`);
     if (write) await enqueue(deps, notice);
+  }
+  if (write) {
+    const finals = await db.from("feedback_score_results").select<{ course_month: string; error: string | null }>("course_month,error").eq("status", "final");
+    if (finals.error) throw new Error(finals.error.message);
+    const months = new Set(rows.map((row) => row.course_month));
+    for (const row of finals.data ?? []) {
+      if (row.error === null && months.has(row.course_month)) await releaseThanks(deps, row.course_month);
+    }
   }
   console.log(`${rows.length} 条感谢，${added} 条${write ? "已进队列" : "要进队列（加 --write 才写）"}`);
 }

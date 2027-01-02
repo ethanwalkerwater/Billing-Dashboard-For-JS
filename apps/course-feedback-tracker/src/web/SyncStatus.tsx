@@ -18,16 +18,17 @@ export async function feedbackIsStale(collectionMonth: string): Promise<boolean>
 }
 
 /** 读各月份最近一次同步时间（不带 CSV 正文）。 */
-export function useSyncTimes() {
+export function useSyncTimes(enabled = true) {
   const [times, setTimes] = useState<SyncedAt[]>([]);
   const reload = useCallback(async () => {
+    if (!enabled) return;
     const result = await db
       .from(SYNC_TIMES_VIEW)
       .select<{ kind: SyncedAt["kind"]; month: string; row_count: number; synced_at: string }>("kind,month,row_count,synced_at");
     if (!result.error) {
       setTimes((result.data ?? []).map((row) => ({ kind: row.kind, month: row.month, rowCount: row.row_count, syncedAt: row.synced_at })));
     }
-  }, []);
+  }, [enabled]);
   useEffect(() => {
     void reload();
   }, [reload]);

@@ -69,6 +69,8 @@ export interface StoredResult {
   error: string | null;
   inputs_hash: string | null;
   computed_at: string;
+  published_at?: string;
+  published_by?: string;
 }
 
 export interface ScoreStore {
@@ -111,7 +113,7 @@ export async function recomputeMonth(input: {
   /** 手动重算：已定稿的月份也重算一次 */
   force?: boolean;
   /** 提前发布：收集月份还没过完也定稿 */
-  publish?: boolean;
+  publishedBy?: string;
 }): Promise<RecomputeOutcome> {
   const { store, courseMonth } = input;
   if (courseMonth < LIVE_SCORES_FROM) return "history";
@@ -152,22 +154,25 @@ export async function recomputeMonth(input: {
     excludedStudents: [...excludedStudents].sort((a, b) => a.localeCompare(b, "zh-CN")),
   };
   // 定稿过的月份（到期或提前发布）手动重算后仍是定稿
-  const status = input.publish || existing?.status === "final" || isFinalMonth(courseMonth, input.currentMonth) ? "final" : "draft";
+  const status = input.publishedBy || existing?.status === "final" || isFinalMonth(courseMonth, input.currentMonth) ? "final" : "draft";
   const hash = await sha256(JSON.stringify({ v: SCORE_ENGINE_VERSION, request }));
   if (!input.force && existing?.inputs_hash === hash && existing.status === status) return "unchanged";
 
   const response = await input.compute(request);
+  if (!response.ok && existing?.status === "final") throw new Error(response.error ?? "评分计算失败");
+  const computedAt = new Date().toISOString();
   await store.saveResult({
     course_month: courseMonth,
-    status,
+    status: response.ok ? status : "draft",
     source: "live",
     teachers: response.ok ? (response.teachers ?? []) : [],
     stats: response.ok ? (response.stats ?? {}) : {},
     detail: response.ok ? (response.detail ?? []) : [],
     preferences: response.ok ? (response.preferences ?? {}) : {},
     error: response.ok ? null : (response.error ?? "评分计算失败"),
-    inputs_hash: hash,
-    computed_at: new Date().toISOString(),
+    inputs_hash: response.ok ? hash : null,
+    computed_at: computedAt,
+    ...(response.ok && input.publishedBy ? { published_at: computedAt, published_by: input.publishedBy } : {}),
   });
   return "computed";
 }

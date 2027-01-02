@@ -24,7 +24,7 @@ import { answerFields, formDrift } from "../../src/server/monthly-answer";
 import { submitThanks, thanksOptions } from "../../src/server/feedback-thanks";
 import type { ThanksRequest } from "../../src/server/feedback-thanks";
 import type { MonthlyTaskRow } from "../../src/server/monthly-feedback";
-import { drain as drainThanksQueue, GIFT_ID_BY_LABEL, giverOf, notifyNow } from "../../src/server/thanks-notify";
+import { drain as drainThanksQueue, GIFT_ID_BY_LABEL, giverOf, enqueue, releaseThanks } from "../../src/server/thanks-notify";
 import { createThanksNotifyDeps, loadThanksNotifyConfig } from "../../src/server/thanks-notify-feishu";
 import { buildFeedbackCsv, buildScheduleCsv } from "../../src/server/export/csv";
 import { FeishuClient } from "../../src/server/feishu/client";
@@ -43,7 +43,7 @@ import { LIVE_SCORES_FROM, recomputeMonth } from "../../src/server/scores/recomp
 import type { ScoreHistoryMonth, ScoreRequest, ScoreResponse, ScoreStore, StoredResult } from "../../src/server/scores/recompute";
 import { EXCLUDED_STUDENTS_TABLE } from "../../src/shared/rdb";
 import { RdbFeedbackTaskRepository, SCORE_RESULTS_TABLE, SNAPSHOTS_TABLE, TASKS_TABLE } from "../../src/shared/rdb";
-import { ADMIN_ACTIONS, canViewDetail } from "../../src/shared/roles";
+import { ADMIN_ACTIONS, canViewDetail, isFeedbackTimer } from "../../src/shared/roles";
 import type { Role } from "../../src/shared/roles";
 import { buildTeacherStats } from "../../src/server/site/teacher-stats";
 import type { ScoreResultRow } from "../../src/server/site/teacher-stats";
@@ -152,7 +152,7 @@ async function computeScores(request: ScoreRequest): Promise<ScoreResponse> {
   return response.result as ScoreResponse;
 }
 
-function recompute(courseMonth: string, options: { force?: boolean; publish?: boolean } = {}) {
+function recompute(courseMonth: string, options: { force?: boolean; publishedBy?: string } = {}) {
   return recomputeMonth({ store: scoreStore, compute: computeScores, courseMonth, currentMonth: currentShanghaiMonth(), ...options });
 }
 
@@ -177,13 +177,21 @@ function openRounds(): string[] {
  * 没人评的任务跟上实际课表、课表快照换成实际上过的课（老师总课时用它）；评过的任务课时已定稿，不动。
  * 定稿后通知官网马上重取老师数据。
  */
-async function finalizeMonth(courseMonth: string, records: FeishuRecord[], snapshotStartedAt: string, publish = false) {
+async function finalizeMonth(courseMonth: string, records: FeishuRecord[], snapshotStartedAt: string, publishedBy?: string) {
   const { client, config } = feishu();
   const collectionMonth = courseMonthToCollectionMonth(courseMonth);
   await generateMonthlyTasks({ client, config, repository: repository(), collectionMonth, publicTokenPepper: requireEnv("PUBLIC_TOKEN_PEPPER") });
   await reconcileResponses({ client, config, repository: repository(), collectionMonth, records, snapshotStartedAt });
-  const outcome = await recompute(courseMonth, { publish });
-  const final = (await scoreStore.result(courseMonth))?.status === "final";
+  const outcome = await recompute(courseMonth, { publishedBy });
+  const saved = await publishState(courseMonth);
+  if (publishedBy && saved?.error) throw new Error(`评分计算失败，没有发布：${saved.error}`);
+  const final = saved?.status === "final" && saved.error == null;
+  if (final) {
+    const deps = thanksNotifyDeps();
+    if (deps) await releaseThanks(deps, courseMonth).catch(() => {
+      console.error("[feedback-api] 感谢礼放行失败，需补发", courseMonth);
+    });
+  }
   return { outcome, final, siteRefreshed: final ? await refreshSite() : false };
 }
 
@@ -210,20 +218,9 @@ async function publishMonth(courseMonth: string, uid: string) {
 
   const { client, config } = feishu();
   const snapshotStartedAt = new Date().toISOString();
-  const result = await finalizeMonth(courseMonth, await listResponseRecords(client, config), snapshotStartedAt, true);
-  const after = await publishState(courseMonth);
-  if (after?.error) {
-    // 评分没算出来就不定稿，免得官网拿到一个空月份
-    await db().from(SCORE_RESULTS_TABLE).update({ status: "draft" }).eq("course_month", courseMonth);
-    throw new Error(`评分计算失败，没有发布：${after.error}`);
-  }
-  if (!result.final) throw new Error("缺少课表或答卷，没能定稿；先刷新反馈再试");
   const admin = (await selectRows<{ display_name: string | null }>("feedback_admins", "display_name", { user_id: uid }))[0];
-  const saved = await db()
-    .from(SCORE_RESULTS_TABLE)
-    .update({ published_at: new Date().toISOString(), published_by: admin?.display_name || uid })
-    .eq("course_month", courseMonth);
-  if (saved.error) throw new Error(`记录发布人失败：${saved.error.message}`);
+  const result = await finalizeMonth(courseMonth, await listResponseRecords(client, config), snapshotStartedAt, admin?.display_name || uid);
+  if (!result.final) throw new Error("缺少课表或答卷，没能定稿；先刷新反馈再试");
   return result;
 }
 
@@ -297,7 +294,7 @@ function thanksNotifyDeps() {
   return thanksDeps;
 }
 
-/** 感谢礼已入库：私信老师（或进队列等定时器）。失败不影响学生那边的送礼结果。 */
+/** 感谢礼已入库：只排队，定稿后再通知。失败不影响学生那边的送礼结果。 */
 async function notifyThanks(task: MonthlyTaskRow | undefined) {
   const deps = thanksNotifyDeps();
   if (!deps || !task) return;
@@ -306,11 +303,10 @@ async function notifyThanks(task: MonthlyTaskRow | undefined) {
     const [record] = await selectRows<{ student_name: string; teacher_name: string; gift_label: string; note: string }>(
       "feedback_thanks_records", "student_name,teacher_name,gift_label,note", { task_id: task.task_id });
     if (!record) return;
-    const outcome = await notifyNow(deps, {
+    await enqueue(deps, {
       taskId: task.task_id, teacherName: record.teacher_name, studentName: record.student_name,
       giver: giverOf(task), giftId: GIFT_ID_BY_LABEL[record.gift_label] ?? null, giftLabel: record.gift_label, note: record.note,
     });
-    console.log("[feedback-api] 感谢礼通知", JSON.stringify({ task: task.task_id, outcome }));
   } catch (error) {
     console.error("[feedback-api] 感谢礼通知失败", task.task_id, error instanceof FeishuApiError ? error.code : error);
     await deps.alert(`感谢礼通知没进队列（任务 ${task.task_id}，老师 ${task.teacher_canonical_name}）。在本机跑 scripts/thanks-notify.ts --backfill 补上。`).catch(() => undefined);
@@ -347,7 +343,7 @@ function jsonResponse(statusCode: number, body: unknown) {
 
 /**
  * 只放行已登录且在 feedback_admins 里启用的账号，返回 uid 和权限。
- * teacher 只能用问卷跟踪；看得到评分内容（谁给了几分）的操作要 admin / super，见 ADMIN_ACTIONS。
+ * 问卷跟踪、重算、发布要 admin / super，见 ADMIN_ACTIONS。
  */
 async function assertMember(): Promise<{ uid: string; role: Role }> {
   const uid = currentUid();
@@ -716,7 +712,7 @@ async function handleLoginCallback(event: HttpEvent) {
 
 /**
  * 飞书应用「排课机器人」的可用范围是全员，能走完飞书授权的就是本企业成员，直接开通（用户 2026-10-19 决定）。
- * 新账号的 role 走表默认值 teacher（只能看问卷跟踪）；upsert 不带 role，已有账号的权限不会被改掉。
+ * 新账号的 role 走表默认值 teacher（看定稿评分和课程类型）；upsert 不带 role，已有账号的权限不会被改掉。
  * 要挡住某人：在飞书开发者后台把他移出可用范围；这里的 active=false 会在他下次登录时被改回 true。
  */
 async function grantAccess(user: { openId: string; name: string }) {
@@ -762,7 +758,7 @@ export async function main(event: HttpEvent & CallEvent & TimerEvent) {
   const isHttp = typeof event.httpMethod === "string";
   try {
     // ---- 每日定时对账（cloudbaserc.json 的 timer 触发器）----
-    if (event.Type === "Timer") {
+    if (isFeedbackTimer(event.Type, process.env.TRIGGER_SRC)) {
       if (event.TriggerName === SITE_REVIEW_TRIGGER) return await remindSiteReviews();
       if (event.TriggerName === THANKS_NOTIFY_TRIGGER) return await drainThanks();
       const { results, scores } = await syncRounds(openRounds());

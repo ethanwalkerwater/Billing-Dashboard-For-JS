@@ -22,7 +22,7 @@ interface Member {
 const ORDER: Record<Role, number> = { super: 0, admin: 1, teacher: 2 };
 
 /**
- * 超级管理员给每个飞书账号设权限。账号在第一次飞书登录时自动出现在这里，默认「只看问卷跟踪」。
+ * 超级管理员给每个飞书账号设权限。账号在第一次飞书登录时自动出现在这里，默认只能看定稿评分和课程类型。
  * 改权限直接写 feedback_admins.role，数据库只放行 super（feedback_admins_super_update 策略）。
  */
 export function AdminSettings({

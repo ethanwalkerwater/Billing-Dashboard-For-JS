@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 pg_data="$(mktemp -d /private/tmp/planner-eval-pg.XXXXXX)"
-initdb -D "$pg_data" -A trust -U postgres --no-locale >/dev/null
+initdb -D "$pg_data" -A trust -U postgres -E UTF8 --no-locale >/dev/null
 trap 'pg_ctl -D "$pg_data" -m immediate stop >/dev/null 2>&1 || true' EXIT
 pg_ctl -D "$pg_data" -l "$pg_data/server.log" -o "-k $pg_data -c listen_addresses='' -p 55439" start >/dev/null
 export PGHOST="$pg_data" PGPORT=55439 PGUSER=postgres PGDATABASE=postgres
@@ -126,3 +126,23 @@ do $$ begin
 end $$;
 SQL
 printf 'PASS: PostgreSQL migrations, old/new login RLS, thanks tables + score views boundary, revocation, blocked writes, API authorization view, other app permissions\n'
+
+# 在同一临时实例的独立库跑授课反馈全量迁移，避免用假表验证老师权限。
+createdb course_feedback
+export PGDATABASE=course_feedback
+psql -X -v ON_ERROR_STOP=1 -q <<'SQL'
+create schema auth;
+create function auth.uid() returns text language sql stable as $$select current_setting('request.jwt.claim.sub', true)$$;
+grant usage on schema public, auth to authenticated, service_role;
+alter default privileges in schema public grant all on tables to service_role;
+create table planning_members (user_id text primary key, name text, active boolean, is_super boolean);
+
+create function planning_is_super() returns boolean language sql stable as $$select false$$;
+SQL
+psql -X -d postgres -c 'copy planning_members to stdout' | psql -X -v ON_ERROR_STOP=1 -q -c 'copy planning_members from stdin'
+for file in migrations/*.sql; do
+  psql -X -v ON_ERROR_STOP=1 -q -f "$file"
+done
+psql -X -v ON_ERROR_STOP=1 -q -f migrations/202701020001_score_privacy.sql \
+  -f tests/score-privacy.sql -f tests/feedback-thanks.sql -f tests/feedback-thanks-native.sql
+printf 'PASS: score privacy, teacher/admin, draft → final, thanks and native submission\n'

@@ -43,8 +43,9 @@ export function App() {
     return <p className="text-muted-foreground p-20 text-center text-sm">正在检查登录状态…</p>;
   }
   if (!me) return <LoginPage error={loginError} />;
-  // 没权限的页面（老链接、手改地址）一律落回问卷跟踪；数据本身由数据库权限挡住
-  const shown = allowedPages(me.role).includes(page) ? page : "tracking";
+  // 没权限的页面（老链接、手改地址）落回角色首页；数据本身由数据库权限挡住
+  const pages = allowedPages(me.role);
+  const shown = pages.includes(page) ? page : pages[0];
   return (
     <RoleContext.Provider value={me}>
       {shown === "scores" ? (

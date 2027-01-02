@@ -100,6 +100,12 @@ select pg_temp.expect_error($q$insert into public.feedback_thanks_records defaul
 select pg_temp.expect_error($q$delete from public.feedback_thanks_records$q$, '42501');
 select pg_temp.expect_error($q$insert into public.feedback_thanks_gifts default values$q$, '42501');
 select pg_temp.expect_error($q$delete from public.feedback_thanks_gifts$q$, '42501');
+do $$ begin
+  assert not exists(select from feedback_thanks_records);
+  update feedback_thanks_records set status='done';
+  assert not found;
+end $$;
+set local request.jwt.claim.sub = 'thanks-test-admin';
 select pg_temp.expect_error($q$update public.feedback_thanks_gifts set photo = 'data:image/webp;base64,' || repeat('A', 160000)$q$, '23514');
 select pg_temp.expect_error($q$update public.feedback_thanks_gifts set photo = 'data:image/webp;base64,' || repeat('A', 40)$q$, '23514');
 update public.feedback_thanks_gifts set enabled = false, value = 36, label = '新名称',

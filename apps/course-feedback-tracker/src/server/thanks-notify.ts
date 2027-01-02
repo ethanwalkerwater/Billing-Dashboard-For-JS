@@ -1,5 +1,5 @@
 /**
- * 感谢礼通知老师：学生或家长送出感谢礼就私信老师，避开深夜和上课前后，任意两条至少隔 30 秒。
+ * 感谢礼通知老师：评分定稿后才私信老师，避开深夜和上课前后，任意两条至少隔 30 秒。
  * 发不出去的留在飞书「感谢礼通知」队列表里，定时器补发。规则和文案见 docs/thanks-notify.md。
  */
 
@@ -151,13 +151,14 @@ export async function enqueue(deps: NotifyDeps, notice: ThanksNotice): Promise<Q
   const { title, text } = thanksMessage(notice);
   return deps.queue.add({
     taskId: notice.taskId, teacher: notice.teacherName, student: notice.studentName, title, text,
-    status: "待发", reason: "", attempts: 0, submittedMs: deps.now(),
+    status: "待发", reason: "等待评分定稿", attempts: 0, submittedMs: deps.now(),
   });
 }
 
 type Outcome = "sent" | "held" | "failed";
 
 async function hold(deps: NotifyDeps, row: QueueRow, reason: string): Promise<Outcome> {
+  reason = `${RELEASED} · ${reason}`;
   if (row.reason !== reason) await deps.queue.update(row.recordId, { reason });
   return "held";
 }
@@ -169,10 +170,10 @@ async function giveUp(deps: NotifyDeps, row: QueueRow, reason: string, attempts 
 }
 
 /**
- * 试着发一条。wait=true（定时器）时等够 30 秒间隔再发；false（学生刚送出）时不等，留给定时器。
+ * 试着发一条，等够 30 秒间隔再发。
  * lastSent 是共享的「上一条发出时间」，发出后就地更新。
  */
-async function attempt(deps: NotifyDeps, row: QueueRow, lastSent: { ms: number | null }, wait: boolean): Promise<Outcome> {
+async function attempt(deps: NotifyDeps, row: QueueRow, lastSent: { ms: number | null }): Promise<Outcome> {
   if (isQuietHours(deps.now())) return hold(deps, row, "不在 8:00–22:00，早上补发");
   const teacher = await deps.teacher(row.teacher);
   if (!teacher) return giveUp(deps, row, "老师信息表里找不到这位老师");
@@ -181,17 +182,14 @@ async function attempt(deps: NotifyDeps, row: QueueRow, lastSent: { ms: number |
   const lesson = busyLesson(deps.now(), await deps.lessons(row.teacher, deps.now()));
   if (lesson) return hold(deps, row, `正在上课（${clock(lesson.endMs)} 下课），下课后补发`);
   const gap = lastSent.ms === null ? 0 : lastSent.ms + COOLDOWN_MS - deps.now();
-  if (gap > 0) {
-    if (!wait) return hold(deps, row, "和上一条通知隔不到 30 秒，稍后补发");
-    await deps.sleep(gap);
-  }
+  if (gap > 0) await deps.sleep(gap);
   try {
     await deps.send(teacher.openId, thanksCard(row));
   } catch (error) {
     const attempts = row.attempts + 1;
     const why = error instanceof Error ? error.message : String(error);
     if (attempts >= MAX_ATTEMPTS) return giveUp(deps, row, `连续 ${attempts} 次发送失败：${why}`, attempts);
-    await deps.queue.update(row.recordId, { attempts, reason: `发送失败，稍后重试：${why}` });
+    await deps.queue.update(row.recordId, { attempts, reason: `${RELEASED} · 发送失败，稍后重试：${why}` });
     return "failed";
   }
   lastSent.ms = deps.now();
@@ -204,11 +202,15 @@ async function attempt(deps: NotifyDeps, row: QueueRow, lastSent: { ms: number |
   return "sent";
 }
 
-/** 学生或家长刚送出感谢礼：进队列，能发就立刻发。 */
-export async function notifyNow(deps: NotifyDeps, notice: ThanksNotice): Promise<Outcome | "duplicate"> {
-  const row = await enqueue(deps, notice);
-  if (row.status !== "待发") return "duplicate";
-  return attempt(deps, row, { ms: await deps.queue.lastSentMs() }, false);
+// taskId 的月份来自 createStableTaskId。只在定稿时放行，补发定时器不唤醒数据库。
+const RELEASED = "已定稿";
+export async function releaseThanks(deps: NotifyDeps, courseMonth: string) {
+  const prefix = `ft_${courseMonth.replace("-", "")}_`;
+  for (const row of await deps.queue.pending()) {
+    if (row.taskId.startsWith(prefix) && !row.reason.startsWith(RELEASED)) {
+      await deps.queue.update(row.recordId, { reason: RELEASED });
+    }
+  }
 }
 
 /** 同一位老师的几条不挨着：按送出顺序轮流取各位老师的下一条。 */
@@ -229,7 +231,7 @@ export function interleave(rows: QueueRow[]): QueueRow[] {
 export async function drain(deps: NotifyDeps, budgetMs = Infinity) {
   const result = { sent: 0, held: 0, failed: 0, left: 0 };
   if (isQuietHours(deps.now())) return result;
-  const rows = interleave(await deps.queue.pending());
+  const rows = interleave((await deps.queue.pending()).filter((row) => row.reason.startsWith(RELEASED)));
   if (!rows.length) return result;
   const started = deps.now();
   const lastSent = { ms: await deps.queue.lastSentMs() };
@@ -245,7 +247,7 @@ export async function drain(deps: NotifyDeps, budgetMs = Infinity) {
       continue;
     }
     try {
-      const outcome = await attempt(deps, row, lastSent, true);
+      const outcome = await attempt(deps, row, lastSent);
       if (outcome === "held") busyTeachers.add(row.teacher);
       result[outcome] += 1;
     } catch (error) {

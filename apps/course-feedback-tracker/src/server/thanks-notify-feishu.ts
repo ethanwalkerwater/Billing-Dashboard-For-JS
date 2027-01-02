@@ -109,7 +109,7 @@ export function createThanksNotifyDeps(client: FeishuClient, config: ThanksNotif
       async add(row) {
         const record = await client.createRecord({ ...queue, fields: {
           [QUEUE_FIELDS.taskId]: row.taskId, [QUEUE_FIELDS.teacher]: row.teacher, [QUEUE_FIELDS.student]: row.student,
-          [QUEUE_FIELDS.title]: row.title, [QUEUE_FIELDS.text]: row.text, [QUEUE_FIELDS.status]: row.status,
+          [QUEUE_FIELDS.title]: row.title, [QUEUE_FIELDS.text]: row.text, [QUEUE_FIELDS.status]: row.status, [QUEUE_FIELDS.reason]: row.reason,
           [QUEUE_FIELDS.submitted]: row.submittedMs, [QUEUE_FIELDS.attempts]: row.attempts,
         } });
         return { ...row, recordId: record.record_id };
